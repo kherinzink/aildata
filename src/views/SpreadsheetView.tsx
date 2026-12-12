@@ -15,7 +15,7 @@ const COLUMN_FIELD_MAP: Record<string, string> = {
   Age: 'age',
   Sex: 'sex',
   'Book Date': 'book_date_gcj',
-  'Departure Date': 'departure_date',
+  'Depart Date': 'departure_date',
   Agency: 'delivering_agency',
   Charges: 'charges',
   'Judge Ordered': 'judge_ordered',
@@ -24,7 +24,7 @@ const COLUMN_FIELD_MAP: Record<string, string> = {
 
 function isDateColumn(colName: string): boolean {
   const lower = colName.toLowerCase();
-  return lower.includes('date') || lower === 'book date' || lower === 'departure date';
+  return lower.includes('date') || lower === 'book date' || lower === 'depart date';
 }
 
 function getColumnWidth(colName: string): number {
@@ -33,7 +33,7 @@ function getColumnWidth(colName: string): number {
     case 'Age':
     case 'Sex':
     case 'Book Date':
-    case 'Departure Date':
+    case 'Depart Date':
       return 90;
     default:
       return 180;
@@ -124,7 +124,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       Age: d?.age || '',
       Sex: d?.sex || '',
       'Book Date': d?.book_date_gcj || '',
-      'Departure Date': d?.departure_date || 'In Custody',
+      'Depart Date': d?.departure_date || 'In Custody',
       Agency: d?.delivering_agency || '',
       Charges: d?.charges_summary || '',
       'Judge Ordered': d?.judge_ordered || '',
@@ -135,7 +135,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
 
   // Columns
   const columns = useMemo(() => {
-    return ['Name', 'Jacket #', 'Country', 'Age', 'Sex', 'Book Date', 'Departure Date', 'Agency', 'Charges', 'Judge Ordered', 'Penpal'];
+    return ['Name', 'Jacket #', 'Country', 'Age', 'Sex', 'Book Date', 'Depart Date', 'Agency', 'Charges', 'Judge Ordered', 'Penpal'];
   }, []);
 
   // Filter and sort with numeric collation
@@ -319,7 +319,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       sex: getVal(['Sex', 'Gender']),
       country: getVal(['Country', 'COO', 'Country of Origin']),
       book_date_gcj: getVal(['Book Date in GCJ', 'Book Date', 'GCJ Book Date']),
-      departure_date: getVal(['Departure date (or today)', 'Departure Date', 'Release Date', 'Dep Date']),
+      departure_date: getVal(['Depart date (or today)', 'Depart Date', 'Release Date', 'Dep Date']),
       cell: getVal(['Cell', 'Housing']),
       days_in_gcj: getVal(['Days in GCJ', 'Days GCJ']),
       days_prior_facility: getVal(['Days Prior Facility']),
