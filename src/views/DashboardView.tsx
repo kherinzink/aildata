@@ -276,12 +276,6 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
       {/* Top Metric Cards */}
       <View style={styles.grid}>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Total Records Ingested</Text>
-          <Text style={styles.cardValue}>
-            {serverStats ? serverStats.totalDynamic.toLocaleString() : records.length.toLocaleString()}
-          </Text>
-        </View>
-        <View style={styles.card}>
           <Text style={styles.cardTitle}>🟢 Current In Custody</Text>
           <Text style={[styles.cardValue, { color: '#166534' }]}>{activeCount.toLocaleString()}</Text>
         </View>
