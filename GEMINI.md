@@ -9,7 +9,7 @@
 - **Package Installation Rule:** ALWAYS use `npx expo install <package>` instead of `npm install` or `yarn add` to ensure packages match Expo SDK 58 compatibility matrix (except SheetJS `xlsx` official tarball).
 - **Avoid Blocking Dev Servers:** Do NOT execute persistent foreground commands (`npx expo start`, `wrangler dev`) during automated checks. For local testing, use static exports or background processes.
 - **Local D1 Emulation & Dev Secrets:**
-  - Local `wrangler dev` requires a gitignored `.dev.vars` file with `JWT_SECRET` (`>= 32` chars) and `ALLOW_LOCALHOST_CORS=true` (see `.dev.vars.example`).
+  - Local `wrangler dev` requires a gitignored `.dev.vars` file with `BETTER_AUTH_SECRET` (`>= 32` chars), `BETTER_AUTH_URL=http://localhost:8787`, and `ALLOW_LOCALHOST_CORS=true` (see `.dev.vars.example`).
   - When testing D1 queries or migrations locally, use `--local`:
     `npx wrangler d1 execute aildata-db --local --command="<SQL>"`
     `npx wrangler d1 execute aildata-db --local --file=<path-to-sql>`
@@ -24,11 +24,11 @@
 - **Targeted View Reads:** `DashboardView.tsx` (~970 lines), `SpreadsheetView.tsx` (~1,010 lines), `AnalyticsView.tsx` (~2,460 lines), and `AdminView.tsx` (~2,530 lines) are large. Use surgical `StartLine`/`EndLine` reads or grep rather than loading entire files repeatedly.
 
 ## 3. Codebase Architecture Boundaries & Reference
-- **Frontend Code:** Lives in `App.tsx`, `src/views/` (`DashboardView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`), `src/components/`, `src/assets/`, and `src/services/dataService.ts`.
-- **Worker / API Code:** Lives in `worker/` (`worker/index.ts` and modular helpers `worker/src/*.ts`: `normalizer.ts`, `lookupResolver.ts`, `deduplicator.ts`, `analytics.ts`, `analyticsTimeSeries.ts`, `auditLogger.ts`, `retention.ts`).
-- **Database Schemas & Migrations:** SQL definitions live in `src/database/` (`d1_schema.sql`, `schema.sql`) and `migrations/` (`0002_` through `0011_*.sql`).
+- **Frontend Code:** Lives in `App.tsx`, `src/views/` (`DashboardView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`), `src/components/` (including `AccountSecurityModal`), `src/assets/`, and `src/services/` (`authClient.ts`, `dataService.ts`).
+- **Worker / API & Proxy Code:** Lives in `worker/` (`worker/index.ts` and modular helpers `worker/src/*.ts`: `auth.ts`, `authSchema.ts`, `normalizer.ts`, `lookupResolver.ts`, `deduplicator.ts`, `analytics.ts`, `analyticsTimeSeries.ts`, `auditLogger.ts`, `retention.ts`) and `functions/api/[[path]].ts` (Cloudflare Pages Service Binding proxy).
+- **Database Schemas & Migrations:** SQL definitions live in `src/database/` (`d1_schema.sql`, `schema.sql`) and `migrations/` (`0002_` through `0014_*.sql`).
 - **Security Headers:** Cloudflare Pages headers live in `public/_headers` (copied to `dist/_headers`).
-- **Session & Storage Abstraction:** All auth/token interactions in the frontend MUST pass through `src/services/dataService.ts` to maintain cross-platform compatibility (web `localStorage` vs native storage).
+- **Session & Auth Abstraction:** All auth and API interactions in the frontend MUST pass through `src/services/authClient.ts` and `src/services/dataService.ts` using first-party `HttpOnly` cookies (`credentials: 'include'`) — never store auth tokens in `localStorage`.
 - **Relational vs. Dynamic Separation:**
   - Raw imports are stored as category snapshots in `dynamic_records`.
   - Normalized records belong to `detainees` -> `detentions` (FKs to `facilities`, `agencies`) -> `charges`, `legal_proceedings` (FK to `habeas`), `correspondence` (`penpal`, `loc_note`).
@@ -37,7 +37,7 @@
   - Data generators & parsers: `generate_10k_xlsx.js`, `generate_comparison_xlsx.js`, `generate_mini_duplicates_xlsx.js`, `parse_test1_ods.py`, `inspect_ods.py`, `migrate_to_relational.py`, `import_test1_to_sqlite.py`.
 
 ## 4. API Routing & RBAC Summary
-- **Public Routes:** `GET /api/auth/setup-status`, `POST /api/auth/login`, `POST /api/auth/register` (First-Use setup or Admin only), `GET /api/auth/invite/:token`, `POST /api/auth/activate`.
+- **Public / Better Auth Routes:** `GET /api/auth/setup-status`, `GET /api/auth/me`, Better Auth `/api/auth/*` (email sign-in, sign-out, TOTP 2FA, Passkeys, Google OAuth, sessions), `POST /api/auth/register` (First-Use setup or Admin only), `GET /api/auth/invite/:token`, `POST /api/auth/activate`.
 - **Viewer Routes (Read-only):** `GET /api/records/categories`, `GET /api/detainees`, `GET /api/detainees/:id`, `GET /api/stats`.
 - **Analyst Routes (`analyst` | `admin`):** `GET /api/records`, `PATCH /api/detainees/:id`, `POST /api/records/analyze`, `POST /api/records/commit`, `POST /api/records/batch`, `POST /api/export`, `GET /api/analytics/options`, `POST /api/analytics/summary`, `POST /api/analytics/drilldown`, `POST /api/analytics/timeseries`, `POST /api/analytics/compare`.
 - **Admin Routes (`admin` only):** Team invites (`POST /api/auth/invite`), audit logs (`GET /api/admin/audit-logs`), user management (`GET /api/admin/users`, `PATCH /api/admin/users/:id/role`, `PATCH /api/admin/users/:id/status`, `POST /api/admin/users/:id/unlock`, `POST /api/admin/users/:id/reset-invite`, `POST /api/admin/users/:id/password`, `DELETE /api/admin/users/:id`), scoped category deletion (`DELETE /api/records/category/:cat?scope=staging|relational|all`), scoped database reset (`DELETE /api/records?scope=staging|relational|all`), and maintenance purge (`POST /api/maintenance/purge`).

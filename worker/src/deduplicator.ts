@@ -672,12 +672,12 @@ export async function commitCuratedIngestion(
   for (let i = 0; i < sanitizedCleanRows.length; i++) {
     const item = sanitizedCleanRows[i];
     const { normalized, rawJson, rowIndex } = item;
-    const dynamicId = `rec_${Date.now()}_${rowIndex}_${Math.random().toString(36).substring(2, 5)}`;
+    const dynamicId = `rec_${crypto.randomUUID()}`;
     const d = normalized.detainee;
     const dt = normalized.detention;
 
-    const detaineeId = `det_${d.jacket_number || d.ice_case_number || (d.name ? d.name.replace(/\s+/g, '_') : 'unk')}_${Math.random().toString(36).substring(2, 7)}`;
-    const detentionId = `dtn_${Date.now()}_${rowIndex}_${Math.random().toString(36).substring(2, 6)}`;
+    const detaineeId = `det_${crypto.randomUUID()}`;
+    const detentionId = `dtn_${crypto.randomUUID()}`;
 
     // Staging record
     statements.push(
@@ -773,7 +773,7 @@ export async function commitCuratedIngestion(
     const d = normalized.detainee;
     const dt = normalized.detention;
     const rawJson = JSON.stringify(incomingRow);
-    const dynamicId = `rec_${Date.now()}_${rowIndex}_${Math.random().toString(36).substring(2, 5)}`;
+    const dynamicId = `rec_${crypto.randomUUID()}`;
 
     // Raw staging
     statements.push(
@@ -784,8 +784,8 @@ export async function commitCuratedIngestion(
 
     if (action === 'create_new') {
       // Split / Create as completely new person
-      const newDetaineeId = `det_${d.jacket_number || d.ice_case_number || (d.name ? d.name.replace(/\s+/g, '_') : 'unk')}_${Math.random().toString(36).substring(2, 7)}`;
-      const newDetentionId = `dtn_${Date.now()}_${rowIndex}_${Math.random().toString(36).substring(2, 6)}`;
+      const newDetaineeId = `det_${crypto.randomUUID()}`;
+      const newDetentionId = `dtn_${crypto.randomUUID()}`;
 
       statements.push(
         db.prepare(`
@@ -914,7 +914,7 @@ export async function commitCuratedIngestion(
         }
       } else {
         // Repeat booking stay for existing detainee
-        const newDetentionId = `dtn_${Date.now()}_${rowIndex}_${Math.random().toString(36).substring(2, 6)}`;
+        const newDetentionId = `dtn_${crypto.randomUUID()}`;
         statements.push(
           db.prepare(`
             INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)

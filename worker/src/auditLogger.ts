@@ -3,6 +3,25 @@
 // Records security and administrative events to the immutable audit_logs table
 // ============================================================================
 
+const MAX_AUDIT_METADATA_BYTES = 4096;
+
+function serializeBoundedMetadata(metadata?: Record<string, any> | null): string | null {
+  if (!metadata) return null;
+  try {
+    const json = JSON.stringify(metadata);
+    if (json.length <= MAX_AUDIT_METADATA_BYTES) {
+      return json;
+    }
+    return JSON.stringify({
+      truncated: true,
+      originalBytes: json.length,
+      preview: json.slice(0, MAX_AUDIT_METADATA_BYTES - 128)
+    });
+  } catch {
+    return JSON.stringify({ serializationError: true });
+  }
+}
+
 export async function recordAuditLog(
   db: D1Database,
   actor: { id?: string; email?: string } | null,
@@ -12,10 +31,10 @@ export async function recordAuditLog(
   request?: Request
 ): Promise<void> {
   try {
-    const ip = request?.headers.get('CF-Connecting-IP') || 
-               request?.headers.get('X-Forwarded-For') || 
-               'unknown';
-    
+    // Trust only Cloudflare's edge-populated CF-Connecting-IP header (never spoofable X-Forwarded-For)
+    const ip = request?.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+    const serializedMeta = serializeBoundedMetadata(metadata);
+
     await db.prepare(
       `INSERT INTO audit_logs (actor_id, actor_email, action, target_id, metadata, ip_address) 
        VALUES (?, ?, ?, ?, ?, ?)`
@@ -24,7 +43,7 @@ export async function recordAuditLog(
       actor?.email || 'unauthenticated',
       action,
       targetId || null,
-      metadata ? JSON.stringify(metadata) : null,
+      serializedMeta,
       ip
     ).run();
   } catch (err) {

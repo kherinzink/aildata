@@ -13,6 +13,7 @@ Ensure `wrangler.toml` in the project root has the correct database binding and 
 name = "aildata"
 main = "worker/index.ts"
 compatibility_date = "2026-11-07"
+compatibility_flags = ["nodejs_compat"]
 
 [[d1_databases]]
 binding = "DB"
@@ -23,10 +24,16 @@ database_id = "your-actual-database-id-uuid"
 crons = ["0 3 * * *"]
 ```
 
-### Step 2: Provision `JWT_SECRET` (Required — Fail-Closed)
-The Worker refuses API requests (`500`) if `JWT_SECRET` is unset or shorter than 32 characters. Generate and upload a strong random secret before deploying:
+### Step 2: Provision Better Auth Secrets (Required — Fail-Closed)
+The Worker refuses API requests (`500`) if neither `BETTER_AUTH_SECRET` nor `JWT_SECRET` is >= 32 characters. Configure Better Auth secrets before deploying:
 ```bash
-openssl rand -hex 32 | npx wrangler secret put JWT_SECRET
+openssl rand -hex 32 | npx wrangler secret put BETTER_AUTH_SECRET
+printf '%s' 'https://aildata-web.pages.dev' | npx wrangler secret put BETTER_AUTH_URL
+```
+*(Optional — Sign in with Google)* Create a Google OAuth 2.0 Web Client with authorized redirect URI `https://aildata-web.pages.dev/api/auth/callback/google`, then upload:
+```bash
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
 ```
 > **Do NOT set `ALLOW_LOCALHOST_CORS`** in production. Keep `ALLOW_LOCALHOST_CORS=true` strictly inside your local gitignored `.dev.vars` (see `.dev.vars.example`).
 
@@ -35,10 +42,12 @@ openssl rand -hex 32 | npx wrangler secret put JWT_SECRET
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
   ```
-- **Existing D1 database:** Apply pending incremental migrations from `migrations/` in order (e.g. `0009_analytics_indexes.sql`, `0010_security_hardening_sessions.sql`, `0011_correspondence_loc_note.sql`):
+- **Existing D1 database:** Apply pending incremental migrations from `migrations/` in order (`0012_audit_log_immutability.sql`, `0013_better_auth.sql`):
   ```bash
-  npx wrangler d1 execute aildata-db --remote --file=./migrations/<migration_file>.sql
+  npx wrangler d1 execute aildata-db --remote --file=./migrations/0012_audit_log_immutability.sql
+  npx wrangler d1 execute aildata-db --remote --file=./migrations/0013_better_auth.sql
   ```
+  *(After verifying login in production, optionally apply `migrations/0014_cleanup_legacy_auth.sql` to drop legacy `users` and `failed_logins` tables.)*
 
 ### Step 4: Deploy the Worker API Live
 Publish the serverless API gateway and daily cron trigger to Cloudflare Workers:
@@ -49,18 +58,29 @@ npx wrangler deploy
 
 ---
 
-## Part 2: Web App Frontend Deployment (Cloudflare Pages)
+## Part 2: Web App Frontend Deployment (Cloudflare Pages + `/api/*` Service Binding)
+
+### One-Time Pages Service Binding Setup (Required for First-Party `HttpOnly` Cookies)
+In the Cloudflare Dashboard:
+1. Open **Workers & Pages → `aildata-web` → Settings → Functions → Service bindings**.
+2. Click **Add binding**:
+   - **Variable name:** `API_WORKER`
+   - **Service:** `aildata`
+   - **Environment:** `production`
+3. Save (repeat for Preview environments if desired).
+
+`functions/api/[[path]].ts` automatically proxies all same-origin `/api/*` requests from `https://aildata-web.pages.dev` to the `aildata` Worker so Better Auth's `HttpOnly` cookies remain first-party with zero custom domain cost.
 
 ### One-Command Production Deploy
-The repository includes `./scripts/deploy_prod.sh`, which runs TypeScript checks (`npx tsc --noEmit`), exports `dist/` with `public/_headers` copied to `dist/_headers`, deploys the Worker, and deploys Cloudflare Pages:
+The repository includes `./scripts/deploy_prod.sh`, which runs TypeScript checks (`npx tsc --noEmit`), exports `dist/` with `public/_headers` copied to `dist/_headers`, deploys the Worker, and deploys Cloudflare Pages (including `functions/api/[[path]].ts`):
 ```bash
 ./scripts/deploy_prod.sh
 ```
 
 ### Manual Steps
-1. **Build the Static Web Bundle:**
+1. **Build the Static Web Bundle** (leave `EXPO_PUBLIC_API_BASE_URL` unset so production web uses same-origin `/api/*`):
    ```bash
-   EXPO_PUBLIC_API_BASE_URL="https://aildata.khanis.workers.dev" npm run build:web
+   npm run build:web
    cp public/_headers dist/_headers
    ```
    *(Copies `public/_headers` so Cloudflare Pages serves CSP, HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`.)*
@@ -77,7 +97,7 @@ The repository includes `./scripts/deploy_prod.sh`, which runs TypeScript checks
    ```bash
    cp .dev.vars.example .dev.vars
    ```
-   Set a `>= 32`-character `JWT_SECRET` and `ALLOW_LOCALHOST_CORS=true` inside `.dev.vars`.
+   Set a `>= 32`-character `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=http://localhost:8787`, and `ALLOW_LOCALHOST_CORS=true` inside `.dev.vars`.
 2. Initialize local D1 emulation:
    ```bash
    npx wrangler d1 execute aildata-db --local --file=./src/database/d1_schema.sql
@@ -95,14 +115,15 @@ The repository includes `./scripts/deploy_prod.sh`, which runs TypeScript checks
 
 ### First-Time Web Setup
 1. Open your live Cloudflare Pages web application in a browser.
-2. When `users` has 0 accounts, the Web UI displays **"First-Time Setup: Create Initial Administrator Account"**.
+2. When `user` has 0 accounts, the Web UI displays **"First-Time Setup: Create Initial Administrator Account"**.
 3. Enter your administrator email and a strong password (`>= 8` characters), then click **Create Administrator Account**.
-4. The backend provisions root `admin` permissions, issues a 24-hour DB-validated HMAC session token, and logs you in immediately.
+4. The backend atomically provisions root `admin` permissions, sets a first-party `HttpOnly` Better Auth session cookie, and logs you in immediately.
 
-### Permanent Self-Registration Lockout & Fragment Team Invites
-- Once the first administrator exists, `/api/auth/setup-status` returns `needsSetup: false` and public self-registration is permanently disabled.
+### Permanent Self-Registration Lockout, Fragment Invites, 2FA & Passkeys
+- Once the first administrator exists, `/api/auth/setup-status` returns `needsSetup: false` and public self-registration (including uninvited Google OAuth accounts) is permanently blocked.
 - **No Admin-Managed Passwords:** From the **🛡️ Admin** tab, enter a colleague's email and role (`viewer`, `analyst`, `admin`) to generate a 7-day activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so tokens are never sent in HTTP requests or logged in server access logs. Only the `SHA-256` hash of the invite token is stored in D1.
-- When the colleague opens the link, `AuthView` strips the token from browser history and prompts them to set their own password (`>= 8` characters).
+- Invited colleagues can either open the link to set their own password (`>= 8` characters), or immediately click **Sign in with Google** (if Google OAuth is configured) using their invited email address.
+- **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 email • ROLE`) to enable **Authenticator App 2FA (TOTP)** with backup codes, register **Passkeys (Face ID / Touch ID / YubiKey)**, and revoke other active sessions.
 
 ### Recommended Cloudflare Dashboard Settings
 - **SSL/TLS:** Set encryption mode to **Full (strict)** and enable **HSTS**.

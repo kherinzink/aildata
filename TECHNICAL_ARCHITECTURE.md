@@ -11,7 +11,7 @@ Aildata is built as a cloud-native application running on a pure serverless edge
 - **Frontend Application:** React Native (Expo SDK 58 / React Native Web) providing responsive desktop and mobile workspaces (`DashboardView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`).
 - **Backend Edge Gateway:** Cloudflare Worker (`worker/index.ts`) handling REST endpoints, RBAC security middleware, D1 batch transactions, and scheduled cron jobs.
 - **Database Engine:** Serverless SQLite at the edge via **Cloudflare D1** (`aildata-db`).
-- **Security & RBAC:** PBKDF2 Web Crypto password hashing, secure JWT bearer tokens, initial admin bootstrapping with permanent public self-registration lockout, and role enforcement (`viewer`, `analyst`, `admin`).
+- **Security & RBAC:** **Better Auth** (`worker/src/auth.ts`, `worker/src/authSchema.ts`) with same-origin `HttpOnly` cookies via Cloudflare Pages Function proxy (`functions/api/[[path]].ts`), PBKDF2 Web Crypto password hashing, TOTP 2FA, WebAuthn Passkeys, optional Google OAuth, initial admin bootstrapping with permanent closed-registration enforcement, and live D1 role enforcement (`viewer`, `analyst`, `admin`).
 - **Data Lifecycle Governance:** Ephemeral 1-year retention policy with daily summary metric rollups and cascading deletion of expired custody detentions.
 
 ---
@@ -34,26 +34,27 @@ Structured relational tables populated deterministically during batch/curated in
 - **`legal_proceedings`:** Judicial rulings and orders linked to detentions (`id`, `detention_id`, `habeus_id` FK → `habeas`, `judge_ordered`, `decision_date`).
 - **`correspondence`:** Active penpal connections (`penpal`) and prior-facility location / former penpal notes (`loc_note`, added in `migrations/0011_correspondence_loc_note.sql` and excluded from active `"Current with Penpal"` counts) linked to `detainees`.
 
-### Tier 3 — Users & Retention Rollups
-- **`users`:** Secure accounts (`id`, `email`, `password_hash`, `salt`, `role`, `status`, `token_version`, `invite_token` [SHA-256 hash], `invite_expires_at`, `last_login`, `created_at`).
+### Tier 3 — Better Auth Identity, Sessions & Retention Rollups
+- **`user`, `session`, `account`, `verification`, `twoFactor`, `passkey`, `rateLimit`:** Better Auth relational tables (`migrations/0013_better_auth.sql`, Drizzle schema in `worker/src/authSchema.ts`) storing accounts (`role`, `status`, `invite_token` [SHA-256 hash], `invite_expires_at`, `last_login`, `twoFactorEnabled`), D1-backed sessions, PBKDF2 credential & Google OAuth links, TOTP secrets/backup codes, WebAuthn passkeys, and cross-edge rate-limit counters.
 - **`aggregate_rollups`:** Permanent daily metric snapshots (`snapshot_date`, `total_active`, `total_released`, `with_penpal`, `by_country_json`, `by_agency_json`, `by_sex_json`).
 
 ---
 
-## 3. Security, Authentication & Initial Admin Setup
+## 3. Security, Authentication & Initial Admin Setup (Better Auth)
 
 ### Initial Setup Flow (`GET /api/auth/setup-status`)
-1. On boot, the client checks `/api/auth/setup-status`.
-2. If `SELECT COUNT(*) FROM users` is `0`, the API reports `needsSetup: true`.
-3. The frontend displays the initial administrator setup form. The first account created is automatically assigned the `admin` role.
-4. Once the first account exists, `needsSetup` becomes `false` permanently. Public self-registration is completely disabled.
+1. On boot, the client hydrates session state via `GET /api/auth/me` (with `credentials: 'include'`) and checks `/api/auth/setup-status` (`{ needsSetup, googleEnabled }`).
+2. If `SELECT COUNT(*) FROM user` is `0`, the API reports `needsSetup: true`.
+3. The frontend displays the initial administrator setup form. `POST /api/auth/register` atomically creates the root `admin` account (`WHERE NOT EXISTS (SELECT 1 FROM user)`) and sets a first-party `HttpOnly` Better Auth session cookie.
+4. Once the first account exists, `needsSetup` becomes `false` permanently. Public self-registration (email or uninvited Google OAuth) is permanently blocked.
 
-### One-Click Team Invites & Self-Activation
-- Any subsequent user creation requires an authenticated administrator token (`role === 'admin'`).
-- **No Admin-Managed Passwords:** Administrators use `POST /api/auth/invite` to generate a 7-day cryptographically secure activation token. Only the `SHA-256` hash of the token is stored in `users.invite_token`.
+### One-Click Team Invites, MFA, Passkeys & Google SSO
+- Any subsequent user creation requires an authenticated administrator session (`role === 'admin'`).
+- **No Admin-Managed Passwords:** Administrators use `POST /api/auth/invite` to generate a 7-day cryptographically secure activation token. Only the `SHA-256` hash of the token is stored in `user.invite_token`.
 - The administrator copies the activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so the token is never sent in HTTP requests or logged in access logs.
-- The team member opens the link, `AuthView` strips the fragment from browser history and validates the token via `GET /api/auth/invite/:token`, and the user chooses their own password (>= 8 chars) via `POST /api/auth/activate`.
-- Once activated, the one-time token hash is cleared, `token_version` increments, the user's salted PBKDF2 hash is stored, and a DB-validated 24-hour HMAC session token is issued immediately.
+- Invited users either open the link to set their own password (`>= 8` chars via `POST /api/auth/activate`) or immediately click **Sign in with Google** (when configured) to link their Google account automatically.
+- Authenticated users click their header badge to open `AccountSecurityModal`, where they can enable **TOTP 2FA** (with recovery backup codes), register **Passkeys (WebAuthn)**, and revoke other active device sessions.
+- Admin role changes, suspensions, invite resets, password resets, and deletions immediately revoke all D1 `session` rows for that user (`revokeAllUserSessions`).
 
 ---
 
@@ -85,19 +86,20 @@ To balance historical data retention with privacy and storage efficiency:
 
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
-| `GET /api/auth/setup-status` | Public | Returns `{ needsSetup: boolean }` based on user count |
-| `POST /api/auth/login` | Public | Validates credentials (timing-safe PBKDF2) and returns DB-validated 24-hour HMAC session token |
-| `POST /api/auth/register` | **Admin** (or First Use) | Provisions root admin account during initial setup (min 8-char password) |
+| `GET /api/auth/setup-status` | Public | Returns `{ needsSetup, googleEnabled }` based on user count and Google OAuth secret presence |
+| `GET /api/auth/me` | Authenticated | Returns live authenticated `{ user }` (id, email, name, role, status, twoFactorEnabled) from Better Auth session cookie |
+| `/api/auth/*` (Better Auth) | Public / Session | Better Auth handler for email sign-in, sign-out, TOTP 2FA (`/two-factor/*`), Passkeys (`/passkey/*`), Google OAuth (`/sign-in/social`, `/callback/google`), and session management |
+| `POST /api/auth/register` | **Admin** (or First Use) | Atomically provisions root admin during initial setup or direct admin account creation (min 8-char password) |
 | `POST /api/auth/invite` | **Admin** | Generates a 7-day secure one-click activation link (stored as SHA-256 hash) |
 | `GET /api/auth/invite/:token` | Public | Validates an invitation link (via SHA-256 hash lookup) and returns pre-filled email and role |
-| `POST /api/auth/activate` | Public | Allows invited users to choose their own password (>= 8 chars) and activate account |
-| `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, and lock metrics |
+| `POST /api/auth/activate` | Public | Allows invited users to choose their own password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
+| `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
-| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`), bumps `token_version`, enforces last-admin guard |
-| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates user account, bumps `token_version`, enforces self/sole-admin safeguards |
-| `POST /api/admin/users/:id/unlock` | **Admin** | Unlocks brute-force rate-limited accounts (audit-logged `ACCOUNT_UNLOCKED`) |
-| `POST /api/admin/users/:id/reset-invite` | **Admin** | Generates new 7-day hashed activation link, bumps `token_version` (audit-logged `INVITE_RESET`) |
-| `POST /api/admin/users/:id/password` | **Admin** | Direct manual password reset (>= 8 chars), bumps `token_version` (audit-logged `PASSWORD_RESET`) |
+| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`), revokes active sessions, enforces last-admin guard |
+| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates user account, revokes active sessions, enforces self/sole-admin safeguards |
+| `POST /api/admin/users/:id/unlock` | **Admin** | Clears D1 rate-limit entries for a user (audit-logged `ACCOUNT_UNLOCKED`) |
+| `POST /api/admin/users/:id/reset-invite` | **Admin** | Generates new 7-day hashed activation link and revokes active sessions (audit-logged `INVITE_RESET`) |
+| `POST /api/admin/users/:id/password` | **Admin** | Direct manual password reset (>= 8 chars) and session revocation (audit-logged `PASSWORD_RESET`) |
 | `DELETE /api/admin/users/:id` | **Admin** | Permanently deletes user account with self/sole-admin protections (audit-logged `USER_DELETED`) |
 | `GET /api/records` | **Analyst** | Returns paginated raw dynamic staging snapshots (`limit` 1..500, optional `?category=`) |
 | `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
@@ -115,5 +117,5 @@ To balance historical data retention with privacy and storage efficiency:
 | `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (capped at 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
 | `DELETE /api/records/category/:cat` | **Admin** | Deletes category records (supports `?scope=staging`, `?scope=relational`, `?scope=all`) |
-| `DELETE /api/records` | **Admin** | Clears database records (supports `?scope=staging`, `?scope=relational`, `?scope=all`) |
+| `DELETE /api/records` | **Admin** | Clears database records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Manually triggers the 1-year rollup snapshot and purge job |

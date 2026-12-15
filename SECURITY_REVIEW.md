@@ -2,32 +2,36 @@
 
 ## 1. Executive Summary & Architecture Overview
 Aildata implements a defense-in-depth security architecture tailored for edge deployment on Cloudflare Workers, Cloudflare Pages, and D1 SQLite. Key security pillars include:
-- **Fail-Closed Cryptographic Sessions:** HMAC-SHA256 signed session tokens with a **24-hour TTL**, strictly requiring a >= 32-character `JWT_SECRET` environment secret (zero hardcoded fallbacks; fails closed with HTTP `500`).
-- **Live DB-Backed Session Revocation (`token_version`):** Every authenticated request performs a primary-key lookup in `users` (`status`, `role`, `token_version`), immediately invalidating tokens upon suspension, deletion, role change, password reset, or invite reset, and always enforcing the live database role.
+- **Better Auth + First-Party `HttpOnly` Cookie Sessions:** Powered by **Better Auth** (`better-auth`, `@better-auth/passkey`, `drizzle-orm` on Cloudflare D1) routed through a same-origin Cloudflare Pages Function `/api/*` Service Binding proxy (`functions/api/[[path]].ts` → `API_WORKER`). Eliminates `localStorage` bearer tokens in favor of `HttpOnly; Secure; SameSite=Lax` cookies with a **24-hour TTL**, strictly requiring a >= 32-character `BETTER_AUTH_SECRET` (or `JWT_SECRET` fallback during cutover; fails closed with HTTP `500`).
+- **MFA (TOTP + Backup Codes), Passkeys (WebAuthn), & Optional Google SSO:** Supports authenticator-app TOTP 2FA with recovery codes, phishing-resistant WebAuthn Passkeys, and optional Google OAuth (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`) with closed-registration enforcement (`disableSignUp: true`, `disableImplicitSignUp: true`, `databaseHooks.user.create.before`).
+- **Live DB-Backed Session Revocation:** Every authenticated request validates the Better Auth session cookie against D1 `session` and `user` tables (`status === 'active'`), always enforcing the live database `role` and immediately deleting all D1 `session` rows upon suspension, deletion, role change, password reset, or invite reset.
 - **Role-Based Access Control (RBAC):** Three privilege tiers (`viewer`, `analyst`, `admin`) with strict API route gating across `/api/records`, `/api/export`, `/api/analytics/*`, and `/api/admin/*`.
-- **Hardened Password & Invite Flows:** PBKDF2-SHA256 password hashing (100,000 iterations) with per-user cryptographic salts, dummy-hash timing-oracle mitigation, constant-time hash comparison (`timingSafeEqual`), 8-character minimum password validation across all endpoints, SHA-256 hashed invite tokens in D1, and URL-fragment invite links (`/#invite=...`) stripped from browser history on load.
-- **Brute-Force Protection:** Dedicated `failed_logins` table storing UTC ISO-8601 lockout timestamps (`locked_until`), automatic counter reset after lock expiry, and immutable `ACCOUNT_LOCKED` / `ACCOUNT_UNLOCKED` audit logs.
+- **Hardened Password & Invite Flows:** Web Crypto PBKDF2-SHA256 password hashing (100,000 iterations, `pbkdf2_v1:<salt>:<hex>`) with per-user cryptographic salts and constant-time digest comparison (`timingSafeEqual`), 8-character minimum password validation across all endpoints, SHA-256 hashed invite tokens in D1, and URL-fragment invite links (`/#invite=...`) stripped from browser history on load.
+- **Distributed D1 Rate Limiting:** Better Auth D1-backed `rateLimit` storage enforces cross-edge rate limits on sign-in, 2FA verification, and auth endpoints across Worker isolates.
 - **Strict CORS & Defensive HTTP Headers:** Scheme-validated HTTPS CORS matching (`https://aildata-web.pages.dev` and `https://*.aildata-web.pages.dev`), opt-in `ALLOW_LOCALHOST_CORS=true` for local dev only, defensive Worker headers, and Cloudflare Pages `public/_headers` (CSP, HSTS, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`).
-- **SQL Injection & Resource Exhaustion Defense:** Parameterized D1 queries (`.bind(...)`), runtime allowlists for dynamic `ORDER BY` and lookup tables, bounded pagination (`parseBoundedInt`) preventing `LIMIT -1` bypasses, and ingestion payload caps (`50,000` rows / `100 MB`).
-- **Immutable Audit Logging with Before/After Diffs:** Dedicated `audit_logs` table covering all auth, user lifecycle, admin security, ingestion, export, and record-edit events.
+- **SQL Injection & Resource Exhaustion Defense:** Parameterized D1 queries (`.bind(...)`), runtime allowlists for dynamic `ORDER BY` and lookup tables, bounded pagination (`parseBoundedInt`) preventing `LIMIT -1` bypasses, streaming body-size enforcement (`readJsonWithLimit`: `64 KB` standard JSON / `100 MB` & `50,000` rows for ingestion regardless of `Content-Length`), and opaque `crypto.randomUUID()` entity IDs (no PII embedded in IDs or URLs).
+- **Database-Enforced Immutable Audit Logging:** `audit_logs` protected by SQLite `BEFORE UPDATE` / `BEFORE DELETE` abort triggers (`migrations/0012_audit_log_immutability.sql`), trusting only `CF-Connecting-IP` (never spoofable `X-Forwarded-For`), with 4 KB metadata size capping and before/after diffs.
 
 ---
 
 ## 2. Component-by-Component Security Evaluation
 
-### A. Authentication & Session Management
-- **No Fallback Secret:** `worker/index.ts` has no hardcoded JWT secret. Requests fail closed with `500` if `env.JWT_SECRET` is unset or shorter than 32 characters. Local `wrangler dev` supplies `JWT_SECRET` and `ALLOW_LOCALHOST_CORS=true` via gitignored `.dev.vars` (template in `.dev.vars.example`).
-- **Password Hashing & Timing Resistance:** Uses Web Crypto `PBKDF2` (100,000 iterations, SHA-256) with unique 16-byte random salts (`migrations/0005_security_hardening.sql`), runs a dummy PBKDF2 derivation when an email does not exist to prevent timing-based account enumeration, and compares digests using constant-time byte comparison (`crypto.subtle.timingSafeEqual` with XOR fallback). All account creation/password endpoints (`/api/auth/register`, `/api/auth/activate`, `/api/admin/users/:id/password`) enforce `typeof password === 'string' && password.length >= 8`.
-- **DB-Verified 24-Hour Sessions:** `verifySignedToken()` requires a valid HMAC-SHA256 signature, strict finite numeric `exp > Date.now()`, and integer `tv >= 1`. `getAuthenticatedUser()` validates `(id, status === 'active', token_version === payload.tv)` against D1 (`migrations/0010_security_hardening_sessions.sql`) and binds the **live database `role`** rather than trusting the token's cached role. `token_version` increments automatically on role change, status change, invite reset, password reset, and account activation.
-- **Hashed Invite Tokens & Fragment Links:** Invite tokens are stored in `users.invite_token` as `SHA-256(inviteToken)` hex digests; the raw token is returned once to the inviting administrator and shared via URL fragment (`/#invite=...`) so tokens are never sent in HTTP requests or logged in server access logs. `AuthView.tsx` clears the invite token from `window.history.replaceState` immediately after reading it.
-- **Brute-Force Protection:** `failed_logins` stores UTC ISO-8601 `locked_until` strings (with backward-compatible UTC parsing for legacy SQLite `datetime()` rows), resets `attempt_count` cleanly once a lock window expires, and records `ACCOUNT_LOCKED` on lockout threshold (`attempts >= 5`).
+### A. Authentication & Session Management (Better Auth)
+- **No Fallback Secret:** `worker/src/auth.ts` has no hardcoded signing secret. Requests fail closed with `500` if neither `env.BETTER_AUTH_SECRET` nor `env.JWT_SECRET` is >= 32 characters. Local `wrangler dev` supplies `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, and `ALLOW_LOCALHOST_CORS=true` via gitignored `.dev.vars` (template in `.dev.vars.example`).
+- **First-Party `HttpOnly` Session Cookies:** Production web traffic routes `/api/*` through `functions/api/[[path]].ts` via a Cloudflare Pages Service Binding (`API_WORKER`) to the `aildata` Worker, keeping cookies strictly same-origin on `https://aildata-web.pages.dev` (`HttpOnly; Secure; SameSite=Lax`, 24-hour expiration). Zero session tokens are stored in `localStorage` or readable by JavaScript.
+- **Web Crypto PBKDF2 Hashing:** Overrides Better Auth's default scrypt with Web Crypto `PBKDF2` (100,000 iterations, SHA-256, `pbkdf2_v1:<salt>:<hex>`) for Cloudflare Workers CPU safety and seamless zero-reset migration of existing `users` (`migrations/0013_better_auth.sql`), using constant-time byte comparison (`crypto.subtle.timingSafeEqual` with XOR fallback). All password endpoints enforce `>= 8` characters.
+- **TOTP 2FA, Passkeys, & Closed-Registration Google SSO:** Users manage authenticator-app TOTP 2FA (with backup recovery codes), WebAuthn Passkeys, and active device sessions from `AccountSecurityModal.tsx`. Google OAuth activates automatically only when `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set, uses `disableImplicitSignUp: true` + `accountLinking.trustedProviders: ['google']`, and rejects uninvited accounts via `databaseHooks.user.create.before`.
+- **DB-Verified Sessions & Immediate Revocation:** `getAuthenticatedSessionUser()` resolves the signed Better Auth session cookie against D1 `session` and `user` tables, verifying `status === 'active'` and binding the **live database `role`**. Admin role changes, suspensions, invite resets, password resets, and deletions immediately purge all D1 `session` rows (`revokeAllUserSessions`).
+- **Hashed Invite Tokens & Fragment Links:** Invite tokens are stored in `user.invite_token` as `SHA-256(inviteToken)` hex digests; the raw token is returned once to the inviting administrator and shared via URL fragment (`/#invite=...`) so tokens are never sent in HTTP requests or logged in server access logs. `AuthView.tsx` clears the invite token from `window.history.replaceState` immediately after reading it.
+- **D1 Rate Limiting:** Better Auth's D1-backed `rateLimit` table throttles repeated sign-in, invite, and 2FA verification attempts globally across Cloudflare edge isolates (`POST /api/admin/users/:id/unlock` clears rate-limit buckets for an account).
 
 ### B. Authorization, Pagination Bounds & Administrative Guards
 - **RBAC Enforcement:**
   - `viewer`: Read-only access to `/api/detainees`, `/api/detainees/:id`, `/api/stats`, `/api/records/categories`.
   - `analyst` / `admin`: Access to raw staging (`GET /api/records`), bulk export (`POST /api/export`), ingestion (`POST /api/records/batch`, `/analyze`, `/commit`), in-place edits (`PATCH /api/detainees/:id`), and the **Advanced Analytics** tab (`/api/analytics/*`).
   - `admin`: Exclusive access to `/api/admin/*`, `/api/auth/invite`, scoped deletion (`DELETE /api/records*`), and `POST /api/maintenance/purge`.
-- **Bounded Pagination & Payload Caps:** Shared `parseBoundedInt()` clamps `limit` and `offset` across `/api/detainees` (`1..1000`), `/api/admin/audit-logs` (`1..500`), and `/api/records` (`1..500`), preventing SQLite `LIMIT -1` full-table dumps and `NaN` bindings. Batch/curated ingestion routes enforce a `50,000`-row and `100 MB` per-request cap (`413 Payload Too Large`).
+- **Atomic First-Admin Bootstrap:** `POST /api/auth/register` uses an atomic conditional insert (`INSERT ... SELECT ... WHERE NOT EXISTS (SELECT 1 FROM users)`) when bootstrapping the initial administrator, eliminating concurrent first-user race conditions.
+- **Bounded Pagination, Streaming Payload Caps & Destructive Guards:** Shared `parseBoundedInt()` clamps `limit` and `offset` across `/api/detainees` (`1..1000`), `/api/admin/audit-logs` (`1..500`), and `/api/records` (`1..500`), preventing SQLite `LIMIT -1` full-table dumps and `NaN` bindings. `readJsonWithLimit()` enforces true streaming byte caps (`64 KB` on auth/admin/edit/export/analytics routes, `100 MB` + `50,000` rows on ingestion routes) even when `Content-Length` is omitted or spoofed. `DELETE /api/records` requires an explicit `X-Confirm-Destructive: true` header, and `POST /api/export` uses explicit column projections.
 - **Critical Administrative Safeguards:**
   - Prevents an administrator from self-suspending or self-deleting.
   - Prevents demoting, suspending, or deleting the **last remaining active administrator**.
@@ -49,7 +53,7 @@ Aildata implements a defense-in-depth security architecture tailored for edge de
 
 ## 3. Audit Logging Subsystem & Before/After Diffs
 To ensure accountability, compliance, and non-repudiation, an immutable audit logging system is integrated:
-- **Database Schema:** `audit_logs` table (`migrations/0007_audit_logs.sql`) tracking `actor_id`, `actor_email`, `action`, `target_id`, `metadata`, `ip_address`, and `created_at`.
+- **Database Schema & Triggers:** `audit_logs` table (`migrations/0007_audit_logs.sql`) protected by `BEFORE UPDATE` and `BEFORE DELETE` `RAISE(ABORT)` triggers (`migrations/0012_audit_log_immutability.sql`), tracking `actor_id`, `actor_email`, `action`, `target_id`, bounded `metadata` (<= 4 KB), `ip_address` (`CF-Connecting-IP` only), and `created_at`.
 - **Before/After Diff Tracking:** Captures exact field-level state transitions (`field`, `before`, `after`) for detainee profiles, detention stays, charges, correspondence, legal proceedings, and administrator role/status modifications.
 - **Tracked Events:**
   - Auth: `LOGIN_SUCCESS`, `LOGIN_FAILED`, `ACCOUNT_LOCKED`, `ACCOUNT_UNLOCKED`
@@ -63,21 +67,27 @@ To ensure accountability, compliance, and non-repudiation, an immutable audit lo
 
 ## 4. Cloudflare Production Deployment Checklist
 
-### 1. Required Worker Secret (`JWT_SECRET`) & D1 Migration
-- Provision a >= 32-character random secret in Cloudflare before deploying:
+### 1. Required Worker Secrets, Pages Service Binding & D1 Migrations
+- Provision required Worker secrets in Cloudflare before deploying:
   ```bash
-  openssl rand -hex 32 | npx wrangler secret put JWT_SECRET
+  openssl rand -hex 32 | npx wrangler secret put BETTER_AUTH_SECRET
+  printf '%s' 'https://aildata-web.pages.dev' | npx wrangler secret put BETTER_AUTH_URL
   ```
-- Apply migration `0010_security_hardening_sessions.sql` to remote D1 before deploying the updated Worker:
+- *(Optional)* Enable Sign in with Google by adding Google OAuth credentials (redirect URI: `https://aildata-web.pages.dev/api/auth/callback/google`):
   ```bash
-  npx wrangler d1 execute aildata-db --remote --file=migrations/0010_security_hardening_sessions.sql
+  npx wrangler secret put GOOGLE_CLIENT_ID
+  npx wrangler secret put GOOGLE_CLIENT_SECRET
   ```
+- Bind the Worker to Cloudflare Pages in the Cloudflare Dashboard: **Workers & Pages → `aildata-web` → Settings → Functions → Service bindings → Add**: Variable name `API_WORKER` → Service `aildata` (Production & Preview).
+- Apply pending migrations to remote D1 in order:
+  ```bash
+  npx wrangler d1 execute aildata-db --remote --file=migrations/0012_audit_log_immutability.sql
+  npx wrangler d1 execute aildata-db --remote --file=migrations/0013_better_auth.sql
+  ```
+  *(Once production login is verified, optionally run `migrations/0014_cleanup_legacy_auth.sql` to drop the legacy `users` and `failed_logins` tables.)*
 - **Do NOT set `ALLOW_LOCALHOST_CORS`** in production `wrangler.toml` or Cloudflare Dashboard variables; keep it exclusively in local gitignored `.dev.vars`.
 
 ### 2. Cloudflare WAF Rate Limiting & Edge Settings
 - **SSL/TLS:** Set encryption mode to **Full (strict)** and enable **HSTS**.
-- **WAF Rate Limiting:** Configure IP-based Cloudflare WAF Rate Limiting rules on `/api/auth/login`, `/api/auth/invite/*`, and `/api/auth/activate` to prevent distributed account-lockout DoS and token guessing.
+- **WAF Rate Limiting:** Layer Cloudflare WAF IP rate-limiting rules on `/api/auth/*` on top of Better Auth's D1 rate limiter.
 - **Edge Caching:** Authenticated `/api/*` routes return `Cache-Control: no-store, no-cache, must-revalidate, proxy-revalidate` and `Vary: Origin`.
-
-### 3. Longer-Term Session Cookie Roadmap
-- Web sessions currently use 24-hour DB-validated HMAC bearer tokens in `localStorage` to support cross-origin `pages.dev` -> `workers.dev` and React Native clients. Once a custom shared domain (e.g. `app.aildata.org` + `api.aildata.org`) is configured, migrate web sessions to **`HttpOnly; Secure; SameSite=Strict`** cookies so JavaScript cannot access session credentials.

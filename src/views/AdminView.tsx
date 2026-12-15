@@ -714,7 +714,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
           <View style={{ flex: 1, minWidth: 220 }}>
             <Text style={styles.cardTitle}>➕ Provision & Invite Users</Text>
             <Text style={styles.cardSubtitle}>
-              Invite team members via a 7-day self-service activation link, or provision directly.
+              Invite team members via a 7-day activation link (they can set a password or sign in with Google if enabled), or provision directly.
             </Text>
           </View>
           <TouchableOpacity
@@ -902,11 +902,31 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
                           <Text style={styles.badgeLockedText}>🔒 LOCKED ({user.failed_attempts} FAILED)</Text>
                         </View>
                       )}
+
+                      {/* Security Method Badges (Better Auth) */}
+                      {Boolean(user.two_factor_enabled) && (
+                        <View style={[styles.badgePill, styles.badgeSecurity]}>
+                          <Text style={styles.badgeSecurityText}>🛡️ 2FA</Text>
+                        </View>
+                      )}
+                      {Number(user.passkey_count || 0) > 0 && (
+                        <View style={[styles.badgePill, styles.badgeSecurity]}>
+                          <Text style={styles.badgeSecurityText}>
+                            🔑 PASSKEY{Number(user.passkey_count) > 1 ? ` (${user.passkey_count})` : ''}
+                          </Text>
+                        </View>
+                      )}
+                      {Boolean(user.has_google) && (
+                        <View style={[styles.badgePill, styles.badgeGoogle]}>
+                          <Text style={styles.badgeGoogleText}>🌐 GOOGLE</Text>
+                        </View>
+                      )}
                     </View>
 
                     {/* Metadata Subtitle */}
                     <Text style={styles.userMeta}>
                       Created: {formatCSTDate(user.created_at)} • Last Login: {user.last_login ? formatCSTDateTime(user.last_login) : 'Never'}
+                      {typeof user.active_sessions === 'number' ? ` • Active Sessions: ${user.active_sessions}` : ''}
                     </Text>
                   </View>
 
@@ -2100,6 +2120,24 @@ const styles = StyleSheet.create({
   },
   badgeLockedText: {
     color: '#b91c1c',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  badgeSecurity: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
+  },
+  badgeSecurityText: {
+    color: '#1d4ed8',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  badgeGoogle: {
+    backgroundColor: '#f5f3ff',
+    borderColor: '#ddd6fe',
+  },
+  badgeGoogleText: {
+    color: '#6d28d9',
     fontSize: 11,
     fontWeight: '700',
   },

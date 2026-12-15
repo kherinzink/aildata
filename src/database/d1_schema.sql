@@ -101,28 +101,92 @@ CREATE TABLE IF NOT EXISTS correspondence (
     FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE
 );
 
--- 4. Users & Authentication (Email-based accounts & RBAC)
-CREATE TABLE IF NOT EXISTS users (
+-- 4. Better Auth Tables (Users, Sessions, Accounts, TOTP 2FA, Passkeys, Rate Limiting)
+CREATE TABLE IF NOT EXISTS user (
     id TEXT PRIMARY KEY,
-    email TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL,
-    salt TEXT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    emailVerified INTEGER NOT NULL DEFAULT 0,
+    image TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    twoFactorEnabled INTEGER DEFAULT 0,
     role TEXT NOT NULL DEFAULT 'viewer',
     status TEXT NOT NULL DEFAULT 'active',
-    token_version INTEGER NOT NULL DEFAULT 1,
-    last_login DATETIME,
-    invite_token TEXT,
-    invite_expires_at DATETIME,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    lastLogin INTEGER,
+    inviteToken TEXT,
+    inviteExpiresAt INTEGER
 );
 
--- Brute-force protection tracking
-CREATE TABLE IF NOT EXISTS failed_logins (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    identifier TEXT NOT NULL UNIQUE,
-    attempt_count INTEGER NOT NULL DEFAULT 1,
-    locked_until DATETIME,
-    last_attempt DATETIME DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE IF NOT EXISTS session (
+    id TEXT PRIMARY KEY,
+    expiresAt INTEGER NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    ipAddress TEXT,
+    userAgent TEXT,
+    userId TEXT NOT NULL,
+    FOREIGN KEY(userId) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS account (
+    id TEXT PRIMARY KEY,
+    accountId TEXT NOT NULL,
+    providerId TEXT NOT NULL,
+    userId TEXT NOT NULL,
+    accessToken TEXT,
+    refreshToken TEXT,
+    idToken TEXT,
+    accessTokenExpiresAt INTEGER,
+    refreshTokenExpiresAt INTEGER,
+    scope TEXT,
+    password TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    FOREIGN KEY(userId) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS verification (
+    id TEXT PRIMARY KEY,
+    identifier TEXT NOT NULL,
+    value TEXT NOT NULL,
+    expiresAt INTEGER NOT NULL,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS twoFactor (
+    id TEXT PRIMARY KEY,
+    secret TEXT NOT NULL,
+    backupCodes TEXT NOT NULL,
+    userId TEXT NOT NULL,
+    verified INTEGER DEFAULT 0,
+    failedVerificationCount INTEGER DEFAULT 0,
+    lockedUntil INTEGER,
+    FOREIGN KEY(userId) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS passkey (
+    id TEXT PRIMARY KEY,
+    name TEXT,
+    publicKey TEXT NOT NULL,
+    userId TEXT NOT NULL,
+    credentialID TEXT NOT NULL UNIQUE,
+    counter INTEGER NOT NULL DEFAULT 0,
+    deviceType TEXT NOT NULL,
+    backedUp INTEGER NOT NULL DEFAULT 0,
+    transports TEXT,
+    createdAt INTEGER,
+    aaguid TEXT,
+    FOREIGN KEY(userId) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS rateLimit (
+    id TEXT PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    count INTEGER NOT NULL,
+    lastRequest INTEGER NOT NULL
 );
 
 -- Immutable Audit Logs
@@ -161,9 +225,30 @@ CREATE INDEX IF NOT EXISTS idx_detentions_book_date ON detentions(book_date_gcj)
 CREATE INDEX IF NOT EXISTS idx_detentions_book_dep ON detentions(book_date_gcj, departure_date);
 CREATE INDEX IF NOT EXISTS idx_charges_detention_id ON charges(detention_id);
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_id ON correspondence(detainee_id);
-CREATE INDEX IF NOT EXISTS idx_users_invite_token ON users(invite_token);
-CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
-CREATE INDEX IF NOT EXISTS idx_failed_logins_identifier ON failed_logins(identifier);
+CREATE INDEX IF NOT EXISTS idx_ba_user_email ON user(email);
+CREATE INDEX IF NOT EXISTS idx_ba_user_invite_token ON user(inviteToken);
+CREATE INDEX IF NOT EXISTS idx_ba_user_status ON user(status);
+CREATE INDEX IF NOT EXISTS idx_ba_session_user_id ON session(userId);
+CREATE INDEX IF NOT EXISTS idx_ba_session_token ON session(token);
+CREATE INDEX IF NOT EXISTS idx_ba_account_user_id ON account(userId);
+CREATE INDEX IF NOT EXISTS idx_ba_account_provider ON account(providerId, accountId);
+CREATE INDEX IF NOT EXISTS idx_ba_verification_identifier ON verification(identifier);
+CREATE INDEX IF NOT EXISTS idx_ba_two_factor_user_id ON twoFactor(userId);
+CREATE INDEX IF NOT EXISTS idx_ba_passkey_user_id ON passkey(userId);
+CREATE INDEX IF NOT EXISTS idx_ba_passkey_credential_id ON passkey(credentialID);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_id);
+
+-- 7. Immutability Triggers for Audit Logs
+CREATE TRIGGER IF NOT EXISTS prevent_audit_logs_update
+BEFORE UPDATE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs is immutable: updates are forbidden');
+END;
+
+CREATE TRIGGER IF NOT EXISTS prevent_audit_logs_delete
+BEFORE DELETE ON audit_logs
+BEGIN
+    SELECT RAISE(ABORT, 'audit_logs is immutable: deletions are forbidden');
+END;

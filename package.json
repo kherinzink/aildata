@@ -3,7 +3,10 @@
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "@better-auth/passkey": "^1.7.30",
     "@types/leaflet": "^1.9.22",
+    "better-auth": "^1.7.30",
+    "drizzle-orm": "^0.45.4",
     "expo": "~58.0.22",
     "expo-status-bar": "~58.0.4",
     "leaflet": "^1.9.4",

@@ -12,10 +12,11 @@
 ## 🌟 Key Features
 
 - **🌐 Cloud-Native Edge Architecture:** Fully consolidated to **Cloudflare D1** serverless SQLite at the edge. The application communicates exclusively with a Cloudflare Worker API gateway, with self-contained map/UI assets (zero runtime CDN dependencies) and defensive HTTP headers (`public/_headers`).
-- **🔐 Hardened Authentication & Session Security:**
-  - **First-Use Onboarding:** When deployed with an empty database (0 users), the Web UI guides the initial user to create the root **Administrator** account; public self-registration is permanently disabled afterward.
-  - **Fail-Closed DB-Validated Sessions:** 24-hour HMAC-SHA256 tokens signed with a required `>= 32`-character `JWT_SECRET`, verified on every request against live D1 `users.status`, `users.role`, and `users.token_version` for immediate revocation on suspension, demotion, password reset, or deletion.
-  - **Hashed Fragment Invites & Brute-Force Protection:** Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; login uses timing-safe PBKDF2-SHA256 (100k iterations) with UTC lockout tracking.
+- **🔐 Hardened Authentication & Session Security (Better Auth):**
+  - **First-Use Onboarding & Closed Registration:** When deployed with an empty database (0 users), the Web UI guides the initial user to create the root **Administrator** account; public self-registration (including uninvited Google sign-ins) is permanently blocked afterward.
+  - **First-Party `HttpOnly` Cookie Sessions:** Powered by **Better Auth** on D1 (`worker/src/auth.ts`) behind a same-origin Cloudflare Pages Function `/api/*` Service Binding proxy (`functions/api/[[path]].ts`), eliminating `localStorage` bearer tokens. Every request validates the session cookie against live D1 `session` and `user` tables with immediate revocation on suspension, demotion, password reset, or deletion.
+  - **TOTP 2FA, Passkeys (WebAuthn), & Optional Google SSO:** Self-service **Account Security** modal (tap the header user badge) for authenticator-app 2FA with backup recovery codes, WebAuthn Passkeys (Touch ID / Face ID / YubiKey), and active device revocation, plus optional Sign in with Google when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are configured.
+  - **Hashed Fragment Invites & D1 Rate Limiting:** Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; passwords use Web Crypto PBKDF2-SHA256 (100k iterations) with Better Auth D1 rate limiting.
 - **🛡️ Strict Role-Based Access Control (RBAC):**
   - **Admin:** Full access via the **🛡️ Admin** tab — invite/manage users, view immutable audit logs with before/after diffs, execute 1-year retention purges, and run scoped staging/relational deletions.
   - **Analyst:** Access to **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), inline editing in **📊 Spreadsheet Grid**, raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
@@ -54,30 +55,34 @@
 
 ```text
 aildata/
+├── functions/
+│   └── api/[[path]].ts         # Cloudflare Pages Function same-origin /api/* Service Binding proxy
 ├── public/
 │   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
 │   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
-│   ├── components/             # DetaineeDetailModal, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── components/             # AccountSecurityModal, DetaineeDetailModal, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
-│   ├── services/               # Typed API client, storage abstraction, and 401 interceptor (dataService.ts)
+│   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
 │   └── views/                  # DashboardView, AnalyticsView, SpreadsheetView, ImportFileView,
 │                               # AddRecordView, AdminView, AuthView
 ├── worker/
 │   ├── index.ts                # Cloudflare Worker API gateway (Auth, RBAC, REST endpoints, Cron Trigger)
 │   └── src/
+│       ├── auth.ts             # Better Auth factory (D1 Drizzle, PBKDF2, TOTP 2FA, Passkeys, Google OAuth, D1 rate limiting)
+│       ├── authSchema.ts       # Drizzle SQLite schema for Better Auth tables
 │       ├── normalizer.ts       # Header alias dictionary & Excel formula artifact sanitizers
 │       ├── lookupResolver.ts   # Allowlisted facilities, agencies, and habeas FK resolvers
 │       ├── deduplicator.ts     # Pre-flight duplicate analysis & curated ingestion commit engine
 │       ├── analytics.ts        # Multi-dimensional cohort pivot, LOS, facility flow, and drill-down engine
 │       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, and period comparison engine
-│       ├── auditLogger.ts      # Immutable audit_logs writer with IP & metadata capture
+│       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       └── retention.ts        # 1-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0011_*.sql)
+├── migrations/                 # D1 SQL migrations (0002_ through 0014_*.sql)
 ├── scripts/                    # deploy_prod.sh, test_ci.sh, test suites, and synthetic data generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
-├── wrangler.toml               # Cloudflare Workers, D1 database binding, and Cron triggers
-├── .dev.vars.example           # Local Worker dev secrets template (JWT_SECRET, ALLOW_LOCALHOST_CORS)
+├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
+├── .dev.vars.example           # Local Worker dev secrets template (BETTER_AUTH_SECRET, BETTER_AUTH_URL, ALLOW_LOCALHOST_CORS)
 ├── SECURITY_REVIEW.md          # Security architecture, audit controls, and Cloudflare hardening guide
 ├── TECHNICAL_ARCHITECTURE.md   # Technical architectural & API specification
 └── DEPLOYMENT_GUIDE.md         # Deployment playbook for D1, Workers, Secrets, and Pages
@@ -89,19 +94,20 @@ aildata/
 
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
-| `GET /api/auth/setup-status` | Public | Returns `{ needsSetup: boolean }` based on user count |
-| `POST /api/auth/login` | Public | Authenticates credentials (timing-safe PBKDF2) and returns 24h DB-validated HMAC token |
-| `POST /api/auth/register` | **Admin** (or First Use) | Provisions root admin during initial setup or direct admin account creation (min 8-char password) |
+| `GET /api/auth/setup-status` | Public | Returns `{ needsSetup, googleEnabled }` based on user count and OAuth configuration |
+| `GET /api/auth/me` | Authenticated | Returns live authenticated user profile from `HttpOnly` Better Auth session cookie |
+| `/api/auth/*` (Better Auth) | Public / Session | Better Auth endpoints for email sign-in, sign-out, TOTP 2FA, Passkeys, Google OAuth, and session revocation |
+| `POST /api/auth/register` | **Admin** (or First Use) | Atomically provisions root admin during initial setup or direct admin account creation (min 8-char password) |
 | `POST /api/auth/invite` | **Admin** | Generates a 7-day activation link (stored as SHA-256 hash; shared as `/#invite=...`) |
 | `GET /api/auth/invite/:token` | Public | Validates an invitation token (SHA-256 lookup) and returns pre-filled email and role |
-| `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars) and activate their account |
-| `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, and lock metrics |
+| `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
+| `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
-| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`), bumps `token_version`, last-admin guard |
-| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates account, bumps `token_version`, self/sole-admin safeguards |
-| `POST /api/admin/users/:id/unlock` | **Admin** | Unlocks brute-force locked accounts (audit-logged `ACCOUNT_UNLOCKED`) |
-| `POST /api/admin/users/:id/reset-invite` | **Admin** | Issues a fresh hashed activation link and bumps `token_version` (`INVITE_RESET`) |
-| `POST /api/admin/users/:id/password` | **Admin** | Direct password reset (>= 8 chars) and `token_version` bump (`PASSWORD_RESET`) |
+| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`), revokes active sessions, last-admin guard |
+| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates account, revokes active sessions, self/sole-admin safeguards |
+| `POST /api/admin/users/:id/unlock` | **Admin** | Clears D1 rate-limit buckets for an account (`ACCOUNT_UNLOCKED`) |
+| `POST /api/admin/users/:id/reset-invite` | **Admin** | Issues a fresh hashed activation link and revokes active sessions (`INVITE_RESET`) |
+| `POST /api/admin/users/:id/password` | **Admin** | Direct password reset (>= 8 chars) and session revocation (`PASSWORD_RESET`) |
 | `DELETE /api/admin/users/:id` | **Admin** | Permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
 | `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
 | `GET /api/detainees` | Viewer | Returns paginated normalized detainees (`limit` `1..1000`) with latest stay, computed `days_in_gcj`/`day_wait`, and `loc_note` |
@@ -134,7 +140,7 @@ npm run build:web         # Production static web export verification
 ```
 
 ### Local Development (Offline with Local D1)
-1. Copy `.dev.vars.example` to `.dev.vars` and set a random `>= 32`-char `JWT_SECRET` (plus `ALLOW_LOCALHOST_CORS=true`).
+1. Copy `.dev.vars.example` to `.dev.vars` and set a random `>= 32`-char `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=http://localhost:8787`, and `ALLOW_LOCALHOST_CORS=true`.
 2. Initialize local D1 schema:
    ```bash
    npx wrangler d1 execute aildata-db --local --file=./src/database/d1_schema.sql

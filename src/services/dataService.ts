@@ -1,4 +1,14 @@
 import { Platform } from 'react-native';
+import { API_URL, authClient } from './authClient';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name?: string;
+  role: 'viewer' | 'analyst' | 'admin';
+  status?: 'active' | 'suspended';
+  twoFactorEnabled?: boolean;
+}
 
 export interface DynamicRecord {
   id: string;
@@ -91,6 +101,10 @@ export interface AdminUser {
   failed_attempts: number;
   locked_until?: string | null;
   is_locked: number | boolean;
+  two_factor_enabled?: boolean | number;
+  passkey_count?: number;
+  has_google?: boolean | number;
+  active_sessions?: number;
 }
 
 export interface AuditLogEntry {
@@ -202,51 +216,37 @@ export interface IngestionCommitResult {
   totalProcessed: number;
 }
 
-const API_URL = process.env.EXPO_PUBLIC_API_BASE_URL || 'https://aildata.khanis.workers.dev';
-
-// In-memory fallback for environments without localStorage
-const memoryStorage: Record<string, string> = {};
-
-function storageGet(key: string): string | null {
-  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-    return localStorage.getItem(key);
-  }
-  return memoryStorage[key] || null;
-}
-
-function storageSet(key: string, value: string): void {
-  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-    localStorage.setItem(key, value);
-  } else {
-    memoryStorage[key] = value;
-  }
-}
-
-function storageRemove(key: string): void {
-  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-    localStorage.removeItem(key);
-  } else {
-    delete memoryStorage[key];
-  }
-}
-
+// Session state is held in memory only; authentication uses HttpOnly cookies managed by Better Auth.
+let cachedSessionUser: AuthUser | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+
+function scrubLegacyAuthStorage(): void {
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem('aildata_auth_token');
+      localStorage.removeItem('aildata_user_email');
+      localStorage.removeItem('aildata_user_role');
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+}
 
 export function setUnauthorizedCallback(callback: () => void) {
   unauthorizedHandler = callback;
 }
 
 async function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  const token = getAuthToken();
   const headers = new Headers(options.headers || {});
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-
-  const response = await fetch(url, { ...options, headers });
+  const response = await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
 
   if (response.status === 401) {
-    logoutUser();
+    cachedSessionUser = null;
+    scrubLegacyAuthStorage();
     if (unauthorizedHandler) {
       unauthorizedHandler();
     }
@@ -255,13 +255,38 @@ async function apiFetch(url: string, options: RequestInit = {}): Promise<Respons
   return response;
 }
 
-export async function getSetupStatus(): Promise<{ needsSetup: boolean }> {
+export async function getSetupStatus(): Promise<{ needsSetup: boolean; googleEnabled: boolean }> {
   try {
-    const res = await fetch(`${API_URL}/api/auth/setup-status`);
-    if (!res.ok) return { needsSetup: false };
-    return await res.json();
+    const res = await fetch(`${API_URL}/api/auth/setup-status`, { credentials: 'include' });
+    if (!res.ok) return { needsSetup: false, googleEnabled: false };
+    const data = await res.json();
+    return {
+      needsSetup: Boolean(data.needsSetup),
+      googleEnabled: Boolean(data.googleEnabled),
+    };
   } catch {
-    return { needsSetup: false };
+    return { needsSetup: false, googleEnabled: false };
+  }
+}
+
+export async function getCurrentSessionUser(): Promise<AuthUser | null> {
+  scrubLegacyAuthStorage();
+  try {
+    const res = await fetch(`${API_URL}/api/auth/me`, { credentials: 'include' });
+    if (!res.ok) {
+      cachedSessionUser = null;
+      return null;
+    }
+    const data = await res.json();
+    if (data?.user?.id) {
+      cachedSessionUser = data.user as AuthUser;
+      return cachedSessionUser;
+    }
+    cachedSessionUser = null;
+    return null;
+  } catch {
+    cachedSessionUser = null;
+    return null;
   }
 }
 
@@ -278,7 +303,7 @@ export async function inviteUser(email: string, role: string = 'viewer'): Promis
 
 export async function validateInvite(token: string): Promise<{ valid: boolean; email?: string; role?: string; error?: string }> {
   try {
-    const res = await fetch(`${API_URL}/api/auth/invite/${encodeURIComponent(token)}`);
+    const res = await fetch(`${API_URL}/api/auth/invite/${encodeURIComponent(token)}`, { credentials: 'include' });
     const data = await res.json();
     return data;
   } catch {
@@ -286,24 +311,23 @@ export async function validateInvite(token: string): Promise<{ valid: boolean; e
   }
 }
 
-export async function activateAccount(token: string, password: string): Promise<{ success: boolean; token: string; user: { id: string; email: string; role: string } }> {
+export async function activateAccount(token: string, password: string): Promise<{ success: boolean; user: AuthUser }> {
   const res = await fetch(`${API_URL}/api/auth/activate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
     body: JSON.stringify({ token, password })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to activate account');
-  if (data.token && data.user) {
-    storageSet('aildata_auth_token', data.token);
-    storageSet('aildata_user_email', data.user.email);
-    storageSet('aildata_user_role', data.user.role);
+  if (data.user) {
+    cachedSessionUser = data.user as AuthUser;
   }
   return data;
 }
 
 export async function registerUser(email: string, password: string, role: string = 'viewer') {
-  const currentToken = getAuthToken();
+  const hadSession = cachedSessionUser !== null;
   const res = await apiFetch(`${API_URL}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -311,49 +335,107 @@ export async function registerUser(email: string, password: string, role: string
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Registration failed');
-  
-  // Only persist to session storage if we are not already logged in (i.e. first-use admin setup)
-  if (!currentToken && data.token && data.user) {
-    storageSet('aildata_auth_token', data.token);
-    storageSet('aildata_user_email', data.user.email);
-    storageSet('aildata_user_role', data.user.role);
+
+  // Only update active session cache during first-use admin setup
+  if (!hadSession && data.user) {
+    cachedSessionUser = data.user as AuthUser;
   }
   return data;
 }
 
-export async function loginUser(email: string, password: string) {
-  const res = await fetch(`${API_URL}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.toLowerCase().trim(), password })
+export async function loginUser(
+  email: string,
+  password: string
+): Promise<{ twoFactorRedirect: boolean; user: AuthUser | null }> {
+  const res = await authClient.signIn.email({
+    email: email.toLowerCase().trim(),
+    password,
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Login failed');
-  if (data.token && data.user) {
-    storageSet('aildata_auth_token', data.token);
-    storageSet('aildata_user_email', data.user.email);
-    storageSet('aildata_user_role', data.user.role);
+
+  if (res.error) {
+    throw new Error(res.error.message || 'Invalid email or password');
   }
-  return data;
-}
 
-export function getAuthToken(): string | null {
-  return storageGet('aildata_auth_token');
-}
-
-export function getAuthUser(): { email: string | null; role: string | null } | null {
-  const email = storageGet('aildata_user_email');
-  const role = storageGet('aildata_user_role');
-  if (email || role) {
-    return { email, role };
+  if ((res.data as any)?.twoFactorRedirect) {
+    return { twoFactorRedirect: true, user: null };
   }
-  return null;
+
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Session could not be verified after sign-in');
+  }
+  return { twoFactorRedirect: false, user };
 }
 
-export function logoutUser() {
-  storageRemove('aildata_auth_token');
-  storageRemove('aildata_user_email');
-  storageRemove('aildata_user_role');
+export async function verifyTotpLogin(code: string, trustDevice: boolean = true): Promise<AuthUser> {
+  const res = await authClient.twoFactor.verifyTotp({
+    code: code.trim(),
+    trustDevice,
+  });
+  if (res.error) {
+    throw new Error(res.error.message || 'Invalid verification code');
+  }
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Two-factor verification succeeded, but session could not be loaded');
+  }
+  return user;
+}
+
+export async function verifyBackupCodeLogin(code: string, trustDevice: boolean = true): Promise<AuthUser> {
+  const res = await authClient.twoFactor.verifyBackupCode({
+    code: code.trim(),
+    trustDevice,
+  });
+  if (res.error) {
+    throw new Error(res.error.message || 'Invalid backup code');
+  }
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Backup code accepted, but session could not be loaded');
+  }
+  return user;
+}
+
+export async function signInWithPasskey(): Promise<AuthUser> {
+  const res = await authClient.signIn.passkey();
+  if (res?.error) {
+    throw new Error(res.error.message || 'Passkey sign-in failed or was cancelled');
+  }
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Passkey authenticated, but session could not be loaded');
+  }
+  return user;
+}
+
+export async function signInWithGoogle(): Promise<void> {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://aildata-web.pages.dev';
+  const res = await authClient.signIn.social({
+    provider: 'google',
+    callbackURL: `${origin}/`,
+    errorCallbackURL: `${origin}/?authError=oauth_denied`,
+  });
+  if (res?.error) {
+    throw new Error(res.error.message || 'Google sign-in failed');
+  }
+}
+
+export function getAuthUser(): AuthUser | null {
+  return cachedSessionUser;
+}
+
+export async function logoutUser(): Promise<void> {
+  cachedSessionUser = null;
+  scrubLegacyAuthStorage();
+  try {
+    await authClient.signOut();
+  } catch {
+    // Ignore network errors on sign-out so local UI always clears
+  }
 }
 
 export async function getAdminUsers(): Promise<AdminUser[]> {
@@ -842,7 +924,10 @@ export async function getSpreadsheetCategories(): Promise<CategoryBreakdown[]> {
 }
 
 export async function clearDatabase(scope: 'all' | 'staging' | 'relational' = 'all'): Promise<void> {
-  const res = await apiFetch(`${API_URL}/api/records?scope=${encodeURIComponent(scope)}`, { method: 'DELETE' });
+  const res = await apiFetch(`${API_URL}/api/records?scope=${encodeURIComponent(scope)}`, {
+    method: 'DELETE',
+    headers: { 'X-Confirm-Destructive': 'true' }
+  });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || 'Failed to clear database via Cloudflare D1 API');

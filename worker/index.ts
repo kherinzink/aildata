@@ -5,24 +5,90 @@ import { recordAuditLog } from './src/auditLogger';
 import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
 import { getAnalyticsFilterOptions, runAnalyticsSummary, runAnalyticsDrilldown, ALLOWED_DIMENSIONS, PivotDimension } from './src/analytics';
 import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
+import {
+  AuthEnv,
+  createAuth,
+  getAuthenticatedSessionUser,
+  getValidatedAuthSecret,
+  hashPasswordPbkdf2,
+  isGoogleOAuthConfigured,
+  revokeAllUserSessions,
+  sha256Hex
+} from './src/auth';
 
-export interface Env {
+export interface Env extends AuthEnv {
   DB: D1Database;
-  JWT_SECRET?: string;
-  ALLOW_LOCALHOST_CORS?: string;
 }
 
-const MIN_JWT_SECRET_LENGTH = 32;
-const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-const DUMMY_PBKDF2_SALT = '00000000000000000000000000000000';
 const MAX_INGESTION_ROWS = 50000;
-const MAX_INGESTION_BODY_BYTES = 100 * 1024 * 1024; // 100 MB
+const MAX_STANDARD_BODY_BYTES = 64 * 1024; // 64 KB for standard JSON API routes
+const MAX_INGESTION_BODY_BYTES = 100 * 1024 * 1024; // 100 MB for bulk ingestion routes
 
-function getValidatedJwtSecret(env: Env): string | null {
-  if (typeof env.JWT_SECRET === 'string' && env.JWT_SECRET.length >= MIN_JWT_SECRET_LENGTH) {
-    return env.JWT_SECRET;
+class PayloadTooLargeError extends Error {
+  readonly maxBytes: number;
+  constructor(maxBytes: number) {
+    super(`Payload too large (max ${maxBytes >= 1048576 ? `${Math.round(maxBytes / 1048576)} MB` : `${Math.round(maxBytes / 1024)} KB`} per request)`);
+    this.name = 'PayloadTooLargeError';
+    this.maxBytes = maxBytes;
   }
-  return null;
+}
+
+class InvalidJsonError extends Error {
+  constructor() {
+    super('Invalid JSON request body');
+    this.name = 'InvalidJsonError';
+  }
+}
+
+// Stream-bounded JSON body parser: enforces byte limit even when Content-Length is omitted or spoofed
+async function readJsonWithLimit(request: Request, maxBytes: number, allowEmpty = false): Promise<any> {
+  const declaredLength = Number.parseInt(request.headers.get('Content-Length') || '', 10);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new PayloadTooLargeError(maxBytes);
+  }
+
+  if (!request.body) {
+    if (allowEmpty) return {};
+    throw new InvalidJsonError();
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (totalBytes === 0) {
+    if (allowEmpty) return {};
+    throw new InvalidJsonError();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    return JSON.parse(new TextDecoder().decode(combined));
+  } catch {
+    throw new InvalidJsonError();
+  }
 }
 
 function parseBoundedInt(raw: string | null, fallback: number, min: number, max: number): number {
@@ -31,194 +97,7 @@ function parseBoundedInt(raw: string | null, fallback: number, min: number, max:
   return Math.min(Math.max(parsed, min), max);
 }
 
-function parseUtcTimestampMs(raw: string | null | undefined): number | null {
-  if (!raw || typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  // SQLite datetime() emits "YYYY-MM-DD HH:MM:SS" in UTC without a timezone indicator
-  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
-    ? trimmed.replace(' ', 'T') + 'Z'
-    : trimmed;
-  const ms = Date.parse(normalized);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-async function sha256Hex(value: string): Promise<string> {
-  const enc = new TextEncoder();
-  const digest = await crypto.subtle.digest('SHA-256', enc.encode(value));
-  return Array.from(new Uint8Array(digest))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function timingSafeEqualHex(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const aBytes = enc.encode(a);
-  const bBytes = enc.encode(b);
-  if (aBytes.length !== bBytes.length) {
-    // Still perform constant-time work so length mismatches do not short-circuit early
-    let dummy = 0;
-    for (let i = 0; i < aBytes.length; i++) {
-      dummy |= aBytes[i] ^ aBytes[i];
-    }
-    return dummy !== 0 && false;
-  }
-  const subtle = crypto.subtle as SubtleCrypto & {
-    timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
-  };
-  if (typeof subtle.timingSafeEqual === 'function') {
-    return subtle.timingSafeEqual(aBytes, bBytes);
-  }
-  let diff = 0;
-  for (let i = 0; i < aBytes.length; i++) {
-    diff |= aBytes[i] ^ bBytes[i];
-  }
-  return diff === 0;
-}
-
-// Base64URL encoding/decoding utilities (standard Web Crypto compatible)
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function fromBase64Url(str: string): Uint8Array {
-  let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-  while (base64.length % 4) {
-    base64 += '=';
-  }
-  const binary = atob(base64);
-  const buffer = new ArrayBuffer(binary.length);
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-// Generate a 16-byte cryptographically secure random salt in hex
-function generateSalt(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-// Web Crypto PBKDF2 password hashing helper (100,000 iterations)
-async function hashPassword(password: string, salt: string = 'aildata_salt'): Promise<string> {
-  const enc = new TextEncoder();
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(password),
-    { name: 'PBKDF2' },
-    false,
-    ['deriveBits', 'deriveKey']
-  );
-  const derivedKey = await crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: enc.encode(salt),
-      iterations: 100000,
-      hash: 'SHA-256'
-    },
-    keyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    true,
-    ['encrypt', 'decrypt']
-  );
-  const exported = await crypto.subtle.exportKey('raw', derivedKey);
-  return Array.from(new Uint8Array(exported))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-// Cryptographic HMAC-SHA256 Token Signing
-async function createSignedToken(payload: { id: string; email: string; role: string; status: string; tv: number; exp: number }, secret: string): Promise<string> {
-  const enc = new TextEncoder();
-  const payloadB64 = toBase64Url(enc.encode(JSON.stringify(payload)));
-  const key = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payloadB64));
-  const sigB64 = toBase64Url(new Uint8Array(sig));
-  return `${payloadB64}.${sigB64}`;
-}
-
-// Cryptographic HMAC-SHA256 Token Verification
-async function verifySignedToken(token: string, secret: string): Promise<{ id: string; email: string; role: string; tv: number; exp: number } | null> {
-  try {
-    const parts = token.split('.');
-    if (parts.length !== 2) return null;
-    const [payloadB64, sigB64] = parts;
-    const enc = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      'raw',
-      enc.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify']
-    );
-    const sigBytes = fromBase64Url(sigB64);
-    const valid = await crypto.subtle.verify('HMAC', key, sigBytes.buffer as ArrayBuffer, enc.encode(payloadB64));
-    if (!valid) return null;
-
-    const payloadJson = new TextDecoder().decode(fromBase64Url(payloadB64));
-    const payload = JSON.parse(payloadJson);
-    if (
-      !payload ||
-      typeof payload.id !== 'string' ||
-      payload.id.length === 0 ||
-      typeof payload.exp !== 'number' ||
-      !Number.isFinite(payload.exp) ||
-      payload.exp <= Date.now() ||
-      typeof payload.tv !== 'number' ||
-      !Number.isInteger(payload.tv) ||
-      payload.tv < 1
-    ) {
-      return null;
-    }
-    return payload;
-  } catch {
-    return null;
-  }
-}
-
-// Extract, cryptographically verify, and validate session token against live D1 user state
-async function getAuthenticatedUser(request: Request, env: Env, jwtSecret: string): Promise<{ id: string; email: string; role: string } | null> {
-  try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const token = authHeader.slice(7).trim();
-    if (!token) return null;
-    const payload = await verifySignedToken(token, jwtSecret);
-    if (!payload) return null;
-
-    const dbUser = await env.DB.prepare(
-      'SELECT id, email, role, status, COALESCE(token_version, 1) as token_version FROM users WHERE id = ?'
-    ).bind(payload.id).first<{ id: string; email: string; role: string; status: string | null; token_version: number }>();
-
-    if (!dbUser) return null;
-    if ((dbUser.status || 'active') !== 'active') return null;
-    if (Number(dbUser.token_version) !== payload.tv) return null;
-
-    // Always enforce live DB role rather than trusting the token's cached role
-    return {
-      id: dbUser.id,
-      email: dbUser.email,
-      role: dbUser.role
-    };
-  } catch {
-    return null;
-  }
-}
-
-// Strict Origin-Restricted CORS & Defensive Security Headers
+// Strict Origin-Restricted CORS & Defensive Security Headers (supports credentialed HttpOnly cookies)
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin');
   const allowLocalhost = env.ALLOW_LOCALHOST_CORS === 'true';
@@ -234,7 +113,7 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
         allowLocalhost &&
         parsed.protocol === 'http:' &&
         (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
-        ['8081', '19006', '3000'].includes(parsed.port);
+        ['8081', '19006', '3000', '8787'].includes(parsed.port);
 
       if (isProdPages || isAllowedDevLocalhost) {
         allowOrigin = origin;
@@ -246,8 +125,9 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Confirm-Destructive',
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
     'Pragma': 'no-cache',
@@ -258,6 +138,32 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
     'Referrer-Policy': 'no-referrer',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
   };
+}
+
+// Merge CORS + defensive headers onto Better Auth responses while preserving Set-Cookie / Location / Content-Type
+function applySecurityHeadersToAuthResponse(authResp: Response, corsHeaders: Record<string, string>): Response {
+  const headers = new Headers(authResp.headers);
+  for (const [k, v] of Object.entries(corsHeaders)) {
+    if (k.toLowerCase() === 'content-type' && headers.has('content-type')) continue;
+    headers.set(k, v);
+  }
+  return new Response(authResp.body, {
+    status: authResp.status,
+    statusText: authResp.statusText,
+    headers
+  });
+}
+
+function appendSetCookieHeaders(targetHeaders: Headers, sourceResponse: Response): void {
+  const getSetCookie = (sourceResponse.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+  if (typeof getSetCookie === 'function') {
+    for (const cookie of getSetCookie.call(sourceResponse.headers)) {
+      targetHeaders.append('Set-Cookie', cookie);
+    }
+  } else {
+    const single = sourceResponse.headers.get('Set-Cookie');
+    if (single) targetHeaders.append('Set-Cookie', single);
+  }
 }
 
 export default {
@@ -311,10 +217,10 @@ export default {
       });
     }
 
-    // Fail closed if JWT_SECRET is missing or weak
-    const jwtSecret = getValidatedJwtSecret(env);
-    if (!jwtSecret) {
-      console.error('[SECURITY] JWT_SECRET is missing or shorter than 32 characters. Refusing API request.');
+    // Fail closed if BETTER_AUTH_SECRET (or legacy JWT_SECRET) is missing or weak
+    const authSecret = getValidatedAuthSecret(env);
+    if (!authSecret) {
+      console.error('[SECURITY] BETTER_AUTH_SECRET is missing or shorter than 32 characters. Refusing API request.');
       return new Response(
         JSON.stringify({ error: 'Server authentication configuration error' }),
         { status: 500, headers: corsHeaders }
@@ -322,158 +228,35 @@ export default {
     }
 
     try {
-      // 1. Auth: Setup Status (Public - checks if initial administrator onboarding is required)
+      // 1. Auth: Setup Status (Public - checks initial admin setup & available auth providers)
       if (path === '/api/auth/setup-status' && method === 'GET') {
-        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM users').first<{ count: number }>();
+        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM user').first<{ count: number }>();
         const totalUsers = userCountRes?.count ?? 0;
-        return new Response(JSON.stringify({ needsSetup: totalUsers === 0 }), { status: 200, headers: corsHeaders });
-      }
-
-      // 2. Auth: Login (Public with rate limiting, timing mitigation & transparent salt upgrade)
-      if (path === '/api/auth/login' && method === 'POST') {
-        const body: any = await request.json();
-        const { email, password } = body || {};
-
-        if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
-          return new Response(JSON.stringify({ error: 'Email and password are required' }), { status: 400, headers: corsHeaders });
-        }
-
-        const cleanEmail = email.toLowerCase().trim();
-
-        // Check brute-force lock using UTC timestamp parsing
-        const lockRes: any = await env.DB.prepare(
-          'SELECT attempt_count, locked_until FROM failed_logins WHERE identifier = ?'
-        ).bind(cleanEmail).first();
-
-        const lockedUntilMs = parseUtcTimestampMs(lockRes?.locked_until);
-        const nowMs = Date.now();
-        if (lockedUntilMs !== null && lockedUntilMs > nowMs) {
-          const remainingMinutes = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
-          return new Response(JSON.stringify({ 
-            error: `Account temporarily locked due to too many failed attempts. Please try again in ${remainingMinutes} minute(s).` 
-          }), { status: 429, headers: corsHeaders });
-        }
-
-        // If a previous lock window has expired, reset prior attempt count so the user gets a fresh window
-        const priorAttempts = (lockedUntilMs !== null && lockedUntilMs <= nowMs)
-          ? 0
-          : Number(lockRes?.attempt_count || 0);
-
-        const user: any = await env.DB.prepare(
-          'SELECT id, email, role, status, password_hash, salt, COALESCE(token_version, 1) as token_version FROM users WHERE email = ?'
-        ).bind(cleanEmail).first();
-
-        let passwordValid = false;
-        let needsSaltUpgrade = false;
-
-        if (user) {
-          if (user.salt) {
-            // Modern format: unique per-user salt with constant-time comparison
-            const hash = await hashPassword(password, user.salt);
-            passwordValid = timingSafeEqualHex(hash, String(user.password_hash || ''));
-          } else {
-            // Backward-compatible check against legacy static salt with constant-time comparison
-            const legacyHash = await hashPassword(password, 'aildata_salt');
-            if (timingSafeEqualHex(legacyHash, String(user.password_hash || ''))) {
-              passwordValid = true;
-              needsSaltUpgrade = true;
-            }
-          }
-        } else {
-          // Run dummy PBKDF2 work to equalize latency and prevent email-enumeration timing oracle
-          await hashPassword(password, DUMMY_PBKDF2_SALT);
-        }
-
-        if (!user || !passwordValid) {
-          // Increment failed attempt counter
-          const attempts = priorAttempts + 1;
-          if (attempts >= 5) {
-            const lockedUntilIso = new Date(Date.now() + 15 * 60000).toISOString();
-            await env.DB.prepare(`
-              INSERT INTO failed_logins (identifier, attempt_count, locked_until, last_attempt)
-              VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-              ON CONFLICT(identifier) DO UPDATE SET
-                attempt_count = excluded.attempt_count,
-                locked_until = excluded.locked_until,
-                last_attempt = CURRENT_TIMESTAMP;
-            `).bind(cleanEmail, attempts, lockedUntilIso).run();
-
-            await recordAuditLog(
-              env.DB,
-              { email: cleanEmail },
-              'ACCOUNT_LOCKED',
-              user?.id ?? null,
-              { attempts, lockedUntil: lockedUntilIso },
-              request
-            );
-          } else {
-            await env.DB.prepare(`
-              INSERT INTO failed_logins (identifier, attempt_count, locked_until, last_attempt)
-              VALUES (?, ?, NULL, CURRENT_TIMESTAMP)
-              ON CONFLICT(identifier) DO UPDATE SET
-                attempt_count = excluded.attempt_count,
-                locked_until = NULL,
-                last_attempt = CURRENT_TIMESTAMP;
-            `).bind(cleanEmail, attempts).run();
-          }
-
-          await recordAuditLog(env.DB, { email: cleanEmail }, 'LOGIN_FAILED', null, { attempts }, request);
-          return new Response(JSON.stringify({ error: 'Invalid email or password' }), { status: 401, headers: corsHeaders });
-        }
-
-        // Check if account has been deactivated or suspended
-        if (user.status === 'suspended') {
-          await recordAuditLog(env.DB, { id: user.id, email: user.email }, 'LOGIN_FAILED', user.id, { reason: 'account_suspended' }, request);
-          return new Response(JSON.stringify({ 
-            error: 'Account has been deactivated. Please contact an administrator.' 
-          }), { status: 403, headers: corsHeaders });
-        }
-
-        // On successful authentication, clear any failed login lock
-        if (lockRes) {
-          await env.DB.prepare('DELETE FROM failed_logins WHERE identifier = ?').bind(cleanEmail).run();
-        }
-
-        // Transparently upgrade legacy salt to unique random salt
-        if (needsSaltUpgrade) {
-          const newSalt = generateSalt();
-          const newHash = await hashPassword(password, newSalt);
-          await env.DB.prepare('UPDATE users SET password_hash = ?, salt = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?').bind(newHash, newSalt, user.id).run();
-        } else {
-          await env.DB.prepare('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?').bind(user.id).run();
-        }
-
-        await recordAuditLog(env.DB, { id: user.id, email: user.email }, 'LOGIN_SUCCESS', user.id, null, request);
-
-        // Issue cryptographically signed HMAC token (24h TTL, bound to live token_version)
-        const token = await createSignedToken(
-          {
-            id: user.id,
-            email: user.email,
-            role: user.role,
-            status: user.status || 'active',
-            tv: Number(user.token_version ?? 1),
-            exp: Date.now() + SESSION_TTL_MS
-          },
-          jwtSecret
+        return new Response(
+          JSON.stringify({
+            needsSetup: totalUsers === 0,
+            googleEnabled: isGoogleOAuthConfigured(env)
+          }),
+          { status: 200, headers: corsHeaders }
         );
-
-        return new Response(JSON.stringify({ 
-          success: true, 
-          token, 
-          user: { id: user.id, email: user.email, role: user.role, status: user.status || 'active' } 
-        }), { status: 200, headers: corsHeaders });
       }
 
-      // 3. Auth: Register (Admin only, except when 0 users exist to bootstrap initial admin)
+      // 2. Auth: Current Authenticated Session Profile
+      if (path === '/api/auth/me' && method === 'GET') {
+        const current = await getAuthenticatedSessionUser(request, env);
+        if (!current) {
+          return new Response(JSON.stringify({ authenticated: false, user: null }), { status: 401, headers: corsHeaders });
+        }
+        return new Response(JSON.stringify({ authenticated: true, user: current }), { status: 200, headers: corsHeaders });
+      }
+
+      // 3. Auth: Register (Admin only, except atomic first-use bootstrap when 0 users exist)
       if (path === '/api/auth/register' && method === 'POST') {
-        const caller = await getAuthenticatedUser(request, env, jwtSecret);
-        
-        // Count existing users
-        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM users').first<{ count: number }>();
+        const caller = await getAuthenticatedSessionUser(request, env);
+
+        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM user').first<{ count: number }>();
         const totalUsers = userCountRes?.count ?? 0;
 
-        // If system is already initialized, strictly require an existing admin token
         if (totalUsers > 0 && caller?.role !== 'admin') {
           return new Response(
             JSON.stringify({ error: 'Unauthorized: Account provisioning is restricted to administrators' }),
@@ -481,51 +264,79 @@ export default {
           );
         }
 
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const { email, password, role } = body || {};
 
         if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
           return new Response(JSON.stringify({ error: 'Email and password are required' }), { status: 400, headers: corsHeaders });
         }
-
         if (password.length < 8) {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
         const cleanEmail = email.toLowerCase().trim();
-        const assignedRole = totalUsers === 0 ? 'admin' : ((role === 'admin' || role === 'analyst') ? role : 'viewer');
-        const userId = 'usr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-        const salt = generateSalt();
-        const passwordHash = await hashPassword(password, salt);
+        const isFirstUseBootstrap = totalUsers === 0 && caller?.role !== 'admin';
+        const assignedRole = isFirstUseBootstrap ? 'admin' : ((role === 'admin' || role === 'analyst') ? role : 'viewer');
+        const userId = `usr_${crypto.randomUUID()}`;
+        const accountId = `acc_${crypto.randomUUID()}`;
+        const nowMs = Date.now();
+        const passwordHash = await hashPasswordPbkdf2(password);
 
         try {
+          if (isFirstUseBootstrap) {
+            const insertRes = await env.DB.prepare(
+              `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status)
+               SELECT ?, ?, ?, 1, ?, ?, 0, 'admin', 'active'
+               WHERE NOT EXISTS (SELECT 1 FROM user)`
+            ).bind(userId, cleanEmail, cleanEmail, nowMs, nowMs).run();
+
+            if ((insertRes.meta?.changes ?? 0) === 0) {
+              return new Response(
+                JSON.stringify({ error: 'Unauthorized: Account provisioning is restricted to administrators' }),
+                { status: 403, headers: corsHeaders }
+              );
+            }
+          } else {
+            await env.DB.prepare(
+              `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status)
+               VALUES (?, ?, ?, 1, ?, ?, 0, ?, 'active')`
+            ).bind(userId, cleanEmail, cleanEmail, nowMs, nowMs, assignedRole).run();
+          }
+
           await env.DB.prepare(
-            'INSERT INTO users (id, email, password_hash, salt, role, status, token_version) VALUES (?, ?, ?, ?, ?, ?, 1)'
-          ).bind(userId, cleanEmail, passwordHash, salt, assignedRole, 'active').run();
+            `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
+             VALUES (?, ?, 'credential', ?, ?, ?, ?)`
+          ).bind(accountId, userId, userId, passwordHash, nowMs, nowMs).run();
 
           await recordAuditLog(
-            env.DB, 
-            totalUsers === 0 ? { id: userId, email: cleanEmail } : caller, 
-            'USER_REGISTERED', 
-            userId, 
-            { email: cleanEmail, role: assignedRole }, 
+            env.DB,
+            isFirstUseBootstrap ? { id: userId, email: cleanEmail } : caller,
+            'USER_REGISTERED',
+            userId,
+            { email: cleanEmail, role: assignedRole },
             request
           );
 
-          // Only issue an auto-login token if this was first-time setup (0 existing users)
-          const token = totalUsers === 0
-            ? await createSignedToken(
-                { id: userId, email: cleanEmail, role: assignedRole, status: 'active', tv: 1, exp: Date.now() + SESSION_TTL_MS },
-                jwtSecret
-              )
-            : undefined;
+          const responseHeaders = new Headers(corsHeaders);
+          if (isFirstUseBootstrap) {
+            // Immediately establish Better Auth HttpOnly session cookie for the root admin
+            const auth = createAuth(env, request);
+            const signInResp = await auth.api.signInEmail({
+              body: { email: cleanEmail, password },
+              headers: request.headers,
+              asResponse: true
+            });
+            appendSetCookieHeaders(responseHeaders, signInResp);
+          }
 
-          return new Response(JSON.stringify({ 
-            success: true, 
-            token, 
-            user: { id: userId, email: cleanEmail, role: assignedRole, status: 'active' } 
-          }), { status: 201, headers: corsHeaders });
-        } catch (err: any) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              user: { id: userId, email: cleanEmail, role: assignedRole, status: 'active' }
+            }),
+            { status: 201, headers: responseHeaders }
+          );
+        } catch {
           return new Response(JSON.stringify({ error: 'Email already registered or invalid data' }), { status: 400, headers: corsHeaders });
         }
       }
@@ -538,83 +349,117 @@ export default {
         }
 
         const tokenHash = await sha256Hex(rawToken);
-        const user: any = await env.DB.prepare(
-          'SELECT email, role, invite_expires_at FROM users WHERE invite_token = ? AND password_hash = ?'
-        ).bind(tokenHash, 'PENDING_ACTIVATION').first();
+        const invitedUser: any = await env.DB.prepare(
+          'SELECT email, role, inviteExpiresAt FROM user WHERE inviteToken = ?'
+        ).bind(tokenHash).first();
 
-        if (!user) {
+        if (!invitedUser) {
           return new Response(JSON.stringify({ valid: false, error: 'Invalid or already activated invitation link' }), { status: 404, headers: corsHeaders });
         }
 
-        const expiresMs = parseUtcTimestampMs(user.invite_expires_at);
-        if (expiresMs === null || expiresMs < Date.now()) {
+        const expiresMs = typeof invitedUser.inviteExpiresAt === 'number' ? invitedUser.inviteExpiresAt : Number(invitedUser.inviteExpiresAt);
+        if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
           return new Response(JSON.stringify({ valid: false, error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
-        return new Response(JSON.stringify({ valid: true, email: user.email, role: user.role }), { status: 200, headers: corsHeaders });
+        return new Response(JSON.stringify({ valid: true, email: invitedUser.email, role: invitedUser.role }), { status: 200, headers: corsHeaders });
       }
 
-      // 5. Auth: Activate Account (Public - user sets their own password)
+      // 5. Auth: Activate Account (Public - invited user sets their password and receives HttpOnly session)
       if (path === '/api/auth/activate' && method === 'POST') {
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const { token, password } = body || {};
 
         if (typeof token !== 'string' || !token.trim() || typeof password !== 'string' || !password) {
           return new Response(JSON.stringify({ error: 'Token and password are required' }), { status: 400, headers: corsHeaders });
         }
-
         if (password.length < 8) {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
         const tokenHash = await sha256Hex(token.trim());
-        const user: any = await env.DB.prepare(
-          'SELECT id, email, role, invite_expires_at, COALESCE(token_version, 1) as token_version FROM users WHERE invite_token = ? AND password_hash = ?'
-        ).bind(tokenHash, 'PENDING_ACTIVATION').first();
+        const invitedUser: any = await env.DB.prepare(
+          'SELECT id, email, role, inviteExpiresAt FROM user WHERE inviteToken = ?'
+        ).bind(tokenHash).first();
 
-        if (!user) {
+        if (!invitedUser) {
           return new Response(JSON.stringify({ error: 'Invalid or already activated invitation link' }), { status: 400, headers: corsHeaders });
         }
 
-        const expiresMs = parseUtcTimestampMs(user.invite_expires_at);
-        if (expiresMs === null || expiresMs < Date.now()) {
+        const expiresMs = typeof invitedUser.inviteExpiresAt === 'number' ? invitedUser.inviteExpiresAt : Number(invitedUser.inviteExpiresAt);
+        if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
           return new Response(JSON.stringify({ error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
-        const nextTokenVersion = Number(user.token_version ?? 1) + 1;
-        const salt = generateSalt();
-        const passwordHash = await hashPassword(password, salt);
-        await env.DB.prepare(
-          'UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL, status = ?, token_version = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?'
-        ).bind(passwordHash, salt, 'active', nextTokenVersion, user.id).run();
+        const nowMs = Date.now();
+        const passwordHash = await hashPasswordPbkdf2(password);
+        const existingCred = await env.DB.prepare(
+          "SELECT id FROM account WHERE userId = ? AND providerId = 'credential' LIMIT 1"
+        ).bind(invitedUser.id).first<{ id: string }>();
 
-        await recordAuditLog(env.DB, { id: user.id, email: user.email }, 'USER_ACTIVATED', user.id, null, request);
+        const activationBatch: D1PreparedStatement[] = [
+          env.DB.prepare(
+            "UPDATE user SET inviteToken = NULL, inviteExpiresAt = NULL, status = 'active', emailVerified = 1, lastLogin = ?, updatedAt = ? WHERE id = ?"
+          ).bind(nowMs, nowMs, invitedUser.id),
+          env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(invitedUser.id)
+        ];
 
-        const sessionToken = await createSignedToken(
-          { id: user.id, email: user.email, role: user.role, status: 'active', tv: nextTokenVersion, exp: Date.now() + SESSION_TTL_MS },
-          jwtSecret
+        if (existingCred?.id) {
+          activationBatch.push(
+            env.DB.prepare('UPDATE account SET password = ?, updatedAt = ? WHERE id = ?').bind(passwordHash, nowMs, existingCred.id)
+          );
+        } else {
+          activationBatch.push(
+            env.DB.prepare(
+              `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
+               VALUES (?, ?, 'credential', ?, ?, ?, ?)`
+            ).bind(`acc_${crypto.randomUUID()}`, invitedUser.id, invitedUser.id, passwordHash, nowMs, nowMs)
+          );
+        }
+
+        await env.DB.batch(activationBatch);
+        await recordAuditLog(env.DB, { id: invitedUser.id, email: invitedUser.email }, 'USER_ACTIVATED', invitedUser.id, null, request);
+
+        const auth = createAuth(env, request);
+        const signInResp = await auth.api.signInEmail({
+          body: { email: invitedUser.email, password },
+          headers: request.headers,
+          asResponse: true
+        });
+        const responseHeaders = new Headers(corsHeaders);
+        appendSetCookieHeaders(responseHeaders, signInResp);
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            user: { id: invitedUser.id, email: invitedUser.email, role: invitedUser.role, status: 'active' }
+          }),
+          { status: 200, headers: responseHeaders }
         );
-
-        return new Response(JSON.stringify({ 
-          success: true, 
-          token: sessionToken, 
-          user: { id: user.id, email: user.email, role: user.role, status: 'active' } 
-        }), { status: 200, headers: corsHeaders });
       }
 
-      // Authentication checkpoint for all protected /api endpoints
-      const authUser = await getAuthenticatedUser(request, env, jwtSecret);
+      // 5b. Better Auth Catch-All Handler (/api/auth/sign-in/*, /two-factor/*, /passkey/*, /callback/google, /sign-out, /list-sessions, etc.)
+      // Excludes our custom admin invite endpoint POST /api/auth/invite which is handled below after RBAC check.
+      if (path.startsWith('/api/auth/') && !(path === '/api/auth/invite' && method === 'POST')) {
+        const auth = createAuth(env, request);
+        const authResp = await auth.handler(request);
+        return applySecurityHeadersToAuthResponse(authResp, corsHeaders);
+      }
+
+      // Authentication checkpoint for all protected /api endpoints (Better Auth HttpOnly cookie + live D1 role/status)
+      const authUser = await getAuthenticatedSessionUser(request, env);
       if (!authUser) {
         return new Response(JSON.stringify({ error: 'Unauthorized: Session missing, invalid, or expired' }), { status: 401, headers: corsHeaders });
       }
 
-      // 6. Auth: Invite Team Member (Admin only)
+      // 6. Auth: Invite / Pre-Authorize Team Member (Admin only)
+      // Pre-creates the user in D1 so they can EITHER sign in with Google immediately OR set a password via /#invite=...
       if (path === '/api/auth/invite' && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Only administrators can invite users' }), { status: 403, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const { email, role } = body || {};
 
         if (typeof email !== 'string' || !email.trim()) {
@@ -624,35 +469,43 @@ export default {
         const assignedRole = (role === 'admin' || role === 'analyst') ? role : 'viewer';
         const cleanEmail = email.toLowerCase().trim();
 
-        const existing: any = await env.DB.prepare('SELECT id, password_hash FROM users WHERE email = ?').bind(cleanEmail).first();
-        if (existing && existing.password_hash !== 'PENDING_ACTIVATION') {
+        const existing: any = await env.DB.prepare(
+          `SELECT u.id, (SELECT COUNT(*) FROM account a WHERE a.userId = u.id) as accountCount
+           FROM user u WHERE u.email = ?`
+        ).bind(cleanEmail).first();
+
+        if (existing && Number(existing.accountCount || 0) > 0) {
           return new Response(JSON.stringify({ error: 'A registered account already exists for this email address' }), { status: 400, headers: corsHeaders });
         }
 
         const inviteToken = 'inv_' + crypto.randomUUID().replace(/-/g, '');
         const inviteTokenHash = await sha256Hex(inviteToken);
-        const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
-        const newUserId = 'usr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
+        const nowMs = Date.now();
+        const expiresMs = nowMs + 7 * 86400000;
+        const expiresAt = new Date(expiresMs).toISOString();
+        const newUserId = `usr_${crypto.randomUUID()}`;
 
         const targetId = existing ? existing.id : newUserId;
         if (existing) {
           await env.DB.prepare(
-            'UPDATE users SET role = ?, invite_token = ?, invite_expires_at = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
-          ).bind(assignedRole, inviteTokenHash, expiresAt, existing.id).run();
+            'UPDATE user SET role = ?, inviteToken = ?, inviteExpiresAt = ?, updatedAt = ? WHERE id = ?'
+          ).bind(assignedRole, inviteTokenHash, expiresMs, nowMs, existing.id).run();
+          await revokeAllUserSessions(env.DB, existing.id);
         } else {
           await env.DB.prepare(
-            'INSERT INTO users (id, email, password_hash, role, invite_token, invite_expires_at, token_version, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
-          ).bind(targetId, cleanEmail, 'PENDING_ACTIVATION', assignedRole, inviteTokenHash, expiresAt).run();
+            `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status, inviteToken, inviteExpiresAt)
+             VALUES (?, ?, ?, 0, ?, ?, 0, ?, 'active', ?, ?)`
+          ).bind(targetId, cleanEmail, cleanEmail, nowMs, nowMs, assignedRole, inviteTokenHash, expiresMs).run();
         }
 
         await recordAuditLog(env.DB, authUser, 'USER_INVITED', targetId, { email: cleanEmail, role: assignedRole }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          inviteToken, 
-          email: cleanEmail, 
-          role: assignedRole, 
-          expiresAt 
+        return new Response(JSON.stringify({
+          success: true,
+          inviteToken,
+          email: cleanEmail,
+          role: assignedRole,
+          expiresAt
         }), { status: 201, headers: corsHeaders });
       }
 
@@ -660,31 +513,56 @@ export default {
       // Admin User Management Endpoints (Admin role strictly required)
       // ======================================================================
 
-      // 6a. Admin: List All Users with Status and Lock Metrics
+      // 6a. Admin: List All Users with Status, 2FA, Passkeys & Active Session Metrics
       if (path === '/api/admin/users' && method === 'GET') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
 
+        const nowMs = Date.now();
         const { results } = await env.DB.prepare(`
-          SELECT 
-            u.id, 
-            u.email, 
-            u.role, 
+          SELECT
+            u.id,
+            u.email,
+            u.role,
             COALESCE(u.status, 'active') as status,
-            u.created_at, 
-            u.last_login,
-            u.invite_expires_at,
-            CASE WHEN u.password_hash = 'PENDING_ACTIVATION' THEN 1 ELSE 0 END as is_pending_invite,
-            COALESCE(fl.attempt_count, 0) as failed_attempts,
-            fl.locked_until,
-            CASE WHEN fl.locked_until IS NOT NULL AND datetime(fl.locked_until) > datetime('now') THEN 1 ELSE 0 END as is_locked
-          FROM users u
-          LEFT JOIN failed_logins fl ON LOWER(fl.identifier) = LOWER(u.email)
-          ORDER BY u.created_at DESC;
-        `).all();
+            u.createdAt,
+            u.lastLogin,
+            u.inviteExpiresAt,
+            u.inviteToken,
+            COALESCE(u.twoFactorEnabled, 0) as two_factor_enabled,
+            (SELECT COUNT(*) FROM account a WHERE a.userId = u.id) as account_count,
+            (SELECT COUNT(*) FROM account a WHERE a.userId = u.id AND a.providerId = 'google') as has_google,
+            (SELECT COUNT(*) FROM passkey p WHERE p.userId = u.id) as passkey_count,
+            (SELECT COUNT(*) FROM session s WHERE s.userId = u.id AND s.expiresAt > ?) as active_sessions,
+            (SELECT tf.lockedUntil FROM twoFactor tf WHERE tf.userId = u.id LIMIT 1) as two_factor_locked_until
+          FROM user u
+          ORDER BY u.createdAt DESC;
+        `).bind(nowMs).all();
 
-        return new Response(JSON.stringify({ users: results || [] }), { status: 200, headers: corsHeaders });
+        const mapped = (results || []).map((r: any) => {
+          const tfLockedUntil = typeof r.two_factor_locked_until === 'number' ? r.two_factor_locked_until : null;
+          const isLocked = tfLockedUntil !== null && tfLockedUntil > nowMs ? 1 : 0;
+          return {
+            id: r.id,
+            email: r.email,
+            role: r.role,
+            status: r.status || 'active',
+            created_at: r.createdAt ? new Date(Number(r.createdAt)).toISOString() : new Date().toISOString(),
+            last_login: r.lastLogin ? new Date(Number(r.lastLogin)).toISOString() : null,
+            invite_expires_at: r.inviteExpiresAt ? new Date(Number(r.inviteExpiresAt)).toISOString() : null,
+            is_pending_invite: r.inviteToken && Number(r.account_count || 0) === 0 ? 1 : 0,
+            failed_attempts: 0,
+            locked_until: isLocked && tfLockedUntil ? new Date(tfLockedUntil).toISOString() : null,
+            is_locked: isLocked,
+            two_factor_enabled: Boolean(r.two_factor_enabled),
+            passkey_count: Number(r.passkey_count || 0),
+            has_google: Number(r.has_google || 0) > 0,
+            active_sessions: Number(r.active_sessions || 0)
+          };
+        });
+
+        return new Response(JSON.stringify({ users: mapped }), { status: 200, headers: corsHeaders });
       }
 
       // 6h. Admin: Get Audit Logs (Admin role strictly required)
@@ -728,32 +606,33 @@ export default {
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/role', '');
-        const body: any = await request.json();
-        const { role: newRole } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { role: newRole } = body || {};
 
         if (!['admin', 'analyst', 'viewer'].includes(newRole)) {
           return new Response(JSON.stringify({ error: 'Invalid role specified. Must be admin, analyst, or viewer.' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
         // Prevent demoting the last active administrator
         if (targetUser.role === 'admin' && newRole !== 'admin') {
-          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
+          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM user WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
           if ((adminCountRes?.count ?? 0) <= 1) {
             return new Response(JSON.stringify({ error: 'Cannot demote the only remaining active administrator.' }), { status: 400, headers: corsHeaders });
           }
         }
 
-        await env.DB.prepare('UPDATE users SET role = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?').bind(newRole, userId).run();
+        await env.DB.prepare('UPDATE user SET role = ?, updatedAt = ? WHERE id = ?').bind(newRole, Date.now(), userId).run();
+        await revokeAllUserSessions(env.DB, userId);
         await recordAuditLog(env.DB, authUser, 'ROLE_CHANGED', userId, { field: 'role', before: targetUser.role, after: newRole, previousRole: targetUser.role, newRole }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          user: { id: userId, email: targetUser.email, role: newRole } 
+        return new Response(JSON.stringify({
+          success: true,
+          user: { id: userId, email: targetUser.email, role: newRole }
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -764,58 +643,60 @@ export default {
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/status', '');
-        const body: any = await request.json();
-        const { status: newStatus } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { status: newStatus } = body || {};
 
         if (!['active', 'suspended'].includes(newStatus)) {
           return new Response(JSON.stringify({ error: 'Invalid status specified. Must be active or suspended.' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        // Guard: Admin cannot suspend their own account
         if (targetUser.id === authUser.id && newStatus === 'suspended') {
           return new Response(JSON.stringify({ error: 'You cannot suspend your own administrator account.' }), { status: 400, headers: corsHeaders });
         }
 
-        // Guard: Cannot suspend the last active administrator
         if (targetUser.role === 'admin' && newStatus === 'suspended') {
-          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
+          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM user WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
           if ((adminCountRes?.count ?? 0) <= 1) {
             return new Response(JSON.stringify({ error: 'Cannot suspend the only remaining active administrator.' }), { status: 400, headers: corsHeaders });
           }
         }
 
-        await env.DB.prepare('UPDATE users SET status = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?').bind(newStatus, userId).run();
+        await env.DB.prepare('UPDATE user SET status = ?, updatedAt = ? WHERE id = ?').bind(newStatus, Date.now(), userId).run();
+        await revokeAllUserSessions(env.DB, userId);
         await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, { field: 'status', before: targetUser.status, after: newStatus, previousStatus: targetUser.status, newStatus }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          user: { id: userId, email: targetUser.email, status: newStatus } 
+        return new Response(JSON.stringify({
+          success: true,
+          user: { id: userId, email: targetUser.email, status: newStatus }
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6d. Admin: Unlock Rate-Limited / Brute-Force Locked Account
+      // 6d. Admin: Unlock Rate-Limited / 2FA-Locked Account
       if (path.startsWith('/api/admin/users/') && path.endsWith('/unlock') && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/unlock', '');
-        const targetUser: any = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        await env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)').bind(targetUser.email).run();
+        await env.DB.batch([
+          env.DB.prepare('UPDATE twoFactor SET failedVerificationCount = 0, lockedUntil = NULL WHERE userId = ?').bind(userId),
+          env.DB.prepare('DELETE FROM rateLimit')
+        ]);
         await recordAuditLog(env.DB, authUser, 'ACCOUNT_UNLOCKED', userId, { email: targetUser.email }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          message: `Account for ${targetUser.email} has been unlocked.` 
+        return new Response(JSON.stringify({
+          success: true,
+          message: `Account for ${targetUser.email} has been unlocked.`
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -826,30 +707,32 @@ export default {
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/reset-invite', '');
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
         const inviteToken = 'inv_' + crypto.randomUUID().replace(/-/g, '');
         const inviteTokenHash = await sha256Hex(inviteToken);
-        const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
+        const nowMs = Date.now();
+        const expiresMs = nowMs + 7 * 86400000;
+        const expiresAt = new Date(expiresMs).toISOString();
 
         await env.DB.batch([
-          env.DB.prepare('UPDATE users SET password_hash = ?, invite_token = ?, invite_expires_at = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?')
-            .bind('PENDING_ACTIVATION', inviteTokenHash, expiresAt, userId),
-          env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)')
-            .bind(targetUser.email)
+          env.DB.prepare('UPDATE user SET inviteToken = ?, inviteExpiresAt = ?, updatedAt = ? WHERE id = ?')
+            .bind(inviteTokenHash, expiresMs, nowMs, userId),
+          env.DB.prepare("DELETE FROM account WHERE userId = ? AND providerId = 'credential'").bind(userId),
+          env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(userId)
         ]);
 
         await recordAuditLog(env.DB, authUser, 'INVITE_RESET', userId, { email: targetUser.email, role: targetUser.role, expiresAt }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          inviteToken, 
-          email: targetUser.email, 
-          role: targetUser.role, 
-          expiresAt 
+        return new Response(JSON.stringify({
+          success: true,
+          inviteToken,
+          email: targetUser.email,
+          role: targetUser.role,
+          expiresAt
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -860,33 +743,48 @@ export default {
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/password', '');
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const { password } = body || {};
 
         if (typeof password !== 'string' || password.length < 8) {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        const salt = generateSalt();
-        const passwordHash = await hashPassword(password, salt);
+        const nowMs = Date.now();
+        const passwordHash = await hashPasswordPbkdf2(password);
+        const existingCred = await env.DB.prepare(
+          "SELECT id FROM account WHERE userId = ? AND providerId = 'credential' LIMIT 1"
+        ).bind(userId).first<{ id: string }>();
 
-        await env.DB.batch([
-          env.DB.prepare('UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?')
-            .bind(passwordHash, salt, userId),
-          env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)')
-            .bind(targetUser.email)
-        ]);
+        const resetBatch: D1PreparedStatement[] = [
+          env.DB.prepare('UPDATE user SET inviteToken = NULL, inviteExpiresAt = NULL, updatedAt = ? WHERE id = ?').bind(nowMs, userId),
+          env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(userId)
+        ];
 
+        if (existingCred?.id) {
+          resetBatch.push(
+            env.DB.prepare('UPDATE account SET password = ?, updatedAt = ? WHERE id = ?').bind(passwordHash, nowMs, existingCred.id)
+          );
+        } else {
+          resetBatch.push(
+            env.DB.prepare(
+              `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
+               VALUES (?, ?, 'credential', ?, ?, ?, ?)`
+            ).bind(`acc_${crypto.randomUUID()}`, userId, userId, passwordHash, nowMs, nowMs)
+          );
+        }
+
+        await env.DB.batch(resetBatch);
         await recordAuditLog(env.DB, authUser, 'PASSWORD_RESET', userId, { email: targetUser.email }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          message: `Password successfully updated for ${targetUser.email}.` 
+        return new Response(JSON.stringify({
+          success: true,
+          message: `Password successfully updated for ${targetUser.email}.`
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -901,34 +799,28 @@ export default {
           return new Response(JSON.stringify({ error: 'User ID is required' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        // Prevent admin from deleting their own account
         if (targetUser.id === authUser.id) {
           return new Response(JSON.stringify({ error: 'You cannot delete your own account.' }), { status: 400, headers: corsHeaders });
         }
 
-        // Prevent deleting the last administrator
         if (targetUser.role === 'admin') {
-          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin'").first<{ count: number }>();
+          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM user WHERE role = 'admin'").first<{ count: number }>();
           if ((adminCountRes?.count ?? 0) <= 1) {
             return new Response(JSON.stringify({ error: 'Cannot delete the only remaining administrator.' }), { status: 400, headers: corsHeaders });
           }
         }
 
-        await env.DB.batch([
-          env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId),
-          env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)').bind(targetUser.email)
-        ]);
-
+        await env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId).run();
         await recordAuditLog(env.DB, authUser, 'USER_DELETED', userId, { email: targetUser.email, role: targetUser.role }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          message: `User ${targetUser.email} has been permanently deleted.` 
+        return new Response(JSON.stringify({
+          success: true,
+          message: `User ${targetUser.email} has been permanently deleted.`
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -1204,7 +1096,7 @@ export default {
           return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const statements: D1PreparedStatement[] = [];
         const changedFields: string[] = [];
 
@@ -1882,7 +1774,7 @@ export default {
         if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
-        const body: any = await request.json().catch(() => ({}));
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
         const rowDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.rowDim) ? body.rowDim : 'country';
         const colDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.colDim) ? body.colDim : 'judge_ordered';
@@ -1896,7 +1788,7 @@ export default {
         if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
-        const body: any = await request.json().catch(() => ({}));
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
         const slice = body?.slice && typeof body.slice === 'object' ? body.slice : {};
         const limit = Math.min(Math.max(1, Number(body?.limit) || 50), 200);
@@ -1919,7 +1811,7 @@ export default {
         if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
-        const body: any = await request.json().catch(() => ({}));
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
         const startDate = typeof body?.startDate === 'string' ? body.startDate : undefined;
         const endDate = typeof body?.endDate === 'string' ? body.endDate : undefined;
@@ -1937,7 +1829,7 @@ export default {
         if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
-        const body: any = await request.json().catch(() => ({}));
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
         const periodA = body?.periodA && typeof body.periodA === 'object' ? body.periodA : undefined;
         const periodB = body?.periodB && typeof body.periodB === 'object' ? body.periodB : undefined;
@@ -1952,12 +1844,7 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Analysis requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
-        const contentLength = Number.parseInt(request.headers.get('Content-Length') || '0', 10);
-        if (Number.isFinite(contentLength) && contentLength > MAX_INGESTION_BODY_BYTES) {
-          return new Response(JSON.stringify({ error: 'Payload too large (max 100 MB per request)' }), { status: 413, headers: corsHeaders });
-        }
-
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_INGESTION_BODY_BYTES);
         const { category, rows } = body || {};
 
         if (!category || !rows || !Array.isArray(rows)) {
@@ -1980,12 +1867,7 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Ingestion requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
-        const contentLength = Number.parseInt(request.headers.get('Content-Length') || '0', 10);
-        if (Number.isFinite(contentLength) && contentLength > MAX_INGESTION_BODY_BYTES) {
-          return new Response(JSON.stringify({ error: 'Payload too large (max 100 MB per request)' }), { status: 413, headers: corsHeaders });
-        }
-
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_INGESTION_BODY_BYTES);
         const { category, cleanRows, curatedDecisions } = body || {};
 
         if (!category || !Array.isArray(cleanRows) || !Array.isArray(curatedDecisions)) {
@@ -2020,12 +1902,18 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Export requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
-        const { format = 'json', entityType = 'detainees', filterCriteria = {} } = body || {};
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const format = typeof body?.format === 'string' ? body.format.slice(0, 16) : 'json';
+        const entityType = body?.entityType === 'detentions' || body?.entityType === 'dynamic_records' ? body.entityType : 'detainees';
 
         let items: any[] = [];
         if (entityType === 'detainees') {
-          items = (await env.DB.prepare('SELECT * FROM detainees ORDER BY created_at DESC LIMIT 1000').all()).results || [];
+          items = (await env.DB.prepare(`
+            SELECT id, jacket_number, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at
+            FROM detainees
+            ORDER BY created_at DESC
+            LIMIT 1000
+          `).all()).results || [];
         } else if (entityType === 'detentions') {
           items = (await env.DB.prepare(`
             SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
@@ -2045,7 +1933,7 @@ export default {
           items = (await env.DB.prepare('SELECT id, category, data_json as dataJson, created_at as createdAt FROM dynamic_records LIMIT 1000').all()).results || [];
         }
 
-        await recordAuditLog(env.DB, authUser, 'DATA_EXPORTED', null, { format, entityType, rowCount: items.length, filterCriteria }, request);
+        await recordAuditLog(env.DB, authUser, 'DATA_EXPORTED', null, { format, entityType, rowCount: items.length }, request);
 
         return new Response(JSON.stringify({ format, entityType, rowCount: items.length, data: items }), { status: 200, headers: corsHeaders });
       }
@@ -2056,12 +1944,7 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Ingestion requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
-        const contentLength = Number.parseInt(request.headers.get('Content-Length') || '0', 10);
-        if (Number.isFinite(contentLength) && contentLength > MAX_INGESTION_BODY_BYTES) {
-          return new Response(JSON.stringify({ error: 'Payload too large (max 100 MB per request)' }), { status: 413, headers: corsHeaders });
-        }
-
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_INGESTION_BODY_BYTES);
         const { category, rows } = body || {};
 
         if (!category || !rows || !Array.isArray(rows)) {
@@ -2093,7 +1976,7 @@ export default {
         const statements: D1PreparedStatement[] = [];
 
         for (let idx = 0; idx < normalizedRows.length; idx++) {
-          const dynamicId = `rec_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 5)}`;
+          const dynamicId = `rec_${crypto.randomUUID()}`;
           const normalized = normalizedRows[idx];
 
           // 1. Raw Staging Insert
@@ -2106,8 +1989,8 @@ export default {
           // 2. Entity Resolution & Relational Normalization
           const d = normalized.detainee;
           const dt = normalized.detention;
-          const detaineeId = `det_${d.jacket_number || d.ice_case_number || (d.name ? d.name.replace(/\s+/g, '_') : 'unk')}_${Math.random().toString(36).substring(2, 7)}`;
-          const detentionId = `dtn_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`;
+          const detaineeId = `det_${crypto.randomUUID()}`;
+          const detentionId = `dtn_${crypto.randomUUID()}`;
 
           // Insert detainee
           statements.push(
@@ -2199,10 +2082,16 @@ export default {
         return new Response(JSON.stringify({ success: true, count: rows.length }), { status: 200, headers: corsHeaders });
       }
 
-      // 12. Records: Clear Database (Admin only)
+      // 12. Records: Clear Database (Admin only + explicit confirmation header required)
       if (path === '/api/records' && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to reset database' }), { status: 403, headers: corsHeaders });
+        }
+        if (request.headers.get('X-Confirm-Destructive') !== 'true') {
+          return new Response(
+            JSON.stringify({ error: 'Confirmation required: include X-Confirm-Destructive: true header for database reset' }),
+            { status: 400, headers: corsHeaders }
+          );
         }
         const scope = url.searchParams.get('scope') || 'all';
 
@@ -2368,6 +2257,12 @@ export default {
       return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: corsHeaders });
 
     } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return new Response(JSON.stringify({ error: err.message }), { status: 413, headers: corsHeaders });
+      }
+      if (err instanceof InvalidJsonError) {
+        return new Response(JSON.stringify({ error: err.message }), { status: 400, headers: corsHeaders });
+      }
       console.error('API Error:', err);
       return new Response(JSON.stringify({ error: 'An unexpected internal error occurred.' }), { status: 500, headers: corsHeaders });
     }

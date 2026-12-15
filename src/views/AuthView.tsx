@@ -1,6 +1,17 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, ActivityIndicator } from 'react-native';
-import { loginUser, registerUser, getSetupStatus, validateInvite, activateAccount } from '../services/dataService';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
+import {
+  loginUser,
+  registerUser,
+  getSetupStatus,
+  validateInvite,
+  activateAccount,
+  verifyTotpLogin,
+  verifyBackupCodeLogin,
+  signInWithPasskey,
+  signInWithGoogle,
+} from '../services/dataService';
+import { isWebAuthnSupported } from '../services/authClient';
 
 interface AuthViewProps {
   onLoginSuccess: () => void;
@@ -8,6 +19,7 @@ interface AuthViewProps {
 
 export function AuthView({ onLoginSuccess }: AuthViewProps) {
   const [needsSetup, setNeedsSetup] = useState<boolean>(false);
+  const [googleEnabled, setGoogleEnabled] = useState<boolean>(false);
   const [checkingSetup, setCheckingSetup] = useState<boolean>(true);
 
   // Invite Flow State
@@ -16,42 +28,63 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
   const [inviteRole, setInviteRole] = useState<string | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
 
+  // Two-Factor Challenge State
+  const [requiresTwoFactor, setRequiresTwoFactor] = useState<boolean>(false);
+  const [useBackupCode, setUseBackupCode] = useState<boolean>(false);
+  const [twoFactorCode, setTwoFactorCode] = useState<string>('');
+
   // Form Fields
   const [email, setEmail] = useState<string>('');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
+  const [altLoading, setAltLoading] = useState<'passkey' | 'google' | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const webAuthnAvailable = isWebAuthnSupported();
 
   useEffect(() => {
     let isMounted = true;
 
-    // Check for #invite=token (preferred fragment) or legacy ?invite=token in browser URL
     let tokenFromUrl: string | null = null;
+    let oauthErrorMessage: string | null = null;
+
     if (typeof window !== 'undefined' && window.location) {
       if (window.location.hash.includes('invite=')) {
         const hashParams = new URLSearchParams(window.location.hash.split('?')[1] || window.location.hash.substring(1));
         tokenFromUrl = hashParams.get('invite');
       }
+      const searchParams = new URLSearchParams(window.location.search);
       if (!tokenFromUrl) {
-        const searchParams = new URLSearchParams(window.location.search);
         tokenFromUrl = searchParams.get('invite');
       }
-      if (tokenFromUrl && window.history?.replaceState) {
+      const authError = searchParams.get('authError') || searchParams.get('error');
+      if (authError) {
+        oauthErrorMessage =
+          authError === 'oauth_denied' || authError === 'signup_disabled' || authError === 'unable_to_create_user'
+            ? 'Google sign-in is restricted to invited Aildata team members. Ask an administrator to invite your Google email address first.'
+            : `Sign-in could not be completed (${authError}).`;
+      }
+      if ((tokenFromUrl || authError) && window.history?.replaceState) {
         window.history.replaceState(null, '', window.location.pathname);
       }
     }
 
+    if (oauthErrorMessage) {
+      setError(oauthErrorMessage);
+    }
+
     if (tokenFromUrl) {
       setInviteToken(tokenFromUrl);
-      validateInvite(tokenFromUrl)
-        .then(res => {
+      Promise.all([validateInvite(tokenFromUrl), getSetupStatus()])
+        .then(([inviteRes, setupRes]) => {
           if (!isMounted) return;
-          if (res.valid && res.email) {
-            setInviteEmail(res.email);
-            setInviteRole(res.role || 'viewer');
+          setGoogleEnabled(setupRes.googleEnabled);
+          if (inviteRes.valid && inviteRes.email) {
+            setInviteEmail(inviteRes.email);
+            setInviteRole(inviteRes.role || 'viewer');
           } else {
-            setInviteError(res.error || 'Invitation link is invalid or expired.');
+            setInviteError(inviteRes.error || 'Invitation link is invalid or expired.');
           }
           setCheckingSetup(false);
         })
@@ -64,11 +97,11 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
       return () => { isMounted = false; };
     }
 
-    // Normal setup check if no invite token
     getSetupStatus()
       .then(res => {
         if (isMounted) {
           setNeedsSetup(res.needsSetup);
+          setGoogleEnabled(res.googleEnabled);
           setCheckingSetup(false);
         }
       })
@@ -101,7 +134,6 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
     setLoading(true);
     try {
       await activateAccount(inviteToken, password);
-      // Clean query parameter from browser address bar
       if (typeof window !== 'undefined' && window.history) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
@@ -123,18 +155,68 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
     setLoading(true);
     try {
       if (needsSetup) {
-        // First-use initial administrator onboarding
         await registerUser(email, password, 'admin');
         onLoginSuccess();
       } else {
-        // Standard user login
-        await loginUser(email, password);
-        onLoginSuccess();
+        const result = await loginUser(email, password);
+        if (result.twoFactorRedirect) {
+          setRequiresTwoFactor(true);
+          setTwoFactorCode('');
+          setUseBackupCode(false);
+        } else {
+          onLoginSuccess();
+        }
       }
     } catch (err: any) {
       setError(err.message || 'Authentication failed');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleTwoFactorSubmit = async () => {
+    setError(null);
+    if (!twoFactorCode.trim()) {
+      setError(useBackupCode ? 'Please enter a recovery backup code.' : 'Please enter the 6-digit code from your authenticator app.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      if (useBackupCode) {
+        await verifyBackupCodeLogin(twoFactorCode, true);
+      } else {
+        await verifyTotpLogin(twoFactorCode, true);
+      }
+      onLoginSuccess();
+    } catch (err: any) {
+      setError(err.message || 'Verification failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePasskeySignIn = async () => {
+    setError(null);
+    setAltLoading('passkey');
+    try {
+      await signInWithPasskey();
+      onLoginSuccess();
+    } catch (err: any) {
+      setError(err.message || 'Passkey sign-in failed');
+    } finally {
+      setAltLoading(null);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setError(null);
+    setAltLoading('google');
+    try {
+      await signInWithGoogle();
+    } catch (err: any) {
+      setError(err.message || 'Google sign-in failed');
+      setAltLoading(null);
     }
   };
 
@@ -171,19 +253,20 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
     );
   }
 
-  // 2. Invite Activation View (User sets their own password)
+  // 2. Invite Activation View
   if (inviteToken && inviteEmail) {
     return (
-      <View style={styles.container}>
+      <ScrollView contentContainerStyle={styles.scrollContainer}>
         <View style={styles.card}>
           <Text style={styles.title}>Aildata Account Activation</Text>
           <Text style={styles.subtitle}>
-            Welcome! You have been invited to join Aildata. Create your password to activate your account.
+            Welcome! You have been invited to join Aildata. Create a password to activate your account{googleEnabled ? ', or sign in with your invited Google account.' : '.'}
           </Text>
 
           <View style={styles.inviteBadge}>
             <Text style={styles.inviteBadgeText}>
-              Account: <Text style={{ fontWeight: '700' }}>{inviteEmail}</Text> • Role: <Text style={{ fontWeight: '700' }}>{(inviteRole || 'viewer').toUpperCase()}</Text>
+              Account: <Text style={{ fontWeight: '700' }}>{inviteEmail}</Text> • Role:{' '}
+              <Text style={{ fontWeight: '700' }}>{(inviteRole || 'viewer').toUpperCase()}</Text>
             </Text>
           </View>
 
@@ -209,25 +292,108 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
             onChangeText={setConfirmPassword}
           />
 
-          <TouchableOpacity style={styles.button} onPress={handleActivateSubmit} disabled={loading}>
+          <TouchableOpacity style={styles.button} onPress={handleActivateSubmit} disabled={loading || altLoading !== null}>
             {loading ? (
               <ActivityIndicator color="#fff" />
             ) : (
               <Text style={styles.buttonText}>Activate Account & Sign In</Text>
             )}
           </TouchableOpacity>
+
+          {googleEnabled && (
+            <>
+              <View style={styles.dividerRow}>
+                <View style={styles.dividerLine} />
+                <Text style={styles.dividerText}>OR</Text>
+                <View style={styles.dividerLine} />
+              </View>
+              <TouchableOpacity
+                style={styles.secondaryButton}
+                onPress={handleGoogleSignIn}
+                disabled={loading || altLoading !== null}
+              >
+                {altLoading === 'google' ? (
+                  <ActivityIndicator color="#0f172a" />
+                ) : (
+                  <Text style={styles.secondaryButtonText}>Sign in with Google ({inviteEmail})</Text>
+                )}
+              </TouchableOpacity>
+            </>
+          )}
         </View>
-      </View>
+      </ScrollView>
     );
   }
 
-  // 3. Standard Login / First-Time Admin Setup View
+  // 3. Two-Factor Authentication Challenge View
+  if (requiresTwoFactor) {
+    return (
+      <ScrollView contentContainerStyle={styles.scrollContainer}>
+        <View style={styles.card}>
+          <Text style={styles.title}>Two-Factor Verification</Text>
+          <Text style={styles.subtitle}>
+            {useBackupCode
+              ? 'Enter one of your single-use recovery backup codes to sign in.'
+              : 'Enter the 6-digit verification code from your authenticator app.'}
+          </Text>
+
+          {error && <Text style={styles.errorText}>{error}</Text>}
+
+          <Text style={styles.label}>{useBackupCode ? 'Recovery Backup Code' : 'Authenticator Code'}</Text>
+          <TextInput
+            style={[styles.input, styles.codeInput]}
+            placeholder={useBackupCode ? 'xxxxx-xxxxx' : '000000'}
+            placeholderTextColor="#94a3b8"
+            autoCapitalize="none"
+            keyboardType={useBackupCode ? 'default' : 'number-pad'}
+            value={twoFactorCode}
+            onChangeText={setTwoFactorCode}
+            onSubmitEditing={handleTwoFactorSubmit}
+          />
+
+          <TouchableOpacity style={styles.button} onPress={handleTwoFactorSubmit} disabled={loading}>
+            {loading ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.buttonText}>Verify & Sign In</Text>
+            )}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.linkButton}
+            onPress={() => {
+              setUseBackupCode(!useBackupCode);
+              setTwoFactorCode('');
+              setError(null);
+            }}
+          >
+            <Text style={styles.linkButtonText}>
+              {useBackupCode ? 'Use 6-digit authenticator code instead' : 'Lost your device? Use a backup code'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.linkButton}
+            onPress={() => {
+              setRequiresTwoFactor(false);
+              setTwoFactorCode('');
+              setError(null);
+            }}
+          >
+            <Text style={styles.mutedLinkText}>← Back to Sign In</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  // 4. Standard Login / First-Time Admin Setup View
   return (
-    <View style={styles.container}>
+    <ScrollView contentContainerStyle={styles.scrollContainer}>
       <View style={styles.card}>
         <Text style={styles.title}>Aildata Security Portal</Text>
         <Text style={styles.subtitle}>
-          {needsSetup 
+          {needsSetup
             ? 'First-Time Setup: Create Initial Administrator Account'
             : 'Sign in to access your secure workspace'}
         </Text>
@@ -261,9 +427,14 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           secureTextEntry
           value={password}
           onChangeText={setPassword}
+          onSubmitEditing={handleStandardSubmit}
         />
 
-        <TouchableOpacity style={styles.button} onPress={handleStandardSubmit} disabled={loading}>
+        <TouchableOpacity
+          style={styles.button}
+          onPress={handleStandardSubmit}
+          disabled={loading || altLoading !== null}
+        >
           {loading ? (
             <ActivityIndicator color="#fff" />
           ) : (
@@ -272,8 +443,46 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
             </Text>
           )}
         </TouchableOpacity>
+
+        {!needsSetup && (webAuthnAvailable || googleEnabled) && (
+          <>
+            <View style={styles.dividerRow}>
+              <View style={styles.dividerLine} />
+              <Text style={styles.dividerText}>OR CONTINUE WITH</Text>
+              <View style={styles.dividerLine} />
+            </View>
+
+            {webAuthnAvailable && (
+              <TouchableOpacity
+                style={styles.secondaryButton}
+                onPress={handlePasskeySignIn}
+                disabled={loading || altLoading !== null}
+              >
+                {altLoading === 'passkey' ? (
+                  <ActivityIndicator color="#0f172a" />
+                ) : (
+                  <Text style={styles.secondaryButtonText}>🔑 Sign in with Passkey</Text>
+                )}
+              </TouchableOpacity>
+            )}
+
+            {googleEnabled && (
+              <TouchableOpacity
+                style={[styles.secondaryButton, { marginTop: 10 }]}
+                onPress={handleGoogleSignIn}
+                disabled={loading || altLoading !== null}
+              >
+                {altLoading === 'google' ? (
+                  <ActivityIndicator color="#0f172a" />
+                ) : (
+                  <Text style={styles.secondaryButtonText}>🌐 Sign in with Google</Text>
+                )}
+              </TouchableOpacity>
+            )}
+          </>
+        )}
       </View>
-    </View>
+    </ScrollView>
   );
 }
 
@@ -283,7 +492,14 @@ const styles = StyleSheet.create({
     backgroundColor: '#f4f6f9',
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 20
+    padding: 20,
+  },
+  scrollContainer: {
+    flexGrow: 1,
+    backgroundColor: '#f4f6f9',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
   },
   card: {
     width: '100%',
@@ -295,14 +511,14 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.1,
     shadowRadius: 12,
-    elevation: 5
+    elevation: 5,
   },
   title: {
     fontSize: 24,
     fontWeight: '700',
     color: '#1e293b',
     marginBottom: 6,
-    textAlign: 'center'
+    textAlign: 'center',
   },
   subtitle: {
     fontSize: 14,
@@ -345,13 +561,13 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     fontSize: 13,
     marginBottom: 16,
-    textAlign: 'center'
+    textAlign: 'center',
   },
   label: {
     fontSize: 13,
     fontWeight: '600',
     color: '#334155',
-    marginBottom: 6
+    marginBottom: 6,
   },
   input: {
     backgroundColor: '#f8fafc',
@@ -362,18 +578,68 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     fontSize: 15,
     color: '#0f172a',
-    marginBottom: 16
+    marginBottom: 16,
+  },
+  codeInput: {
+    textAlign: 'center',
+    letterSpacing: 4,
+    fontSize: 20,
+    fontWeight: '700',
   },
   button: {
     backgroundColor: '#2563eb',
     borderRadius: 8,
     paddingVertical: 14,
     alignItems: 'center',
-    marginTop: 8
+    marginTop: 8,
   },
   buttonText: {
     color: '#ffffff',
     fontSize: 16,
-    fontWeight: '600'
-  }
+    fontWeight: '600',
+  },
+  dividerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginVertical: 18,
+    gap: 10,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: '#e2e8f0',
+  },
+  dividerText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#94a3b8',
+    letterSpacing: 0.5,
+  },
+  secondaryButton: {
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  secondaryButtonText: {
+    color: '#0f172a',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  linkButton: {
+    marginTop: 14,
+    alignItems: 'center',
+  },
+  linkButtonText: {
+    color: '#2563eb',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  mutedLinkText: {
+    color: '#64748b',
+    fontSize: 13,
+    fontWeight: '500',
+  },
 });

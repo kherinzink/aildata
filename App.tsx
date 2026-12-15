@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView } from 'react-native';
-import { initializeDatabase, getTableNames, getStorageMode, getAuthToken, getAuthUser, logoutUser, setUnauthorizedCallback } from './src/services/dataService';
+import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView, ActivityIndicator } from 'react-native';
+import { initializeDatabase, getTableNames, getStorageMode, getCurrentSessionUser, logoutUser, setUnauthorizedCallback, AuthUser } from './src/services/dataService';
 import { SpreadsheetView } from './src/views/SpreadsheetView';
 import { DashboardView } from './src/views/DashboardView';
 import { ImportFileView } from './src/views/ImportFileView';
@@ -9,16 +9,33 @@ import { AddRecordView } from './src/views/AddRecordView';
 import { AuthView } from './src/views/AuthView';
 import { AdminView } from './src/views/AdminView';
 import { AnalyticsView } from './src/views/AnalyticsView';
+import { AccountSecurityModal } from './src/components/AccountSecurityModal';
 
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!getAuthToken());
-  const [currentUser, setCurrentUser] = useState<{ email?: string | null; role?: string | null } | null>(getAuthUser());
+  const [checkingSession, setCheckingSession] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [showSecurityModal, setShowSecurityModal] = useState<boolean>(false);
+
+  const hydrateSession = async () => {
+    const user = await getCurrentSessionUser();
+    if (user) {
+      setCurrentUser(user);
+      setIsAuthenticated(true);
+    } else {
+      setCurrentUser(null);
+      setIsAuthenticated(false);
+    }
+    setCheckingSession(false);
+  };
 
   useEffect(() => {
     setUnauthorizedCallback(() => {
       setIsAuthenticated(false);
       setCurrentUser(null);
+      setShowSecurityModal(false);
     });
+    hydrateSession();
   }, []);
 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
@@ -46,17 +63,25 @@ export default function App() {
     }
   }, [isAuthenticated]);
 
-  const handleLoginSuccess = () => {
-    setIsAuthenticated(true);
-    setCurrentUser(getAuthUser());
-    loadData();
+  const handleLoginSuccess = async () => {
+    await hydrateSession();
   };
 
-  const handleLogout = () => {
-    logoutUser();
+  const handleLogout = async () => {
+    setShowSecurityModal(false);
+    await logoutUser();
     setIsAuthenticated(false);
     setCurrentUser(null);
   };
+
+  if (checkingSession) {
+    return (
+      <SafeAreaView style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
+        <StatusBar style="dark" />
+        <ActivityIndicator size="large" color="#2563eb" />
+      </SafeAreaView>
+    );
+  }
 
   if (!isAuthenticated) {
     return (
@@ -91,11 +116,16 @@ export default function App() {
         </View>
         <View style={styles.headerRight}>
           {currentUser?.email && (
-            <View style={[styles.userBadge, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}>
+            <TouchableOpacity
+              style={[styles.userBadge, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}
+              onPress={() => setShowSecurityModal(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Account Security Settings"
+            >
               <Text style={[styles.userText, { color: roleStyle.text }]} numberOfLines={1}>
-                {currentUser.email} • {role.toUpperCase()}
+                🔐 {currentUser.email} • {role.toUpperCase()}
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
           <View style={styles.badge}>
             <Text style={styles.badgeText}>
@@ -207,6 +237,13 @@ export default function App() {
           />
         )}
       </View>
+
+      <AccountSecurityModal
+        visible={showSecurityModal}
+        user={currentUser}
+        onClose={() => setShowSecurityModal(false)}
+        onSecurityChanged={hydrateSession}
+      />
     </SafeAreaView>
   );
 }
