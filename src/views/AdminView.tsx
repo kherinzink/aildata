@@ -1210,12 +1210,24 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
                 </View>
 
                 <View style={{ flex: 1.5, minWidth: 140 }}>
-                  <View style={styles.auditActionBadge}>
-                    <Text style={styles.auditActionText}>{log.action}</Text>
+                  <View
+                    style={[
+                      styles.auditActionBadge,
+                      log.action === 'IMPORT_MANUAL_OVERRIDE' && styles.auditActionBadgeOverride
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.auditActionText,
+                        log.action === 'IMPORT_MANUAL_OVERRIDE' && styles.auditActionTextOverride
+                      ]}
+                    >
+                      {log.action}
+                    </Text>
                   </View>
                 </View>
 
-                <View style={{ flex: 3, minWidth: 240 }}>
+                <View style={{ flex: 3, minWidth: 180, maxWidth: '100%' }}>
                   <Text style={styles.auditActor} numberOfLines={1}>{log.actor_email || 'System'}</Text>
                   {log.target_id && (
                     <Text style={styles.auditTarget} numberOfLines={1}>Target: {log.target_id}</Text>
@@ -1223,6 +1235,37 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
                   {log.metadata && (() => {
                     try {
                       const meta = JSON.parse(log.metadata);
+                      if (log.action === 'IMPORT_MANUAL_OVERRIDE') {
+                        return (
+                          <View style={{ marginTop: 4 }}>
+                            <Text style={styles.auditContextText} numberOfLines={1}>
+                              {meta.category ? `Sheet: ${meta.category}` : 'Import'}
+                              {meta.rowNumber ? ` • Row #${meta.rowNumber}` : ''}
+                              {meta.action ? ` (${String(meta.action).toUpperCase()})` : ''}
+                              {meta.truncated ? ` • +${meta.omittedRecordCount} more records omitted` : ''}
+                            </Text>
+                            {Array.isArray(meta.diffs) && meta.diffs.map((d: any, idx: number) => (
+                              <Text key={idx} style={styles.auditDiffText} numberOfLines={2}>
+                                {d.field}: <Text style={{ color: '#dc2626' }}>{String(d.before ?? '(empty)')}</Text> ➔ <Text style={{ color: '#16a34a' }}>{String(d.after ?? '(empty)')}</Text>
+                              </Text>
+                            ))}
+                          </View>
+                        );
+                      }
+                      if (log.action === 'CURATED_INGESTION_COMMITTED') {
+                        const overrideSuffix =
+                          meta.manualOverrideFieldsCount > 0
+                            ? ` • ✏️ ${meta.manualOverrideFieldsCount} override${meta.manualOverrideFieldsCount === 1 ? '' : 's'} (${meta.manualOverrideRecordsCount || 1} rec)`
+                            : '';
+                        return (
+                          <Text style={styles.auditDiffText} numberOfLines={2}>
+                            {meta.category ? `${meta.category}: ` : ''}
+                            +{meta.insertedDetainees ?? 0} new, {meta.updatedDetainees ?? 0} updated
+                            {typeof meta.skippedRows === 'number' ? `, ${meta.skippedRows} skipped` : ''}
+                            {overrideSuffix}
+                          </Text>
+                        );
+                      }
                       if (meta.diffs && Array.isArray(meta.diffs) && meta.diffs.length > 0) {
                         return (
                           <View style={{ marginTop: 4 }}>
@@ -1772,6 +1815,19 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: '#334155',
+  },
+  auditActionBadgeOverride: {
+    backgroundColor: '#fef3c7',
+    borderColor: '#fcd34d',
+  },
+  auditActionTextOverride: {
+    color: '#92400e',
+  },
+  auditContextText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748b',
+    marginBottom: 2,
   },
   auditActor: {
     fontSize: 13,
