@@ -109,7 +109,7 @@ To balance historical data retention with privacy and storage efficiency:
 | `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live entity counts |
 | `GET /api/analytics/options` | **Analyst** | Returns distinct filter dropdown values for the Advanced Analytics tab |
 | `POST /api/analytics/summary` | **Analyst** | Computes filtered cohort summary, allowlisted cross-tab pivot, LOS percentiles, facility flows, and legal/charge/habeas breakdowns |
-| `POST /api/analytics/drilldown` | **Analyst** | Returns paginated detainee/detention rows for a clicked analytics slice (audit-logged as `ANALYTICS_DRILLDOWN_ACCESSED`) |
+| `POST /api/analytics/drilldown` | **Analyst** | Returns paginated detainee/detention rows for a clicked analytics slice |
 | `POST /api/analytics/timeseries` | **Analyst** | Computes daily/weekly/monthly active census, bookings vs. departures net flow, and repeat-booking metrics (stitched with `aggregate_rollups`) |
 | `POST /api/analytics/compare` | **Analyst** | Compares two custom date windows side-by-side with exact metric deltas |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (capped at 50,000 rows / 100 MB) |

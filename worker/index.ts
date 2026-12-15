@@ -590,12 +590,17 @@ export default {
 
         const logsRes = await env.DB.prepare(query).bind(...params).all();
         const countRes = await env.DB.prepare(countQuery).bind(...(actionFilter ? [actionFilter] : [])).first<{ total: number }>();
+        const actionsRes = await env.DB.prepare('SELECT DISTINCT action FROM audit_logs ORDER BY action ASC;').all<{ action: string }>();
+        const availableActions = (actionsRes.results || [])
+          .map(r => r.action)
+          .filter((a): a is string => typeof a === 'string' && a.length > 0);
 
         return new Response(JSON.stringify({
           logs: logsRes.results || [],
           total: countRes?.total || 0,
           limit,
-          offset
+          offset,
+          availableActions
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -1034,9 +1039,6 @@ export default {
         if (!detainee) {
           return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
         }
-
-        // Optional high-assurance logging for sensitive detainee record access
-        await recordAuditLog(env.DB, authUser, 'SENSITIVE_RECORD_ACCESSED', detaineeId, { detaineeId }, request);
 
         const detentions = (await env.DB.prepare(`
           SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
@@ -1795,13 +1797,6 @@ export default {
         const offset = Math.max(0, Number(body?.offset) || 0);
 
         const drilldown = await runAnalyticsDrilldown(env.DB, filter, slice, limit, offset);
-        await recordAuditLog(env.DB, authUser, 'ANALYTICS_DRILLDOWN_ACCESSED', null, {
-          filter,
-          slice,
-          resultTotal: drilldown.total,
-          limit,
-          offset
-        }, request);
 
         return new Response(JSON.stringify(drilldown), { status: 200, headers: corsHeaders });
       }

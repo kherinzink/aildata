@@ -448,7 +448,7 @@ export async function getAdminUsers(): Promise<AdminUser[]> {
   return data.users || [];
 }
 
-export async function getAuditLogs(limit = 100, offset = 0, action?: string): Promise<{ logs: AuditLogEntry[]; total: number; limit: number; offset: number }> {
+export async function getAuditLogs(limit = 100, offset = 0, action?: string): Promise<{ logs: AuditLogEntry[]; total: number; limit: number; offset: number; availableActions?: string[] }> {
   let url = `${API_URL}/api/admin/audit-logs?limit=${limit}&offset=${offset}`;
   if (action) {
     url += `&action=${encodeURIComponent(action)}`;

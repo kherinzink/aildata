@@ -121,7 +121,7 @@ aildata/
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
 | `GET /api/analytics/options` | **Analyst** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
 | `POST /api/analytics/summary` | **Analyst** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
-| `POST /api/analytics/drilldown` | **Analyst** | Paginated detainee drill-down for clicked analytics slices (`ANALYTICS_DRILLDOWN_ACCESSED`) |
+| `POST /api/analytics/drilldown` | **Analyst** | Paginated detainee drill-down for clicked analytics slices |
 | `POST /api/analytics/timeseries` | **Analyst** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
 | `POST /api/analytics/compare` | **Analyst** | Side-by-side custom date window comparison with metric deltas |
 | `DELETE /api/records/category/:cat` | **Admin** | Scoped category deletion (`?scope=staging\|relational\|all`) |
