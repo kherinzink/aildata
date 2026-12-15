@@ -161,10 +161,50 @@ export function normalizeIdentifier(val: any): string | null {
   return str.length > 0 ? str : null;
 }
 
+export function normalizeIceKey(val: any): string | null {
+  if (val === undefined || val === null) return null;
+  const cleaned = String(val)
+    .trim()
+    .toUpperCase()
+    .replace(/^A(?=\d)/, '')
+    .replace(/[\s-]+/g, '');
+  return cleaned.length > 0 ? cleaned : null;
+}
+
 export function normalizeName(val: any): string | null {
   if (val === undefined || val === null) return null;
   const str = String(val).trim().toLowerCase().replace(/\s+/g, ' ');
   return str.length > 0 ? str : null;
+}
+
+/**
+ * Canonical name key that handles "LAST, FIRST" vs "FIRST LAST" ordering and punctuation
+ * so minor formatting changes between spreadsheet copies still match the same person.
+ */
+export function canonicalNameKey(val: any): string | null {
+  const base = normalizeName(val);
+  if (!base || base === 'unknown') return null;
+  if (base.includes(',')) {
+    const parts = base.split(',').map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 2) {
+      return `${parts[1]} ${parts[0]}`.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim() || null;
+    }
+  }
+  return base.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim() || null;
+}
+
+export function isStayOpen(departureDate?: string | null): boolean {
+  if (departureDate === undefined || departureDate === null) return true;
+  const t = String(departureDate).trim().toLowerCase();
+  return (
+    t === '' ||
+    t === 'present' ||
+    t === 'today' ||
+    t === 'ongoing' ||
+    t === 'in custody' ||
+    t === 'active' ||
+    t === 'current'
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -261,31 +301,55 @@ async function fetchCandidateDetainees(
   const candidates: ExistingDetaineeRef[] = [];
   const CHUNK = 30;
 
-  // Query by Jacket Numbers
-  for (let i = 0; i < jackets.length; i += CHUNK) {
-    const chunk = jackets.slice(i, i + CHUNK);
+  // Query by Jacket Numbers (case- & whitespace-insensitive)
+  const normJackets = Array.from(new Set(jackets.map((j) => normalizeIdentifier(j)).filter((j): j is string => Boolean(j))));
+  for (let i = 0; i < normJackets.length; i += CHUNK) {
+    const chunk = normJackets.slice(i, i + CHUNK);
     const placeholders = chunk.map(() => '?').join(', ');
     const res = await db
-      .prepare(`SELECT * FROM detainees WHERE jacket_number IN (${placeholders})`)
+      .prepare(`SELECT * FROM detainees WHERE UPPER(TRIM(jacket_number)) IN (${placeholders})`)
       .bind(...chunk)
       .all();
     if (res.results) candidates.push(...(res.results as any[]));
   }
 
-  // Query by ICE Numbers
-  for (let i = 0; i < iceNumbers.length; i += CHUNK) {
-    const chunk = iceNumbers.slice(i, i + CHUNK);
+  // Query by ICE Numbers (exact + dashless/A-stripped variants so 215-444-555 and 215444555 always match)
+  const normIceKeys = Array.from(new Set(iceNumbers.map((ic) => normalizeIceKey(ic)).filter((ic): ic is string => Boolean(ic))));
+  const iceQueryVals = Array.from(
+    new Set([
+      ...normIceKeys,
+      ...normIceKeys.map((k) => `A${k}`),
+      ...iceNumbers.map((ic) => String(ic).trim().toUpperCase()).filter(Boolean)
+    ])
+  );
+  for (let i = 0; i < iceQueryVals.length; i += CHUNK) {
+    const chunk = iceQueryVals.slice(i, i + CHUNK);
     const placeholders = chunk.map(() => '?').join(', ');
     const res = await db
-      .prepare(`SELECT * FROM detainees WHERE ice_case_number IN (${placeholders})`)
+      .prepare(`SELECT * FROM detainees WHERE REPLACE(REPLACE(UPPER(TRIM(ice_case_number)), '-', ''), ' ', '') IN (${placeholders})`)
       .bind(...chunk)
       .all();
     if (res.results) candidates.push(...(res.results as any[]));
   }
 
-  // Query by Names
-  for (let i = 0; i < names.length; i += CHUNK) {
-    const chunk = names.slice(i, i + CHUNK).map(n => n.toLowerCase().trim());
+  // Query by Names (raw lowercased + "LAST, FIRST" / "FIRST LAST" variants)
+  const nameVariants = new Set<string>();
+  for (const rawName of names) {
+    const n = normalizeName(rawName);
+    if (!n || n === 'unknown') continue;
+    nameVariants.add(n);
+    const canon = canonicalNameKey(n);
+    if (canon) nameVariants.add(canon);
+    if (!n.includes(',')) {
+      const tokens = n.split(' ').filter(Boolean);
+      if (tokens.length === 2) {
+        nameVariants.add(`${tokens[1]}, ${tokens[0]}`);
+      }
+    }
+  }
+  const nameList = Array.from(nameVariants);
+  for (let i = 0; i < nameList.length; i += CHUNK) {
+    const chunk = nameList.slice(i, i + CHUNK);
     const placeholders = chunk.map(() => '?').join(', ');
     const res = await db
       .prepare(`SELECT * FROM detainees WHERE LOWER(TRIM(name)) IN (${placeholders})`)
@@ -440,6 +504,34 @@ export async function analyzeSpreadsheetRows(
     detentionsByDetainee.set(d.detainee_id, list);
   }
 
+  // Index candidates in O(1) lookup maps for fast, normalized matching
+  const byJacket = new Map<string, ExistingDetaineeRef>();
+  const byIce = new Map<string, ExistingDetaineeRef>();
+  const byNameCountry = new Map<string, ExistingDetaineeRef>();
+  const byCanonName = new Map<string, ExistingDetaineeRef[]>();
+
+  for (const cd of candidateDetainees) {
+    const j = normalizeIdentifier(cd.jacket_number);
+    if (j && !byJacket.has(j)) byJacket.set(j, cd);
+
+    const ic = normalizeIceKey(cd.ice_case_number);
+    if (ic && !byIce.has(ic)) byIce.set(ic, cd);
+
+    const cn = canonicalNameKey(cd.name);
+    const co = normalizeName(cd.country);
+    if (cn && co) {
+      const ncKey = `${cn}|${co}`;
+      if (!byNameCountry.has(ncKey)) byNameCountry.set(ncKey, cd);
+    }
+    if (cn) {
+      const list = byCanonName.get(cn) || [];
+      list.push(cd);
+      byCanonName.set(cn, list);
+    }
+  }
+
+  const todayIso = new Date().toISOString().split('T')[0];
+
   // 3. Evaluate each incoming row against candidates & batch history
   const cleanRows: CleanRecord[] = [];
   const flaggedItems: FlaggedRecord[] = [];
@@ -455,32 +547,47 @@ export async function analyzeSpreadsheetRows(
     const { detainee, detention, charges, legal, habeas, correspondence } = entity;
 
     const normJacket = normalizeIdentifier(detainee.jacket_number);
-    const normIce = normalizeIdentifier(detainee.ice_case_number);
+    const normIce = normalizeIceKey(detainee.ice_case_number);
     const normName = normalizeName(detainee.name);
+    const canonName = canonicalNameKey(detainee.name);
     const normCountry = normalizeName(detainee.country);
 
     // Look for matching candidate in DB
     let matchedDetainee: ExistingDetaineeRef | null = null;
-    let matchQuality: 'jacket' | 'ice' | 'name_country' | null = null;
+    let matchQuality: 'jacket' | 'ice' | 'name_country' | 'name_only' | null = null;
 
-    // Check Jacket #
+    // 1. Check Jacket #
     if (normJacket) {
-      matchedDetainee = candidateDetainees.find(cd => normalizeIdentifier(cd.jacket_number) === normJacket) || null;
+      matchedDetainee = byJacket.get(normJacket) || null;
       if (matchedDetainee) matchQuality = 'jacket';
     }
 
-    // Check ICE Case #
+    // 2. Check ICE Case # / A#
     if (!matchedDetainee && normIce) {
-      matchedDetainee = candidateDetainees.find(cd => normalizeIdentifier(cd.ice_case_number) === normIce) || null;
+      matchedDetainee = byIce.get(normIce) || null;
       if (matchedDetainee) matchQuality = 'ice';
     }
 
-    // Check Name + Country
-    if (!matchedDetainee && normName && normCountry) {
-      matchedDetainee = candidateDetainees.find(cd => {
-        return normalizeName(cd.name) === normName && normalizeName(cd.country) === normCountry;
-      }) || null;
+    // 3. Check Canonical Name + Country
+    if (!matchedDetainee && canonName && normCountry) {
+      matchedDetainee = byNameCountry.get(`${canonName}|${normCountry}`) || null;
       if (matchedDetainee) matchQuality = 'name_country';
+    }
+
+    // 4. Fallback: Canonical Name match when country was blank/updated and IDs don't conflict
+    if (!matchedDetainee && canonName) {
+      const nameCandidates = byCanonName.get(canonName) || [];
+      const compatible = nameCandidates.filter((cd) => {
+        const cdJacket = normalizeIdentifier(cd.jacket_number);
+        const cdIce = normalizeIceKey(cd.ice_case_number);
+        if (normJacket && cdJacket && normJacket !== cdJacket) return false;
+        if (normIce && cdIce && normIce !== cdIce) return false;
+        return true;
+      });
+      if (compatible.length === 1) {
+        matchedDetainee = compatible[0];
+        matchQuality = 'name_only';
+      }
     }
 
     // No match found -> Clean new record
@@ -496,29 +603,58 @@ export async function analyzeSpreadsheetRows(
     // A match exists! Analyze match characteristics
     const existingStays = detentionsByDetainee.get(matchedDetainee.id) || [];
     const incomingBookDate = detention.book_date_gcj ? normalizeDateString(detention.book_date_gcj) : null;
+    const incomingDepartDate = detention.departure_date ? normalizeDateString(detention.departure_date) : null;
 
-    // Check demographic consistency for jacket match
+    // Check demographic consistency for jacket match (avoid false splits on typo fixes or initials)
     let isConflict = false;
-    if (matchQuality === 'jacket' && normName && matchedDetainee.name) {
-      const dbNormName = normalizeName(matchedDetainee.name);
-      // Check if names have any token overlap
-      const incomingTokens = (normName || '').split(' ');
-      const dbTokens = (dbNormName || '').split(' ');
-      const hasTokenOverlap = incomingTokens.some(t => t.length > 2 && dbTokens.includes(t));
-      const sexDiffers = detainee.sex && matchedDetainee.sex && detainee.sex.toUpperCase() !== matchedDetainee.sex.toUpperCase();
+    if (matchQuality === 'jacket' && canonName && matchedDetainee.name) {
+      const dbCanonName = canonicalNameKey(matchedDetainee.name);
+      const dbIce = normalizeIceKey(matchedDetainee.ice_case_number);
+      const sameIce = Boolean(normIce && dbIce && normIce === dbIce);
+      if (!sameIce && dbCanonName) {
+        const incomingTokens = canonName.split(' ').filter((t) => t.length >= 2);
+        const dbTokens = dbCanonName.split(' ').filter((t) => t.length >= 2);
+        const hasTokenOverlap = incomingTokens.some((t) => dbTokens.includes(t));
+        const sexDiffers = Boolean(
+          detainee.sex &&
+            matchedDetainee.sex &&
+            detainee.sex.trim().toUpperCase() !== matchedDetainee.sex.trim().toUpperCase()
+        );
+        const countryDiffers = Boolean(
+          normCountry &&
+            normalizeName(matchedDetainee.country) &&
+            normCountry !== normalizeName(matchedDetainee.country)
+        );
 
-      if (!hasTokenOverlap && sexDiffers) {
-        isConflict = true;
+        if (!hasTokenOverlap && sexDiffers && countryDiffers) {
+          isConflict = true;
+        }
       }
     }
 
-    // Find if a detention stay with the same booking date already exists
+    // Determine whether this incoming row updates an existing stay or represents a true repeat booking:
+    //  1. Exact book_date_gcj match
+    //  2. Detainee currently has an OPEN stay (no departure_date) -> ALWAYS update that active stay, NEVER create a new stay!
+    //  3. Existing stay with blank book_date_gcj (e.g. previously stripped =TODAY() arrival date) -> backfill that stay
+    //  4. Exact non-empty departure_date match (corrected arrival date on an already-departed stay)
     let matchingStay: ExistingDetentionRef | null = null;
     if (incomingBookDate) {
-      matchingStay = existingStays.find(s => normalizeDateString(s.book_date_gcj) === incomingBookDate) || null;
-    } else if (existingStays.length === 1 && !detention.departure_date) {
-      // If only one stay exists and incoming has no book date, compare with that single stay
-      matchingStay = existingStays[0];
+      matchingStay = existingStays.find((s) => normalizeDateString(s.book_date_gcj) === incomingBookDate) || null;
+    }
+    if (!matchingStay) {
+      const openStay = existingStays.find((s) => isStayOpen(s.departure_date)) || null;
+      if (openStay) {
+        matchingStay = openStay;
+      }
+    }
+    if (!matchingStay) {
+      const missingBookStay = existingStays.find((s) => !normalizeDateString(s.book_date_gcj)) || null;
+      if (missingBookStay) {
+        matchingStay = missingBookStay;
+      }
+    }
+    if (!matchingStay && incomingDepartDate) {
+      matchingStay = existingStays.find((s) => normalizeDateString(s.departure_date) === incomingDepartDate) || null;
     }
 
     const existingCharges = matchingStay?.charges_summary
@@ -527,13 +663,27 @@ export async function analyzeSpreadsheetRows(
     const existingCorr = correspondenceByDetainee.get(matchedDetainee.id) || null;
     const comparedStay = matchingStay || (existingStays[0] || null);
 
+    // If an open stay already has an earlier book_date_gcj and incoming book_date_gcj is today's date
+    // (e.g., from a CSV export where Excel's =TODAY() formula evaluated to today), preserve existing book_date_gcj
+    // in diffing so current detainees don't generate noisy false diffs every day.
+    const effectiveIncomingDetention = { ...detention };
+    if (
+      matchingStay &&
+      isStayOpen(matchingStay.departure_date) &&
+      matchingStay.book_date_gcj &&
+      incomingBookDate === todayIso &&
+      normalizeDateString(matchingStay.book_date_gcj) !== todayIso
+    ) {
+      effectiveIncomingDetention.book_date_gcj = matchingStay.book_date_gcj;
+    }
+
     const diffs = computeFieldDiffs(
       matchedDetainee,
       comparedStay,
       existingCharges,
       existingCorr,
       detainee,
-      detention,
+      effectiveIncomingDetention,
       charges,
       legal,
       habeas?.notes,
@@ -548,17 +698,20 @@ export async function analyzeSpreadsheetRows(
     if (isConflict) {
       matchType = 'KEY_CONFLICT';
       severity = 'danger';
-      reason = `Jacket #${detainee.jacket_number} matches an existing detainee (${matchedDetainee.name}), but names and demographic details strongly conflict. Jacket number may have been recycled.`;
+      reason = `Jacket #${detainee.jacket_number} matches an existing detainee (${matchedDetainee.name}), but name, sex, and country all conflict. Jacket number may have been recycled.`;
       suggestedAction = 'create_new';
       conflictsCount++;
-    } else if (matchQuality === 'name_country' && !normJacket && !normIce) {
+    } else if ((matchQuality === 'name_country' || matchQuality === 'name_only') && !normJacket && !normIce) {
       matchType = 'AMBIGUOUS_MATCH';
       severity = 'warning';
-      reason = `Name (${matchedDetainee.name}) and Country (${detainee.country}) match an existing detainee, but Jacket # and ICE A# are not present for deterministic verification.`;
+      reason =
+        matchQuality === 'name_only'
+          ? `Name (${matchedDetainee.name}) matches an existing detainee (country was blank or changed), without Jacket # or ICE A# for deterministic verification.`
+          : `Name (${matchedDetainee.name}) and Country (${detainee.country}) match an existing detainee, but Jacket # and ICE A# are not present for deterministic verification.`;
       suggestedAction = 'merge';
       ambiguousCount++;
     } else if (matchingStay) {
-      // Same stay booking date
+      // Matched existing stay (exact booking date, active/open in-custody stay, or backfilled stay)
       const hasChanges = diffs.some(d => d.status === 'added' || d.status === 'changed');
       if (!hasChanges) {
         matchType = 'EXACT_DUPLICATE';
@@ -569,15 +722,17 @@ export async function analyzeSpreadsheetRows(
       } else {
         matchType = 'STAY_UPDATE';
         severity = 'warning';
-        reason = `Existing detention stay found for Booking Date ${matchingStay.book_date_gcj || 'N/A'}. Incoming record contains new or updated fields.`;
+        reason = isStayOpen(matchingStay.departure_date)
+          ? `Detainee currently has an active in-custody stay (Booked: ${matchingStay.book_date_gcj || 'N/A'}). Incoming record updates this existing stay rather than creating a new stay.`
+          : `Existing detention stay found for Booking Date ${matchingStay.book_date_gcj || 'N/A'}. Incoming record contains new or updated fields.`;
         suggestedAction = 'merge';
         stayUpdatesCount++;
       }
     } else {
-      // Repeat booking stay
+      // All prior stays are already departed and booking date is new -> genuine repeat booking
       matchType = 'REPEAT_BOOKING';
       severity = 'info';
-      reason = `Detainee profile exists (${matchedDetainee.name}, Jacket: ${matchedDetainee.jacket_number || 'N/A'}), but booking date (${incomingBookDate || 'Unknown'}) is new. Represents a repeat stay / recidivism.`;
+      reason = `Detainee profile exists (${matchedDetainee.name}, Jacket: ${matchedDetainee.jacket_number || 'N/A'}) with prior departed stay(s), and booking date (${incomingBookDate || 'Unknown'}) is new. Represents a repeat stay / recidivism.`;
       suggestedAction = 'merge';
       repeatBookingsCount++;
     }
@@ -1015,16 +1170,18 @@ export async function commitCuratedIngestion(
     }
   }
 
-  // 1. Process Clean Rows (All new detainees)
+  // 1. Process Clean Rows (with intra-batch deduplication so repeat stays/rows in the same file never create duplicate detainees)
+  const batchByJacket = new Map<string, string>();
+  const batchByIce = new Map<string, string>();
+  const batchByNameCountry = new Map<string, string>();
+  const batchStaysByDetainee = new Map<string, Array<{ id: string; bookDate: string | null; isOpen: boolean }>>();
+
   for (let i = 0; i < sanitizedCleanRows.length; i++) {
     const item = sanitizedCleanRows[i];
-    const { normalized, rawJson, rowIndex } = item;
+    const { normalized, rawJson } = item;
     const dynamicId = `rec_${crypto.randomUUID()}`;
     const d = normalized.detainee;
     const dt = normalized.detention;
-
-    const detaineeId = `det_${crypto.randomUUID()}`;
-    const detentionId = `dtn_${crypto.randomUUID()}`;
 
     // Staging record
     statements.push(
@@ -1032,6 +1189,169 @@ export async function commitCuratedIngestion(
         'INSERT INTO dynamic_records (id, category, data_json, created_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)'
       ).bind(dynamicId, category, rawJson)
     );
+
+    const bJacket = normalizeIdentifier(d.jacket_number);
+    const bIce = normalizeIceKey(d.ice_case_number);
+    const bCanonName = canonicalNameKey(d.name);
+    const bCountry = normalizeName(d.country);
+    const bNameCountryKey = bCanonName && bCountry ? `${bCanonName}|${bCountry}` : null;
+
+    const existingBatchDetaineeId =
+      (bJacket ? batchByJacket.get(bJacket) : undefined) ||
+      (bIce ? batchByIce.get(bIce) : undefined) ||
+      (bNameCountryKey ? batchByNameCountry.get(bNameCountryKey) : undefined);
+
+    const bookDateNorm = dt.book_date_gcj ? normalizeDateString(dt.book_date_gcj) : null;
+    const stayIsOpen = isStayOpen(dt.departure_date);
+    const habeusId = cleanHabeasIds[i];
+
+    if (existingBatchDetaineeId) {
+      // Same person appeared earlier in this same upload -> update detainee & attach or update stay without duplicating person
+      statements.push(
+        db.prepare(`
+          UPDATE detainees SET
+            jacket_number = COALESCE(?, jacket_number),
+            name = COALESCE(?, name),
+            age = COALESCE(?, age),
+            race = COALESCE(?, race),
+            sex = COALESCE(?, sex),
+            country = COALESCE(?, country),
+            ice_case_number = COALESCE(?, ice_case_number),
+            updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `).bind(
+          d.jacket_number || null,
+          d.name || null,
+          d.age || null,
+          d.race || null,
+          d.sex || null,
+          d.country || null,
+          d.ice_case_number || null,
+          existingBatchDetaineeId
+        )
+      );
+      updatedDetainees++;
+
+      if (bJacket && !batchByJacket.has(bJacket)) batchByJacket.set(bJacket, existingBatchDetaineeId);
+      if (bIce && !batchByIce.has(bIce)) batchByIce.set(bIce, existingBatchDetaineeId);
+      if (bNameCountryKey && !batchByNameCountry.has(bNameCountryKey)) {
+        batchByNameCountry.set(bNameCountryKey, existingBatchDetaineeId);
+      }
+
+      const priorStays = batchStaysByDetainee.get(existingBatchDetaineeId) || [];
+      const matchedBatchStay =
+        (bookDateNorm ? priorStays.find((s) => s.bookDate === bookDateNorm) : undefined) ||
+        priorStays.find((s) => s.isOpen) ||
+        priorStays.find((s) => !s.bookDate);
+
+      if (matchedBatchStay) {
+        statements.push(
+          db.prepare(`
+            UPDATE detentions SET
+              book_date_gcj = COALESCE(book_date_gcj, ?),
+              departure_date = COALESCE(?, departure_date),
+              cell = COALESCE(?, cell),
+              days_prior_facility = COALESCE(?, days_prior_facility),
+              came_from = COALESCE(?, came_from),
+              sent_to = COALESCE(?, sent_to),
+              delivering_agency = COALESCE(?, delivering_agency)
+            WHERE id = ? AND detainee_id = ?
+          `).bind(
+            dt.book_date_gcj || null,
+            dt.departure_date || null,
+            dt.cell || null,
+            parseOptionalInt(dt.days_prior_facility),
+            lookupId(facilityMap, dt.came_from),
+            lookupId(facilityMap, dt.sent_to),
+            lookupId(agencyMap, dt.delivering_agency),
+            matchedBatchStay.id,
+            existingBatchDetaineeId
+          )
+        );
+        if (!stayIsOpen) matchedBatchStay.isOpen = false;
+        if (!matchedBatchStay.bookDate && bookDateNorm) matchedBatchStay.bookDate = bookDateNorm;
+        updatedDetentions++;
+
+        for (const ch of normalized.charges) {
+          statements.push(
+            db.prepare(`
+              INSERT INTO charges (detention_id, charge_description)
+              SELECT ?, ? WHERE NOT EXISTS (
+                SELECT 1 FROM charges WHERE detention_id = ? AND charge_description = ?
+              )
+            `).bind(matchedBatchStay.id, ch, matchedBatchStay.id, ch)
+          );
+        }
+      } else {
+        // Genuine repeat stay within the same file for the same person
+        const repeatDetentionId = `dtn_${crypto.randomUUID()}`;
+        statements.push(
+          db.prepare(`
+            INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          `).bind(
+            repeatDetentionId,
+            existingBatchDetaineeId,
+            category,
+            dt.book_date_gcj || null,
+            dt.departure_date || null,
+            dt.cell || null,
+            parseOptionalInt(dt.days_prior_facility),
+            lookupId(facilityMap, dt.came_from),
+            lookupId(facilityMap, dt.sent_to),
+            lookupId(agencyMap, dt.delivering_agency)
+          )
+        );
+        priorStays.push({ id: repeatDetentionId, bookDate: bookDateNorm, isOpen: stayIsOpen });
+        batchStaysByDetainee.set(existingBatchDetaineeId, priorStays);
+        insertedDetentions++;
+
+        for (const ch of normalized.charges) {
+          statements.push(
+            db.prepare('INSERT INTO charges (detention_id, charge_description) VALUES (?, ?)').bind(repeatDetentionId, ch)
+          );
+        }
+
+        if (normalized.legal?.judge_ordered || normalized.legal?.decision_date || habeusId !== null) {
+          statements.push(
+            db.prepare(
+              'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
+            ).bind(
+              repeatDetentionId,
+              habeusId,
+              normalized.legal?.judge_ordered || null,
+              normalized.legal?.decision_date || null
+            )
+          );
+        }
+      }
+
+      if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
+        statements.push(
+          db.prepare(`
+            INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at)
+            SELECT ?, ?, ?, 1, CURRENT_TIMESTAMP
+            WHERE NOT EXISTS (
+              SELECT 1 FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1
+            )
+          `).bind(
+            existingBatchDetaineeId,
+            normalized.correspondence.penpal || null,
+            normalized.correspondence.loc_note || null,
+            existingBatchDetaineeId
+          )
+        );
+      }
+      continue;
+    }
+
+    const detaineeId = `det_${crypto.randomUUID()}`;
+    const detentionId = `dtn_${crypto.randomUUID()}`;
+
+    if (bJacket) batchByJacket.set(bJacket, detaineeId);
+    if (bIce) batchByIce.set(bIce, detaineeId);
+    if (bNameCountryKey) batchByNameCountry.set(bNameCountryKey, detaineeId);
+    batchStaysByDetainee.set(detaineeId, [{ id: detentionId, bookDate: bookDateNorm, isOpen: stayIsOpen }]);
 
     // Insert detainee
     statements.push(
@@ -1080,7 +1400,6 @@ export async function commitCuratedIngestion(
     }
 
     // Insert legal proceedings (linking habeas record if present)
-    const habeusId = cleanHabeasIds[i];
     if (normalized.legal?.judge_ordered || normalized.legal?.decision_date || habeusId !== null) {
       statements.push(
         db.prepare(
@@ -1246,6 +1565,7 @@ export async function commitCuratedIngestion(
       if (targetDetentionId) {
         // Update existing detention stay (ownership already verified above; AND detainee_id = ? enforced as defense-in-depth)
         const detentionCols: Array<[string, any]> = [
+          ['book_date_gcj', dt.book_date_gcj || null],
           ['departure_date', dt.departure_date || null],
           ['cell', dt.cell || null],
           ['days_prior_facility', parseOptionalInt(dt.days_prior_facility)],
@@ -1253,12 +1573,13 @@ export async function commitCuratedIngestion(
           ['sent_to', lookupId(facilityMap, dt.sent_to)],
           ['delivering_agency', lookupId(agencyMap, dt.delivering_agency)],
         ];
-        if (overriddenFields.has('book_date_gcj')) {
-          detentionCols.unshift(['book_date_gcj', dt.book_date_gcj || null]);
-        }
-        const detentionSetClauses = detentionCols.map(([col]) =>
-          overriddenFields.has(col) ? `${col} = ?` : `${col} = COALESCE(?, ${col})`
-        );
+        const detentionSetClauses = detentionCols.map(([col]) => {
+          if (overriddenFields.has(col)) return `${col} = ?`;
+          // Never overwrite an existing book_date_gcj on a merge (prevents rolling =TODAY() arrival dates from clobbering original intake dates),
+          // while still backfilling if book_date_gcj was previously NULL.
+          if (col === 'book_date_gcj') return `book_date_gcj = COALESCE(book_date_gcj, ?)`;
+          return `${col} = COALESCE(?, ${col})`;
+        });
         const detentionBindings: any[] = detentionCols.map(([, val]) => val);
         detentionBindings.push(targetDetentionId, targetDetaineeId);
 

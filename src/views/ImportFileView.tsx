@@ -91,7 +91,8 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 
       const TODAY_FORMULA_RE = /^(?:of:)?=?\s*today\s*\(\s*\)\s*$/i;
 
-      // 1. Treat `=TODAY()` formula cells in departure-date columns as still present (no departure date).
+      // 1. Treat `=TODAY()` formula cells in departure-date AND arrival/book-date columns as blank
+      //    (departure = still in custody; arrival = rolling placeholder that must not trigger false new stays).
       // 2. Clear cached formatted text (`cell.w`) on native date cells (`t === 'd'`) so
       //    `sheet_to_json(..., { raw: false, dateNF: 'yyyy-mm-dd' })` honors `dateNF`
       //    instead of falling back to 2-digit-year Excel display strings like `5/15/25`.
@@ -100,14 +101,14 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
         if (!sheet) continue;
 
         const { headerRowIndex } = detectHeaderRow(sheet);
-        const departureCols = new Set<number>();
+        const rollingDateCols = new Set<number>();
 
         for (const addr of Object.keys(sheet)) {
           if (addr[0] === '!') continue;
           const cell = sheet[addr];
           if (!cell) continue;
 
-          // Identify departure-date column indices on the header row
+          // Identify departure-date and arrival/book-date column indices on the header row
           const rowMatch = addr.match(/\d+$/);
           if (rowMatch && parseInt(rowMatch[0], 10) - 1 === headerRowIndex) {
             const headerText = String(cell.w ?? cell.v ?? '')
@@ -117,9 +118,13 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
             if (
               (headerText.includes('depart') && (headerText.includes('date') || headerText === 'depart' || headerText === 'departed' || headerText === 'departure')) ||
               headerText.includes('release date') ||
-              headerText.includes('dep date')
+              headerText.includes('dep date') ||
+              headerText.includes('arrival') ||
+              headerText.includes('book date') ||
+              headerText.includes('booking date') ||
+              headerText === 'date booked'
             ) {
-              departureCols.add(XLSX.utils.decode_cell(addr).c);
+              rollingDateCols.add(XLSX.utils.decode_cell(addr).c);
             }
           }
         }
@@ -131,7 +136,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 
           if (typeof cell.f === 'string' && TODAY_FORMULA_RE.test(cell.f.trim())) {
             const decoded = XLSX.utils.decode_cell(addr);
-            if (decoded.r > headerRowIndex && (departureCols.size === 0 || departureCols.has(decoded.c))) {
+            if (decoded.r > headerRowIndex && (rollingDateCols.size === 0 || rollingDateCols.has(decoded.c))) {
               delete sheet[addr];
               continue;
             }

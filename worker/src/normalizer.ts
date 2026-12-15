@@ -53,7 +53,7 @@ const ALIAS_MAP: Record<string, string[]> = {
   ice_case_number: ['ice case #', 'ice case number', 'a-number', 'a-num', 'case number', 'ice case number/a#', 'a#'],
 
   // Detention fields
-  book_date_gcj: ['book date', 'gcj book date', 'book date in gcj', 'booking date', 'book_date', 'book_date_gcj', 'book date (gcj)', 'gcj booking date', 'date booked'],
+  book_date_gcj: ['book date', 'gcj book date', 'book date in gcj', 'booking date', 'book_date', 'book_date_gcj', 'book date (gcj)', 'gcj booking date', 'date booked', 'arrival date', 'arrival', 'date of arrival'],
   departure_date: [
     'departure date',
     'departure date (or today)',
