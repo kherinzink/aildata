@@ -113,7 +113,7 @@ To balance historical data retention with privacy and storage efficiency:
 | `POST /api/analytics/timeseries` | **Analyst** | Computes daily/weekly/monthly active census, bookings vs. departures net flow, and repeat-booking metrics (stitched with `aggregate_rollups`) |
 | `POST /api/analytics/compare` | **Analyst** | Compares two custom date windows side-by-side with exact metric deltas |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (capped at 50,000 rows / 100 MB) |
-| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification (capped at 50,000 combined rows / 100 MB) |
+| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, per-field manual overrides (audit-logged per record as `IMPORT_MANUAL_OVERRIDE` with before/after diffs), and 50,000-row / 100 MB cap |
 | `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (capped at 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
 | `DELETE /api/records/category/:cat` | **Admin** | Deletes category records (supports `?scope=staging`, `?scope=relational`, `?scope=all`) |

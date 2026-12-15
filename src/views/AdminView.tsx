@@ -74,6 +74,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
     actions: [
       'INGESTION_ANALYZED',
       'CURATED_INGESTION_COMMITTED',
+      'IMPORT_MANUAL_OVERRIDE',
       'BATCH_INGESTION',
       'DATA_EXPORTED',
     ],

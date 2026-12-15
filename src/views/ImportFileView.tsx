@@ -281,8 +281,12 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
     setReviewModalVisible(false);
     setReviewData(null);
     setFileData(null);
+    const overrideNote =
+      result.manualOverrideFieldsCount && result.manualOverrideFieldsCount > 0
+        ? ` (${result.manualOverrideFieldsCount} manual override${result.manualOverrideFieldsCount === 1 ? '' : 's'} across ${result.manualOverrideRecordsCount || 1} record${result.manualOverrideRecordsCount === 1 ? '' : 's'} logged to audit trail)`
+        : '';
     setStatusMessage(
-      `✓ Ingestion Complete: ${result.insertedDetainees} new detainees inserted, ${result.updatedDetainees} updated, ${result.insertedDetentions} stays recorded, ${result.skippedRows} duplicates skipped.`
+      `✓ Ingestion Complete: ${result.insertedDetainees} new detainees inserted, ${result.updatedDetainees} updated, ${result.insertedDetentions} stays recorded, ${result.skippedRows} duplicates skipped.${overrideNote}`
     );
     onImportComplete();
   };

@@ -586,7 +586,7 @@ export default {
           params.push(actionFilter);
         }
 
-        query += ' ORDER BY created_at DESC LIMIT ? OFFSET ?;';
+        query += ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;';
         params.push(limit, offset);
 
         const logsRes = await env.DB.prepare(query).bind(...params).all();
@@ -847,7 +847,7 @@ export default {
           query += ' WHERE category = ? ORDER BY created_at DESC LIMIT ? OFFSET ?;';
           stmt = env.DB.prepare(query).bind(category, limit, offset);
         } else {
-          query += ' ORDER BY created_at DESC LIMIT ? OFFSET ?;';
+          query += ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;';
           stmt = env.DB.prepare(query).bind(limit, offset);
         }
 
@@ -1917,7 +1917,54 @@ export default {
           throw err;
         }
 
-        await recordAuditLog(env.DB, authUser, 'CURATED_INGESTION_COMMITTED', null, { category, insertedDetainees: result.insertedDetainees, updatedDetainees: result.updatedDetainees }, request);
+        await recordAuditLog(env.DB, authUser, 'CURATED_INGESTION_COMMITTED', null, {
+          category,
+          insertedDetainees: result.insertedDetainees,
+          updatedDetainees: result.updatedDetainees,
+          insertedDetentions: result.insertedDetentions,
+          updatedDetentions: result.updatedDetentions,
+          skippedRows: result.skippedRows,
+          manualOverrideRecordsCount: result.manualOverrideRecordsCount,
+          manualOverrideFieldsCount: result.manualOverrideFieldsCount,
+        }, request);
+
+        // Emit per-record immutable audit trail for every record manually overridden during import
+        if (result.appliedOverrides.length > 0) {
+          const MAX_INDIVIDUAL_OVERRIDE_LOGS = 200;
+          const toLog = result.appliedOverrides.slice(0, MAX_INDIVIDUAL_OVERRIDE_LOGS);
+          for (const ov of toLog) {
+            await recordAuditLog(
+              env.DB,
+              authUser,
+              'IMPORT_MANUAL_OVERRIDE',
+              ov.detaineeId,
+              {
+                category,
+                rowNumber: ov.rowIndex + 1,
+                action: ov.action,
+                detentionId: ov.detentionId,
+                changedFields: ov.diffs.map((d) => d.field),
+                diffs: ov.diffs,
+              },
+              request
+            );
+          }
+          if (result.appliedOverrides.length > MAX_INDIVIDUAL_OVERRIDE_LOGS) {
+            await recordAuditLog(
+              env.DB,
+              authUser,
+              'IMPORT_MANUAL_OVERRIDE',
+              null,
+              {
+                category,
+                truncated: true,
+                omittedRecordCount: result.appliedOverrides.length - MAX_INDIVIDUAL_OVERRIDE_LOGS,
+                totalOverriddenRecords: result.appliedOverrides.length,
+              },
+              request
+            );
+          }
+        }
 
         return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
       }

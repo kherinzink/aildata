@@ -213,6 +213,7 @@ export interface CuratedDecision {
   targetDetentionId?: string;
   detaineeOverrides?: Record<string, string | null>;
   detentionOverrides?: Record<string, string | null>;
+  fieldOverrides?: Record<string, string | null>;
   incomingRow: Record<string, any>;
 }
 
@@ -230,6 +231,8 @@ export interface IngestionCommitResult {
   updatedDetentions: number;
   skippedRows: number;
   totalProcessed: number;
+  manualOverrideRecordsCount?: number;
+  manualOverrideFieldsCount?: number;
 }
 
 // Session state is held in memory only; authentication uses HttpOnly cookies managed by Better Auth.
