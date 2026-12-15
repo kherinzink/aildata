@@ -412,7 +412,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
         <View>
           <Text style={styles.title}>🔬 Advanced Analytics Workbench</Text>
           <Text style={styles.subtitle}>
-            Analyst & Admin cohort slicing, cross-tabulations, stay durations, transfer flows, and legal outcomes. Click any metric to drill down.
+            Filter and slice detention records by cross-tabulations, stay durations, transfer flows, and legal outcomes. Click any metric to drill down.
           </Text>
         </View>
         {loading && <ActivityIndicator size="small" color="#2563eb" />}
@@ -589,7 +589,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
         <View style={styles.kpiStrip}>
           <TouchableOpacity
             style={styles.kpiCard}
-            onPress={() => openDrilldown('Matching Cohort (All Filtered Stays)', {})}
+            onPress={() => openDrilldown('All Matching Stays', {})}
           >
             <Text style={styles.kpiLabel}>Matching Stays</Text>
             <Text style={styles.kpiValue}>{summary.cohort.detentionCount.toLocaleString()}</Text>
@@ -604,7 +604,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
           </View>
           <TouchableOpacity
             style={styles.kpiCard}
-            onPress={() => openDrilldown('Uncharged Detainees in Cohort', { chargedStatus: 'uncharged' })}
+            onPress={() => openDrilldown('Uncharged Detainees', { chargedStatus: 'uncharged' })}
           >
             <Text style={styles.kpiLabel}>Uncharged Share</Text>
             <Text style={[styles.kpiValue, { color: '#b45309' }]}>
@@ -623,7 +623,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               {summary.cohort.habeasCount.toLocaleString()}
             </Text>
             <Text style={styles.kpiSub}>
-              {summary.legalAndCharges.habeasImpact.withHabeas.percentage}% of cohort • Med {summary.legalAndCharges.habeasImpact.withHabeas.medianStayDays}d
+              {summary.legalAndCharges.habeasImpact.withHabeas.percentage}% of filtered • Med {summary.legalAndCharges.habeasImpact.withHabeas.medianStayDays}d
             </Text>
           </TouchableOpacity>
         </View>
@@ -654,7 +654,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
       {!summary && loading ? (
         <View style={styles.loadingCard}>
           <ActivityIndicator size="large" color="#2563eb" />
-          <Text style={styles.loadingText}>Computing relational cohort analytics...</Text>
+          <Text style={styles.loadingText}>Computing relational analytics...</Text>
         </View>
       ) : summary && (
         <>
@@ -734,7 +734,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
 
               {/* Pivot Table */}
               {summary.pivot.rowLabels.length === 0 ? (
-                <Text style={styles.emptyText}>No matching records for the current cohort filters.</Text>
+                <Text style={styles.emptyText}>No matching records for the current filters.</Text>
               ) : (
                 <ScrollView horizontal showsHorizontalScrollIndicator>
                   <View style={styles.pivotTable}>
@@ -959,7 +959,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 <View style={styles.subCard}>
                   <Text style={styles.subCardTitle}>⬅️ Top Origin Facilities (Came From)</Text>
                   {summary.facilityFlows.topOrigins.length === 0 ? (
-                    <Text style={styles.emptyText}>No origin facilities recorded in this cohort.</Text>
+                    <Text style={styles.emptyText}>No origin facilities recorded for the current filters.</Text>
                   ) : (
                     summary.facilityFlows.topOrigins.map(item => (
                       <TouchableOpacity
@@ -983,7 +983,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 <View style={styles.subCard}>
                   <Text style={styles.subCardTitle}>➡️ Top Destinations (Sent To)</Text>
                   {summary.facilityFlows.topDestinations.length === 0 ? (
-                    <Text style={styles.emptyText}>No destination facilities recorded in this cohort.</Text>
+                    <Text style={styles.emptyText}>No destination facilities recorded for the current filters.</Text>
                   ) : (
                     summary.facilityFlows.topDestinations.map(item => (
                       <TouchableOpacity
@@ -1004,7 +1004,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 <View style={styles.subCard}>
                   <Text style={styles.subCardTitle}>🔀 Top Origin → Destination Pairs</Text>
                   {summary.facilityFlows.topPairs.length === 0 ? (
-                    <Text style={styles.emptyText}>No paired origin → destination transfers in this cohort.</Text>
+                    <Text style={styles.emptyText}>No paired origin → destination transfers for the current filters.</Text>
                   ) : (
                     summary.facilityFlows.topPairs.map(pair => (
                       <TouchableOpacity
@@ -1059,7 +1059,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   </View>
 
                   {summary.legalAndCharges.chargedByAgency.length === 0 ? (
-                    <Text style={styles.emptyText}>No agency records in this cohort.</Text>
+                    <Text style={styles.emptyText}>No agency records for the current filters.</Text>
                   ) : (
                     summary.legalAndCharges.chargedByAgency.map(ag => {
                       const chargedPct = ag.total > 0 ? (ag.charged / ag.total) * 100 : 0;
@@ -1158,7 +1158,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               <View style={[styles.subCard, { marginTop: 14 }]}>
                 <Text style={styles.subCardTitle}>📋 Top Recorded Charges (Click to Drill Down)</Text>
                 {summary.legalAndCharges.topCharges.length === 0 ? (
-                  <Text style={styles.emptyText}>No formal charges recorded in this cohort.</Text>
+                  <Text style={styles.emptyText}>No formal charges recorded for the current filters.</Text>
                 ) : (
                   <View style={styles.chargesGrid}>
                     {summary.legalAndCharges.topCharges.map(item => (
@@ -1419,7 +1419,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 <View style={styles.sectionHeader}>
                   <View>
                     <Text style={styles.subCardTitle}>⚖️ Period-over-Period Comparison</Text>
-                    <Text style={styles.listRowSub}>Compare two custom date windows side-by-side under the active cohort filters.</Text>
+                    <Text style={styles.listRowSub}>Compare two custom date windows side-by-side under the active filters.</Text>
                   </View>
                   <TouchableOpacity
                     style={styles.compareBtn}
