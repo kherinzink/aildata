@@ -310,7 +310,7 @@ export function IngestionReviewModal({
       case 'AMBIGUOUS_MATCH':
         return { bg: '#ffedd5', text: '#9a3412', label: '🟠 Name & Country Match (Ambiguous)' };
       case 'KEY_CONFLICT':
-        return { bg: '#fee2e2', text: '#991b1b', label: '🔴 High Conflict (Jacket Reused?)' };
+        return { bg: '#fee2e2', text: '#991b1b', label: '🔴 High Conflict (ICE A# / Name Mismatch)' };
       default:
         return { bg: '#f1f5f9', text: '#334155', label: matchType };
     }
