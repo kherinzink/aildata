@@ -171,6 +171,12 @@ export function normalizeIceKey(val: any): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
+function isReliableIceKey(iceKey: string | null): boolean {
+  if (!iceKey) return false;
+  const digits = iceKey.replace(/\D/g, '');
+  return digits.length >= 7;
+}
+
 export function normalizeName(val: any): string | null {
   if (val === undefined || val === null) return null;
   const str = String(val).trim().toLowerCase().replace(/\s+/g, ' ');
@@ -178,19 +184,56 @@ export function normalizeName(val: any): string | null {
 }
 
 /**
- * Canonical name key that handles "LAST, FIRST" vs "FIRST LAST" ordering and punctuation
- * so minor formatting changes between spreadsheet copies still match the same person.
+ * Canonical name key that strips accents/punctuation and normalizes "LAST, FIRST" -> "FIRST LAST".
  */
 export function canonicalNameKey(val: any): string | null {
   const base = normalizeName(val);
   if (!base || base === 'unknown') return null;
-  if (base.includes(',')) {
-    const parts = base.split(',').map((p) => p.trim()).filter(Boolean);
+  const ascii = base.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (ascii.includes(',')) {
+    const parts = ascii.split(',').map((p) => p.trim()).filter(Boolean);
     if (parts.length === 2) {
       return `${parts[1]} ${parts[0]}`.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim() || null;
     }
   }
-  return base.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim() || null;
+  return ascii.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim() || null;
+}
+
+/**
+ * Strict full-name compatibility check preventing merges between different people
+ * (e.g., rejects "MARIA GARCIA" vs "JOSE GARCIA" or "CARLOS GOMEZ" vs "PEDRO MARTINEZ",
+ * while allowing "PEREZ, JUAN" <-> "JUAN PEREZ", "JUAN PEREZ" <-> "JUAN CARLOS PEREZ", and "J. PEREZ" <-> "JUAN PEREZ").
+ */
+export function areNamesCompatible(nameA?: string | null, nameB?: string | null): boolean {
+  const canonA = canonicalNameKey(nameA);
+  const canonB = canonicalNameKey(nameB);
+  if (!canonA || !canonB) return false;
+  if (canonA === canonB) return true;
+
+  const tokensA = canonA.split(' ').filter(Boolean);
+  const tokensB = canonB.split(' ').filter(Boolean);
+  if (tokensA.length === 0 || tokensB.length === 0) return false;
+
+  const setA = new Set(tokensA);
+  const setB = new Set(tokensB);
+
+  // At least 2 shared multi-char tokens (e.g. "JUAN CARLOS PEREZ" vs "JUAN PEREZ LOPEZ")
+  const sharedMulti = Array.from(setA).filter((t) => t.length >= 2 && setB.has(t));
+  if (sharedMulti.length >= 2) return true;
+
+  // Shorter name's tokens are all accounted for in the longer name (supporting 1-letter initials)
+  const [shorter, longer] = tokensA.length <= tokensB.length ? [tokensA, tokensB] : [tokensB, tokensA];
+  if (shorter.length >= 2 && sharedMulti.length >= 1) {
+    const allMatched = shorter.every((tok) => {
+      if (tok.length === 1) {
+        return longer.some((lt) => lt.startsWith(tok));
+      }
+      return longer.includes(tok);
+    });
+    if (allMatched) return true;
+  }
+
+  return false;
 }
 
 export function isStayOpen(departureDate?: string | null): boolean {
@@ -504,25 +547,27 @@ export async function analyzeSpreadsheetRows(
     detentionsByDetainee.set(d.detainee_id, list);
   }
 
-  // Index candidates in O(1) lookup maps for fast, normalized matching
-  const byJacket = new Map<string, ExistingDetaineeRef>();
-  const byIce = new Map<string, ExistingDetaineeRef>();
-  const byNameCountry = new Map<string, ExistingDetaineeRef>();
+  // Index candidates in O(1) lookup maps (arrays so recycled Jacket #s / shared names never shadow the true match)
+  const byJacket = new Map<string, ExistingDetaineeRef[]>();
+  const byIce = new Map<string, ExistingDetaineeRef[]>();
   const byCanonName = new Map<string, ExistingDetaineeRef[]>();
 
   for (const cd of candidateDetainees) {
     const j = normalizeIdentifier(cd.jacket_number);
-    if (j && !byJacket.has(j)) byJacket.set(j, cd);
+    if (j) {
+      const list = byJacket.get(j) || [];
+      list.push(cd);
+      byJacket.set(j, list);
+    }
 
     const ic = normalizeIceKey(cd.ice_case_number);
-    if (ic && !byIce.has(ic)) byIce.set(ic, cd);
+    if (isReliableIceKey(ic) && ic) {
+      const list = byIce.get(ic) || [];
+      list.push(cd);
+      byIce.set(ic, list);
+    }
 
     const cn = canonicalNameKey(cd.name);
-    const co = normalizeName(cd.country);
-    if (cn && co) {
-      const ncKey = `${cn}|${co}`;
-      if (!byNameCountry.has(ncKey)) byNameCountry.set(ncKey, cd);
-    }
     if (cn) {
       const list = byCanonName.get(cn) || [];
       list.push(cd);
@@ -548,46 +593,72 @@ export async function analyzeSpreadsheetRows(
 
     const normJacket = normalizeIdentifier(detainee.jacket_number);
     const normIce = normalizeIceKey(detainee.ice_case_number);
-    const normName = normalizeName(detainee.name);
+    const reliableIce = isReliableIceKey(normIce) ? normIce : null;
     const canonName = canonicalNameKey(detainee.name);
     const normCountry = normalizeName(detainee.country);
 
-    // Look for matching candidate in DB
+    // Primary uniqueness rule: Jacket Number + Full Name take priority.
+    // Never auto-merge two detainees whose Full Names are incompatible!
     let matchedDetainee: ExistingDetaineeRef | null = null;
-    let matchQuality: 'jacket' | 'ice' | 'name_country' | 'name_only' | null = null;
+    let matchQuality: 'jacket_name' | 'ice_name' | 'name_country' | 'name_only' | 'jacket_conflict' | 'ice_conflict' | null = null;
+    let isConflict = false;
 
-    // 1. Check Jacket #
-    if (normJacket) {
-      matchedDetainee = byJacket.get(normJacket) || null;
-      if (matchedDetainee) matchQuality = 'jacket';
+    // 1. Priority: Jacket Number + Compatible Full Name
+    const jacketCandidates = normJacket ? (byJacket.get(normJacket) || []) : [];
+    if (jacketCandidates.length > 0) {
+      const nameMatched = jacketCandidates.find((cd) => {
+        if (areNamesCompatible(detainee.name, cd.name)) return true;
+        // Allow name correction ONLY if both share the exact same 7+-digit ICE A#
+        const cdIce = normalizeIceKey(cd.ice_case_number);
+        return Boolean(reliableIce && cdIce && reliableIce === cdIce);
+      });
+      if (nameMatched) {
+        matchedDetainee = nameMatched;
+        matchQuality = 'jacket_name';
+      }
     }
 
-    // 2. Check ICE Case # / A#
-    if (!matchedDetainee && normIce) {
-      matchedDetainee = byIce.get(normIce) || null;
-      if (matchedDetainee) matchQuality = 'ice';
+    // 2. Reliable 7+ digit ICE A# + Compatible Full Name
+    if (!matchedDetainee && reliableIce) {
+      const iceCandidates = byIce.get(reliableIce) || [];
+      const nameMatched = iceCandidates.find((cd) => areNamesCompatible(detainee.name, cd.name));
+      if (nameMatched) {
+        matchedDetainee = nameMatched;
+        matchQuality = 'ice_name';
+      } else if (iceCandidates.length > 0 && jacketCandidates.length === 0) {
+        // Same A# but incompatible full name -> flag KEY_CONFLICT (create_new), never silently merge
+        matchedDetainee = iceCandidates[0];
+        matchQuality = 'ice_conflict';
+        isConflict = true;
+      }
     }
 
-    // 3. Check Canonical Name + Country
-    if (!matchedDetainee && canonName && normCountry) {
-      matchedDetainee = byNameCountry.get(`${canonName}|${normCountry}`) || null;
-      if (matchedDetainee) matchQuality = 'name_country';
-    }
-
-    // 4. Fallback: Canonical Name match when country was blank/updated and IDs don't conflict
-    if (!matchedDetainee && canonName) {
+    // 3. Canonical Full Name (+ compatible country & non-conflicting Jacket/ICE IDs)
+    if (!matchedDetainee && canonName && jacketCandidates.length === 0) {
       const nameCandidates = byCanonName.get(canonName) || [];
       const compatible = nameCandidates.filter((cd) => {
         const cdJacket = normalizeIdentifier(cd.jacket_number);
         const cdIce = normalizeIceKey(cd.ice_case_number);
+        const cdCountry = normalizeName(cd.country);
+        // Never merge two people with DIFFERENT Jacket Numbers or DIFFERENT reliable ICE A#s
         if (normJacket && cdJacket && normJacket !== cdJacket) return false;
-        if (normIce && cdIce && normIce !== cdIce) return false;
+        if (reliableIce && isReliableIceKey(cdIce) && reliableIce !== cdIce) return false;
+        // Never merge two people with DIFFERENT non-empty countries
+        if (normCountry && cdCountry && normCountry !== cdCountry) return false;
         return true;
       });
       if (compatible.length === 1) {
         matchedDetainee = compatible[0];
-        matchQuality = 'name_only';
+        const cdCountry = normalizeName(compatible[0].country);
+        matchQuality = normCountry && cdCountry && normCountry === cdCountry ? 'name_country' : 'name_only';
       }
+    }
+
+    // 4. Jacket # existed in DB, but NO candidate with that Jacket # had a compatible Full Name -> KEY_CONFLICT (different person!)
+    if (!matchedDetainee && jacketCandidates.length > 0) {
+      matchedDetainee = jacketCandidates[0];
+      matchQuality = 'jacket_conflict';
+      isConflict = true;
     }
 
     // No match found -> Clean new record
@@ -605,56 +676,31 @@ export async function analyzeSpreadsheetRows(
     const incomingBookDate = detention.book_date_gcj ? normalizeDateString(detention.book_date_gcj) : null;
     const incomingDepartDate = detention.departure_date ? normalizeDateString(detention.departure_date) : null;
 
-    // Check demographic consistency for jacket match (avoid false splits on typo fixes or initials)
-    let isConflict = false;
-    if (matchQuality === 'jacket' && canonName && matchedDetainee.name) {
-      const dbCanonName = canonicalNameKey(matchedDetainee.name);
-      const dbIce = normalizeIceKey(matchedDetainee.ice_case_number);
-      const sameIce = Boolean(normIce && dbIce && normIce === dbIce);
-      if (!sameIce && dbCanonName) {
-        const incomingTokens = canonName.split(' ').filter((t) => t.length >= 2);
-        const dbTokens = dbCanonName.split(' ').filter((t) => t.length >= 2);
-        const hasTokenOverlap = incomingTokens.some((t) => dbTokens.includes(t));
-        const sexDiffers = Boolean(
-          detainee.sex &&
-            matchedDetainee.sex &&
-            detainee.sex.trim().toUpperCase() !== matchedDetainee.sex.trim().toUpperCase()
-        );
-        const countryDiffers = Boolean(
-          normCountry &&
-            normalizeName(matchedDetainee.country) &&
-            normCountry !== normalizeName(matchedDetainee.country)
-        );
-
-        if (!hasTokenOverlap && sexDiffers && countryDiffers) {
-          isConflict = true;
-        }
-      }
-    }
-
     // Determine whether this incoming row updates an existing stay or represents a true repeat booking:
     //  1. Exact book_date_gcj match
     //  2. Detainee currently has an OPEN stay (no departure_date) -> ALWAYS update that active stay, NEVER create a new stay!
     //  3. Existing stay with blank book_date_gcj (e.g. previously stripped =TODAY() arrival date) -> backfill that stay
     //  4. Exact non-empty departure_date match (corrected arrival date on an already-departed stay)
     let matchingStay: ExistingDetentionRef | null = null;
-    if (incomingBookDate) {
-      matchingStay = existingStays.find((s) => normalizeDateString(s.book_date_gcj) === incomingBookDate) || null;
-    }
-    if (!matchingStay) {
-      const openStay = existingStays.find((s) => isStayOpen(s.departure_date)) || null;
-      if (openStay) {
-        matchingStay = openStay;
+    if (!isConflict) {
+      if (incomingBookDate) {
+        matchingStay = existingStays.find((s) => normalizeDateString(s.book_date_gcj) === incomingBookDate) || null;
       }
-    }
-    if (!matchingStay) {
-      const missingBookStay = existingStays.find((s) => !normalizeDateString(s.book_date_gcj)) || null;
-      if (missingBookStay) {
-        matchingStay = missingBookStay;
+      if (!matchingStay) {
+        const openStay = existingStays.find((s) => isStayOpen(s.departure_date)) || null;
+        if (openStay) {
+          matchingStay = openStay;
+        }
       }
-    }
-    if (!matchingStay && incomingDepartDate) {
-      matchingStay = existingStays.find((s) => normalizeDateString(s.departure_date) === incomingDepartDate) || null;
+      if (!matchingStay) {
+        const missingBookStay = existingStays.find((s) => !normalizeDateString(s.book_date_gcj)) || null;
+        if (missingBookStay) {
+          matchingStay = missingBookStay;
+        }
+      }
+      if (!matchingStay && incomingDepartDate) {
+        matchingStay = existingStays.find((s) => normalizeDateString(s.departure_date) === incomingDepartDate) || null;
+      }
     }
 
     const existingCharges = matchingStay?.charges_summary
@@ -698,10 +744,13 @@ export async function analyzeSpreadsheetRows(
     if (isConflict) {
       matchType = 'KEY_CONFLICT';
       severity = 'danger';
-      reason = `Jacket #${detainee.jacket_number} matches an existing detainee (${matchedDetainee.name}), but name, sex, and country all conflict. Jacket number may have been recycled.`;
+      reason =
+        matchQuality === 'ice_conflict'
+          ? `ICE A# ${detainee.ice_case_number} matches "${matchedDetainee.name}" in DB, which conflicts with incoming Full Name "${detainee.name || 'UNKNOWN'}". Defaulting to Create Separate Person to avoid merging different people.`
+          : `Jacket #${detainee.jacket_number} matches "${matchedDetainee.name}" in DB, which conflicts with incoming Full Name "${detainee.name || 'UNKNOWN'}". Jacket number was likely reused — defaulting to Create Separate Person.`;
       suggestedAction = 'create_new';
       conflictsCount++;
-    } else if ((matchQuality === 'name_country' || matchQuality === 'name_only') && !normJacket && !normIce) {
+    } else if ((matchQuality === 'name_country' || matchQuality === 'name_only') && !normJacket && !reliableIce) {
       matchType = 'AMBIGUOUS_MATCH';
       severity = 'warning';
       reason =
@@ -1170,10 +1219,10 @@ export async function commitCuratedIngestion(
     }
   }
 
-  // 1. Process Clean Rows (with intra-batch deduplication so repeat stays/rows in the same file never create duplicate detainees)
-  const batchByJacket = new Map<string, string>();
-  const batchByIce = new Map<string, string>();
-  const batchByNameCountry = new Map<string, string>();
+  // 1. Process Clean Rows (with intra-batch deduplication requiring compatible Full Name + Jacket # uniqueness)
+  const batchByJacket = new Map<string, Array<{ id: string; name: string | null; ice: string | null }>>();
+  const batchByIce = new Map<string, Array<{ id: string; name: string | null; jacket: string | null }>>();
+  const batchByNameCountry = new Map<string, Array<{ id: string; jacket: string | null; ice: string | null }>>();
   const batchStaysByDetainee = new Map<string, Array<{ id: string; bookDate: string | null; isOpen: boolean }>>();
 
   for (let i = 0; i < sanitizedCleanRows.length; i++) {
@@ -1191,15 +1240,33 @@ export async function commitCuratedIngestion(
     );
 
     const bJacket = normalizeIdentifier(d.jacket_number);
-    const bIce = normalizeIceKey(d.ice_case_number);
+    const bIceRaw = normalizeIceKey(d.ice_case_number);
+    const bIce = isReliableIceKey(bIceRaw) ? bIceRaw : null;
     const bCanonName = canonicalNameKey(d.name);
     const bCountry = normalizeName(d.country);
     const bNameCountryKey = bCanonName && bCountry ? `${bCanonName}|${bCountry}` : null;
 
-    const existingBatchDetaineeId =
-      (bJacket ? batchByJacket.get(bJacket) : undefined) ||
-      (bIce ? batchByIce.get(bIce) : undefined) ||
-      (bNameCountryKey ? batchByNameCountry.get(bNameCountryKey) : undefined);
+    let existingBatchDetaineeId: string | undefined;
+
+    // Match within batch ONLY when Jacket # + compatible Full Name match (never collapse different people on recycled Jacket #!)
+    if (bJacket) {
+      const hit = (batchByJacket.get(bJacket) || []).find(
+        (entry) => areNamesCompatible(d.name, entry.name) || Boolean(bIce && entry.ice && bIce === entry.ice)
+      );
+      if (hit) existingBatchDetaineeId = hit.id;
+    }
+    if (!existingBatchDetaineeId && bIce) {
+      const hit = (batchByIce.get(bIce) || []).find((entry) => areNamesCompatible(d.name, entry.name));
+      if (hit) existingBatchDetaineeId = hit.id;
+    }
+    if (!existingBatchDetaineeId && bNameCountryKey) {
+      const hit = (batchByNameCountry.get(bNameCountryKey) || []).find((entry) => {
+        if (bJacket && entry.jacket && bJacket !== entry.jacket) return false;
+        if (bIce && entry.ice && bIce !== entry.ice) return false;
+        return true;
+      });
+      if (hit) existingBatchDetaineeId = hit.id;
+    }
 
     const bookDateNorm = dt.book_date_gcj ? normalizeDateString(dt.book_date_gcj) : null;
     const stayIsOpen = isStayOpen(dt.departure_date);
@@ -1232,10 +1299,26 @@ export async function commitCuratedIngestion(
       );
       updatedDetainees++;
 
-      if (bJacket && !batchByJacket.has(bJacket)) batchByJacket.set(bJacket, existingBatchDetaineeId);
-      if (bIce && !batchByIce.has(bIce)) batchByIce.set(bIce, existingBatchDetaineeId);
-      if (bNameCountryKey && !batchByNameCountry.has(bNameCountryKey)) {
-        batchByNameCountry.set(bNameCountryKey, existingBatchDetaineeId);
+      if (bJacket) {
+        const list = batchByJacket.get(bJacket) || [];
+        if (!list.some((e) => e.id === existingBatchDetaineeId)) {
+          list.push({ id: existingBatchDetaineeId, name: d.name || null, ice: bIce });
+          batchByJacket.set(bJacket, list);
+        }
+      }
+      if (bIce) {
+        const list = batchByIce.get(bIce) || [];
+        if (!list.some((e) => e.id === existingBatchDetaineeId)) {
+          list.push({ id: existingBatchDetaineeId, name: d.name || null, jacket: bJacket });
+          batchByIce.set(bIce, list);
+        }
+      }
+      if (bNameCountryKey) {
+        const list = batchByNameCountry.get(bNameCountryKey) || [];
+        if (!list.some((e) => e.id === existingBatchDetaineeId)) {
+          list.push({ id: existingBatchDetaineeId, jacket: bJacket, ice: bIce });
+          batchByNameCountry.set(bNameCountryKey, list);
+        }
       }
 
       const priorStays = batchStaysByDetainee.get(existingBatchDetaineeId) || [];
@@ -1348,9 +1431,21 @@ export async function commitCuratedIngestion(
     const detaineeId = `det_${crypto.randomUUID()}`;
     const detentionId = `dtn_${crypto.randomUUID()}`;
 
-    if (bJacket) batchByJacket.set(bJacket, detaineeId);
-    if (bIce) batchByIce.set(bIce, detaineeId);
-    if (bNameCountryKey) batchByNameCountry.set(bNameCountryKey, detaineeId);
+    if (bJacket) {
+      const list = batchByJacket.get(bJacket) || [];
+      list.push({ id: detaineeId, name: d.name || null, ice: bIce });
+      batchByJacket.set(bJacket, list);
+    }
+    if (bIce) {
+      const list = batchByIce.get(bIce) || [];
+      list.push({ id: detaineeId, name: d.name || null, jacket: bJacket });
+      batchByIce.set(bIce, list);
+    }
+    if (bNameCountryKey) {
+      const list = batchByNameCountry.get(bNameCountryKey) || [];
+      list.push({ id: detaineeId, jacket: bJacket, ice: bIce });
+      batchByNameCountry.set(bNameCountryKey, list);
+    }
     batchStaysByDetainee.set(detaineeId, [{ id: detentionId, bookDate: bookDateNorm, isOpen: stayIsOpen }]);
 
     // Insert detainee
