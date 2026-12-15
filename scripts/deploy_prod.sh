@@ -15,8 +15,8 @@ cp public/_headers dist/_headers
 echo "[3/4] Deploying Cloudflare Worker API..."
 npx wrangler deploy
 
-echo "[4/4] Deploying Cloudflare Pages static frontend..."
-npx wrangler pages deploy dist --project-name=aildata-web
+echo "[4/4] Deploying Cloudflare Pages static frontend + /api/* proxy (with API_WORKER service binding)..."
+./scripts/deploy_pages.sh
 
 echo "=================================================="
 echo " ✅ Production Deployment Completed Successfully!"

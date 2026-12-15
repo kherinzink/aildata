@@ -60,14 +60,8 @@ npx wrangler deploy
 
 ## Part 2: Web App Frontend Deployment (Cloudflare Pages + `/api/*` Service Binding)
 
-### One-Time Pages Service Binding Setup (Required for First-Party `HttpOnly` Cookies)
-In the Cloudflare Dashboard:
-1. Open **Workers & Pages → `aildata-web` → Settings → Functions → Service bindings**.
-2. Click **Add binding**:
-   - **Variable name:** `API_WORKER`
-   - **Service:** `aildata`
-   - **Environment:** `production`
-3. Save (repeat for Preview environments if desired).
+### Pages Service Binding (`API_WORKER` → `aildata`) — Managed as Code
+The `API_WORKER` Service Binding is declared in code by `./scripts/deploy_pages.sh`, which stages `dist/` + `functions/` with a Pages `wrangler.toml` (`[[services]] binding = "API_WORKER", service = "aildata"`) and deploys to the project's production branch (`feature/cloudflare-d1-migration`; override with `PAGES_BRANCH`). **Always deploy Pages through this script** — a plain `wrangler pages deploy` omits the binding and `/api/*` will return `503 API proxy misconfigured`. Once deployed this way, the Cloudflare Dashboard shows the binding read-only (rendered under `unsafe.bindings`); change it by editing the script, not the dashboard.
 
 `functions/api/[[path]].ts` automatically proxies all same-origin `/api/*` requests from `https://aildata-web.pages.dev` to the `aildata` Worker so Better Auth's `HttpOnly` cookies remain first-party with zero custom domain cost.
 
@@ -84,9 +78,9 @@ The repository includes `./scripts/deploy_prod.sh`, which runs TypeScript checks
    cp public/_headers dist/_headers
    ```
    *(Copies `public/_headers` so Cloudflare Pages serves CSP, HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`.)*
-2. **Deploy to Cloudflare Pages:**
+2. **Deploy to Cloudflare Pages (with the `API_WORKER` binding):**
    ```bash
-   npx wrangler pages deploy dist --project-name=aildata-web
+   ./scripts/deploy_pages.sh
    ```
 
 ---

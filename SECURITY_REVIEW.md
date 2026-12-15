@@ -78,7 +78,7 @@ To ensure accountability, compliance, and non-repudiation, an immutable audit lo
   npx wrangler secret put GOOGLE_CLIENT_ID
   npx wrangler secret put GOOGLE_CLIENT_SECRET
   ```
-- Bind the Worker to Cloudflare Pages in the Cloudflare Dashboard: **Workers & Pages → `aildata-web` → Settings → Functions → Service bindings → Add**: Variable name `API_WORKER` → Service `aildata` (Production & Preview).
+- The Pages `API_WORKER` → `aildata` Service Binding is declared in code and applied automatically by `./scripts/deploy_pages.sh` (also called by `./scripts/deploy_prod.sh`); no dashboard step is required.
 - Apply pending migrations to remote D1 in order:
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=migrations/0012_audit_log_immutability.sql

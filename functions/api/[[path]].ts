@@ -1,6 +1,6 @@
 // Cloudflare Pages Function: Same-Origin /api/* Reverse Proxy to the Aildata Worker
-// Requires a Service Binding named `API_WORKER` pointing to the `aildata` Worker
-// (Pages project -> Settings -> Bindings -> Add -> Service binding -> API_WORKER -> aildata).
+// Requires a Service Binding named `API_WORKER` pointing to the `aildata` Worker.
+// The binding is declared in code by scripts/deploy_pages.sh (always deploy Pages through it).
 
 interface PagesEnv {
   API_WORKER?: {
