@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform } from 'react-native';
 import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee } from '../services/dataService';
-import { DetaineeDetailModal, DetaineeDetailRecord } from '../components/DetaineeDetailModal';
+import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 
 interface SpreadsheetViewProps {
@@ -420,8 +420,8 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       if (d.id) {
         getDetaineeDetail(d.id)
           .then((full) => {
-            const latestStay = full.detentions?.[0];
-            const latestLegal = full.legalProceedings?.[0];
+            const stays = buildDetentionStays(full.detentions, full.charges, full.legalProceedings);
+            const latestStay = stays[0];
             const corrList = Array.isArray(full.correspondence) ? full.correspondence : [];
             const activeCorr = corrList.find(
               (c: any) => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
@@ -433,6 +433,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
               if (!prev || prev.id !== d.id) return prev;
               return {
                 ...prev,
+                stays,
                 book_date_gcj: latestStay?.book_date_gcj ?? prev.book_date_gcj,
                 departure_date: latestStay?.departure_date ?? prev.departure_date,
                 cell: latestStay?.cell ?? prev.cell,
@@ -440,10 +441,10 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 came_from: latestStay?.came_from ?? prev.came_from,
                 sent_to_note: latestStay?.sent_to_note ?? latestStay?.sent_to ?? prev.sent_to_note,
                 delivering_agency: latestStay?.delivering_agency ?? prev.delivering_agency,
-                charges: full.charges?.length ? full.charges.map((c: any) => c.charge_description).filter(Boolean) : prev.charges,
-                judge_ordered: latestLegal?.judge_ordered ?? prev.judge_ordered,
-                decision_date: latestLegal?.decision_date ?? prev.decision_date,
-                notes: latestLegal?.notes ?? prev.notes,
+                charges: latestStay ? latestStay.charges : prev.charges,
+                judge_ordered: latestStay?.judge_ordered ?? prev.judge_ordered,
+                decision_date: latestStay?.decision_date ?? prev.decision_date,
+                notes: latestStay?.notes ?? prev.notes,
                 penpal: activeCorr?.penpal ?? '',
                 loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
                 correspondenceHistory: corrList

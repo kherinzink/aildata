@@ -12,6 +12,88 @@ export interface CorrespondenceHistoryItem {
   ended_at?: string | null;
 }
 
+export interface DetentionStayDetail {
+  id: string;
+  category?: string | null;
+  book_date_gcj?: string | null;
+  departure_date?: string | null;
+  cell?: string | null;
+  days_prior_facility?: string | number | null;
+  came_from?: string | null;
+  sent_to?: string | null;
+  sent_to_note?: string | null;
+  delivering_agency?: string | null;
+  charges: string[];
+  judge_ordered?: string | null;
+  decision_date?: string | null;
+  notes?: string | null;
+}
+
+export function buildDetentionStays(
+  detentions: Record<string, any>[] = [],
+  charges: Record<string, any>[] = [],
+  legalProceedings: Record<string, any>[] = []
+): DetentionStayDetail[] {
+  const chargesByStay = new Map<string, string[]>();
+  for (const ch of charges || []) {
+    if (!ch?.detention_id || !ch?.charge_description) continue;
+    const list = chargesByStay.get(ch.detention_id) || [];
+    list.push(String(ch.charge_description));
+    chargesByStay.set(ch.detention_id, list);
+  }
+
+  const legalByStay = new Map<string, Record<string, any>>();
+  for (const lp of legalProceedings || []) {
+    if (!lp?.detention_id) continue;
+    if (!legalByStay.has(lp.detention_id)) {
+      legalByStay.set(lp.detention_id, lp);
+    }
+  }
+
+  return (detentions || []).map((st) => {
+    const legal = legalByStay.get(st.id);
+    return {
+      id: st.id,
+      category: st.category ?? null,
+      book_date_gcj: st.book_date_gcj ?? null,
+      departure_date: st.departure_date ?? null,
+      cell: st.cell ?? null,
+      days_prior_facility: st.days_prior_facility ?? null,
+      came_from: st.came_from ?? null,
+      sent_to: st.sent_to ?? null,
+      sent_to_note: st.sent_to_note ?? st.sent_to ?? null,
+      delivering_agency: st.delivering_agency ?? null,
+      charges: chargesByStay.get(st.id) || [],
+      judge_ordered: legal?.judge_ordered ?? null,
+      decision_date: legal?.decision_date ?? null,
+      notes: legal?.notes ?? null,
+    };
+  });
+}
+
+const ISO_DATE_RE = /^(\d{4}-\d{2}-\d{2})/;
+
+function computeDayDiff(startStr?: string | null, endStr?: string | null): string | null {
+  const startMatch = startStr ? String(startStr).trim().match(ISO_DATE_RE) : null;
+  if (!startMatch) return null;
+  const startMs = Date.parse(`${startMatch[1]}T00:00:00Z`);
+  if (Number.isNaN(startMs)) return null;
+
+  let endIso: string;
+  const endMatch = endStr ? String(endStr).trim().match(ISO_DATE_RE) : null;
+  if (endMatch) {
+    endIso = endMatch[1];
+  } else if (endStr === undefined || endStr === null || String(endStr).trim() === '') {
+    endIso = new Date().toISOString().split('T')[0];
+  } else {
+    return null;
+  }
+
+  const endMs = Date.parse(`${endIso}T00:00:00Z`);
+  if (Number.isNaN(endMs)) return null;
+  return String(Math.max(0, Math.round((endMs - startMs) / 86400000)));
+}
+
 export interface DetaineeDetailRecord {
   id?: string;
   name?: string;
@@ -31,6 +113,7 @@ export interface DetaineeDetailRecord {
   sent_to_note?: string;
   delivering_agency?: string;
   duplicate_jacket_returned?: string;
+  stays?: DetentionStayDetail[];
   // Charges & Legal
   charges?: string[];
   judge_ordered?: string;
@@ -70,6 +153,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [savingField, setSavingField] = useState<string | null>(null);
 
+  // Multi-booking / stays state
+  const [staysList, setStaysList] = useState<DetentionStayDetail[]>([]);
+  const [selectedStayIndex, setSelectedStayIndex] = useState<number>(0);
+
   // Penpal editing & history state
   const [activePenpal, setActivePenpal] = useState<string>('');
   const [correspondenceHistory, setCorrespondenceHistory] = useState<CorrespondenceHistoryItem[]>([]);
@@ -81,10 +168,14 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
 
   useEffect(() => {
     if (detainee) {
+      const nextStays = Array.isArray(detainee.stays) ? detainee.stays : [];
+      setStaysList(nextStays);
+      setSelectedStayIndex(0);
+      const firstStay = nextStays[0];
       setLocalDates({
-        book_date_gcj: detainee.book_date_gcj || '',
-        departure_date: detainee.departure_date || '',
-        decision_date: detainee.decision_date || ''
+        book_date_gcj: firstStay?.book_date_gcj || detainee.book_date_gcj || '',
+        departure_date: firstStay ? (firstStay.departure_date || '') : (detainee.departure_date || ''),
+        decision_date: firstStay ? (firstStay.decision_date || '') : (detainee.decision_date || '')
       });
       setActivePenpal(detainee.penpal || '');
       setCorrespondenceHistory(detainee.correspondenceHistory || []);
@@ -92,9 +183,64 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setPenpalDraft(detainee.penpal || '');
       setToastMessage(null);
     }
-  }, [detainee]);
+  }, [detainee?.id]);
+
+  // Sync hydrated stays & correspondence when async getDetaineeDetail resolves for the same detainee
+  useEffect(() => {
+    if (!detainee) return;
+    if (Array.isArray(detainee.stays) && detainee.stays.length > 0) {
+      setStaysList(detainee.stays);
+      const idx = selectedStayIndex < detainee.stays.length ? selectedStayIndex : 0;
+      const st = detainee.stays[idx];
+      if (st) {
+        setLocalDates({
+          book_date_gcj: st.book_date_gcj || '',
+          departure_date: st.departure_date || '',
+          decision_date: st.decision_date || ''
+        });
+      }
+    }
+    if (Array.isArray(detainee.correspondenceHistory)) {
+      setCorrespondenceHistory(detainee.correspondenceHistory);
+      setActivePenpal(detainee.penpal || '');
+    }
+  }, [detainee?.stays, detainee?.correspondenceHistory, detainee?.penpal]);
 
   if (!detainee) return null;
+
+  const activeStay: DetentionStayDetail | null =
+    staysList.length > 0 ? (staysList[selectedStayIndex] || staysList[0]) : null;
+
+  const handleSelectStay = (idx: number) => {
+    setSelectedStayIndex(idx);
+    const st = staysList[idx];
+    if (st) {
+      setLocalDates({
+        book_date_gcj: st.book_date_gcj || '',
+        departure_date: st.departure_date || '',
+        decision_date: st.decision_date || ''
+      });
+    }
+  };
+
+  const displayCell = activeStay ? activeStay.cell : detainee.cell;
+  const displayDaysPrior = activeStay
+    ? (activeStay.days_prior_facility != null ? String(activeStay.days_prior_facility) : null)
+    : detainee.days_prior_facility;
+  const displayAgency = activeStay ? activeStay.delivering_agency : detainee.delivering_agency;
+  const displayCameFrom = activeStay ? activeStay.came_from : detainee.came_from;
+  const displaySentTo = activeStay ? (activeStay.sent_to_note || activeStay.sent_to) : detainee.sent_to_note;
+  const displayCharges = activeStay ? activeStay.charges : (detainee.charges || []);
+  const displayJudgeOrdered = activeStay ? activeStay.judge_ordered : detainee.judge_ordered;
+  const displayNotes = activeStay ? activeStay.notes : detainee.notes;
+  const displayDaysInGcj = activeStay
+    ? (computeDayDiff(localDates.book_date_gcj, localDates.departure_date) ?? 'N/A')
+    : (detainee.days_in_gcj || 'N/A');
+  const displayDayWait = activeStay
+    ? (localDates.departure_date && localDates.decision_date
+        ? (computeDayDiff(localDates.decision_date, localDates.departure_date) ?? 'N/A')
+        : 'N/A')
+    : (detainee.day_wait || 'N/A');
 
   const formatShortDate = (val?: string | null) => {
     if (!val) return null;
@@ -156,10 +302,23 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     setSavingField(key);
 
     try {
-      await updateDetainee(detainee.id, { [key]: newDateStr });
-      if (key === 'book_date_gcj') detainee.book_date_gcj = newDateStr;
-      if (key === 'departure_date') detainee.departure_date = newDateStr;
-      if (key === 'decision_date') detainee.decision_date = newDateStr;
+      const payload: Record<string, any> = { [key]: newDateStr };
+      if (activeStay?.id) {
+        payload.detention_id = activeStay.id;
+      }
+      await updateDetainee(detainee.id, payload);
+      if (activeStay) {
+        setStaysList(prev =>
+          prev.map((st, idx) =>
+            idx === selectedStayIndex ? { ...st, [key]: newDateStr || null } : st
+          )
+        );
+      }
+      if (selectedStayIndex === 0) {
+        if (key === 'book_date_gcj') detainee.book_date_gcj = newDateStr;
+        if (key === 'departure_date') detainee.departure_date = newDateStr;
+        if (key === 'decision_date') detainee.decision_date = newDateStr;
+      }
       
       setToastMessage(`✓ Updated ${label}`);
       setTimeout(() => setToastMessage(null), 3000);
@@ -220,14 +379,57 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
               </View>
             </View>
 
+            {/* Multi-Booking / Detention Stays Switcher */}
+            {staysList.length > 1 && (
+              <View style={styles.staysBanner}>
+                <View style={styles.staysHeaderRow}>
+                  <Text style={styles.staysTitle}>
+                    🗓️ All Bookings ({staysList.length} Stays Recorded)
+                  </Text>
+                  <Text style={styles.staysHint}>Select a stay to inspect its dates, charges & legal orders</Text>
+                </View>
+                <View style={styles.staysPillRow}>
+                  {staysList.map((st, idx) => {
+                    const stayNum = staysList.length - idx;
+                    const isSelected = idx === selectedStayIndex;
+                    const isCurrent = !st.departure_date || String(st.departure_date).trim() === '';
+                    return (
+                      <TouchableOpacity
+                        key={st.id}
+                        style={[styles.stayPill, isSelected && styles.stayPillActive]}
+                        onPress={() => handleSelectStay(idx)}
+                      >
+                        <Text style={[styles.stayPillTitle, isSelected && styles.stayPillTitleActive]}>
+                          Stay #{stayNum}{idx === 0 ? ' (Latest)' : ''}
+                        </Text>
+                        <Text style={[styles.stayPillDates, isSelected && styles.stayPillDatesActive]}>
+                          {st.book_date_gcj || 'Unknown'} → {isCurrent ? 'In Custody' : st.departure_date}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
             {/* Detention & Custody Info */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>🏢 Detention & Facility History</Text>
+              <View style={styles.sectionTitleRow}>
+                <Text style={styles.sectionTitle}>
+                  🏢 Detention & Facility History
+                  {staysList.length > 1 ? ` — Stay #${staysList.length - selectedStayIndex} of ${staysList.length}` : ''}
+                </Text>
+                {staysList.length === 1 && (
+                  <View style={styles.singleStayPill}>
+                    <Text style={styles.singleStayPillText}>1 Booking</Text>
+                  </View>
+                )}
+              </View>
               <View style={styles.grid}>
                 <View style={styles.field}>
                   <View style={styles.dateLabelRow}>
                     <Text style={styles.label}>Book Date in GCJ</Text>
-                    {detainee.id && (
+                    {canEdit && detainee.id && (
                       <TouchableOpacity
                         style={styles.dateEditBtn}
                         onPress={() => handleOpenDatePicker('book_date_gcj', 'Booking Date')}
@@ -246,7 +448,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                 <View style={styles.field}>
                   <View style={styles.dateLabelRow}>
                     <Text style={styles.label}>Departure / Release Date</Text>
-                    {detainee.id && (
+                    {canEdit && detainee.id && (
                       <TouchableOpacity
                         style={styles.dateEditBtn}
                         onPress={() => handleOpenDatePicker('departure_date', 'Departure Date')}
@@ -264,36 +466,38 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
 
                 <View style={styles.field}>
                   <Text style={styles.label}>Housing Cell</Text>
-                  <Text style={styles.value}>{detainee.cell || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayCell || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Days in GCJ</Text>
-                  <Text style={styles.value}>{detainee.days_in_gcj || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayDaysInGcj}</Text>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Days Prior Facility</Text>
-                  <Text style={styles.value}>{detainee.days_prior_facility || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayDaysPrior || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Delivering Agency</Text>
-                  <Text style={styles.value}>{detainee.delivering_agency || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayAgency || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Came From</Text>
-                  <Text style={styles.value}>{detainee.came_from || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayCameFrom || 'N/A'}</Text>
                 </View>
                 <View style={styles.fieldFull}>
                   <Text style={styles.label}>Sent To / Release Note</Text>
-                  <Text style={styles.value}>{detainee.sent_to_note || 'None recorded'}</Text>
+                  <Text style={styles.value}>{displaySentTo || 'None recorded'}</Text>
                 </View>
               </View>
             </View>
 
             {/* Charges */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>⚖️ Charges & Offenses</Text>
-              {detainee.charges && detainee.charges.length > 0 ? (
-                detainee.charges.map((charge, idx) => (
+              <Text style={styles.sectionTitle}>
+                ⚖️ Charges & Offenses{staysList.length > 1 ? ` (Stay #${staysList.length - selectedStayIndex})` : ''}
+              </Text>
+              {displayCharges && displayCharges.length > 0 ? (
+                displayCharges.map((charge, idx) => (
                   <View key={idx} style={styles.chargeItem}>
                     <Text style={styles.chargeBullet}>•</Text>
                     <Text style={styles.chargeText}>{charge}</Text>
@@ -306,16 +510,18 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
 
             {/* Legal Proceedings */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>🏛️ Legal Proceedings & Orders</Text>
+              <Text style={styles.sectionTitle}>
+                🏛️ Legal Proceedings & Orders{staysList.length > 1 ? ` (Stay #${staysList.length - selectedStayIndex})` : ''}
+              </Text>
               <View style={styles.grid}>
                 <View style={styles.field}>
                   <Text style={styles.label}>Judge Ordered?</Text>
-                  <Text style={styles.value}>{detainee.judge_ordered || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayJudgeOrdered || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
                   <View style={styles.dateLabelRow}>
                     <Text style={styles.label}>Decision Date</Text>
-                    {detainee.id && (
+                    {canEdit && detainee.id && (
                       <TouchableOpacity
                         style={styles.dateEditBtn}
                         onPress={() => handleOpenDatePicker('decision_date', 'Decision Date')}
@@ -332,11 +538,11 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Day Wait</Text>
-                  <Text style={styles.value}>{detainee.day_wait || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayDayWait}</Text>
                 </View>
                 <View style={styles.fieldFull}>
                   <Text style={styles.label}>Habeas / Legal Notes</Text>
-                  <Text style={styles.value}>{detainee.notes || 'None recorded'}</Text>
+                  <Text style={styles.value}>{displayNotes || 'None recorded'}</Text>
                 </View>
               </View>
             </View>
@@ -813,6 +1019,79 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   disabledPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#64748b',
+  },
+  staysBanner: {
+    backgroundColor: '#f5f3ff',
+    borderWidth: 1,
+    borderColor: '#ddd6fe',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 16,
+  },
+  staysHeaderRow: {
+    marginBottom: 8,
+  },
+  staysTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#5b21b6',
+  },
+  staysHint: {
+    fontSize: 11,
+    color: '#6d28d9',
+    marginTop: 2,
+  },
+  staysPillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  stayPill: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  stayPillActive: {
+    backgroundColor: '#5b21b6',
+    borderColor: '#5b21b6',
+  },
+  stayPillTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1e293b',
+  },
+  stayPillTitleActive: {
+    color: '#ffffff',
+  },
+  stayPillDates: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  stayPillDatesActive: {
+    color: '#ede9fe',
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  singleStayPill: {
+    backgroundColor: '#f1f5f9',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  singleStayPillText: {
     fontSize: 10,
     fontWeight: '700',
     color: '#64748b',

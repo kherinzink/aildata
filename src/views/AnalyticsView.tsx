@@ -28,7 +28,7 @@ import {
 } from '../services/dataService';
 import { DatePickerInput } from '../components/DatePicker';
 import { LineChart } from '../components/Charts';
-import { DetaineeDetailModal, DetaineeDetailRecord } from '../components/DetaineeDetailModal';
+import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 
 interface AnalyticsViewProps {
   onDataChanged?: () => void;
@@ -329,8 +329,8 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
     if (d.id) {
       getDetaineeDetail(d.id)
         .then(full => {
-          const stay = full.detentions?.[0];
-          const legal = full.legalProceedings?.[0];
+          const stays = buildDetentionStays(full.detentions, full.charges, full.legalProceedings);
+          const stay = stays[0];
           const corrList = Array.isArray(full.correspondence) ? full.correspondence : [];
           const activeCorr = corrList.find(
             (c: any) => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
@@ -342,13 +342,14 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
             if (!prev || prev.id !== d.id) return prev;
             return {
               ...prev,
+              stays,
               came_from: stay?.came_from ?? prev.came_from,
               sent_to_note: stay?.sent_to_note ?? stay?.sent_to ?? prev.sent_to_note,
               delivering_agency: stay?.delivering_agency ?? prev.delivering_agency,
-              charges: full.charges?.length ? full.charges.map((c: any) => c.charge_description).filter(Boolean) : prev.charges,
-              judge_ordered: legal?.judge_ordered ?? prev.judge_ordered,
-              decision_date: legal?.decision_date ?? prev.decision_date,
-              notes: legal?.notes ?? prev.notes,
+              charges: stay ? stay.charges : prev.charges,
+              judge_ordered: stay?.judge_ordered ?? prev.judge_ordered,
+              decision_date: stay?.decision_date ?? prev.decision_date,
+              notes: stay?.notes ?? prev.notes,
               penpal: activeCorr?.penpal ?? '',
               loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
               correspondenceHistory: corrList
