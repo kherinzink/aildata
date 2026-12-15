@@ -343,6 +343,7 @@ async function fetchCandidateCorrespondence(
         SELECT id, detainee_id, penpal, loc_note
         FROM correspondence
         WHERE detainee_id IN (${placeholders})
+          AND COALESCE(is_active, 1) = 1
         ORDER BY id DESC
       `)
       .bind(...chunk)
@@ -782,17 +783,27 @@ export async function commitCuratedIngestion(
     }
   }
 
-  const existingCorrByDetainee = new Map<string, number>();
+  const existingCorrByDetainee = new Map<string, { id: number; penpal: string | null; loc_note: string | null }>();
   for (let i = 0; i < mergeTargetDetaineeIds.length; i += 90) {
     const chunk = mergeTargetDetaineeIds.slice(i, i + 90);
     const placeholders = chunk.map(() => '?').join(', ');
     const { results } = await db
-      .prepare(`SELECT id, detainee_id FROM correspondence WHERE detainee_id IN (${placeholders}) ORDER BY id DESC`)
+      .prepare(`
+        SELECT id, detainee_id, penpal, loc_note
+        FROM correspondence
+        WHERE detainee_id IN (${placeholders})
+          AND COALESCE(is_active, 1) = 1
+        ORDER BY id DESC
+      `)
       .bind(...chunk)
-      .all<{ id: number; detainee_id: string }>();
+      .all<{ id: number; detainee_id: string; penpal: string | null; loc_note: string | null }>();
     for (const row of results || []) {
       if (row && !existingCorrByDetainee.has(row.detainee_id)) {
-        existingCorrByDetainee.set(row.detainee_id, row.id);
+        existingCorrByDetainee.set(row.detainee_id, {
+          id: row.id,
+          penpal: row.penpal ?? null,
+          loc_note: row.loc_note ?? null
+        });
       }
     }
   }
@@ -879,7 +890,7 @@ export async function commitCuratedIngestion(
     // Insert correspondence
     if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
       statements.push(
-        db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
+        db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
           detaineeId,
           normalized.correspondence.penpal || null,
           normalized.correspondence.loc_note || null
@@ -975,7 +986,7 @@ export async function commitCuratedIngestion(
 
       if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
         statements.push(
-          db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
+          db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
             newDetaineeId,
             normalized.correspondence.penpal || null,
             normalized.correspondence.loc_note || null
@@ -1121,10 +1132,35 @@ export async function commitCuratedIngestion(
         }
       }
 
-      // Update or insert correspondence (Active Penpal & LocNote / Former Penpal) for merged detainee
+      // Update or rotate correspondence (preserve old penpal as disabled history when changed)
       if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
-        const existingCorrId = existingCorrByDetainee.get(targetDetaineeId);
-        if (existingCorrId !== undefined) {
+        const existingCorr = existingCorrByDetainee.get(targetDetaineeId);
+        const incomingPenpal = normalized.correspondence.penpal || null;
+        const incomingLocNote = normalized.correspondence.loc_note || null;
+        const oldPenpal = existingCorr?.penpal?.trim() ? existingCorr.penpal.trim() : null;
+
+        if (existingCorr && incomingPenpal && oldPenpal && oldPenpal.toLowerCase() !== incomingPenpal.toLowerCase()) {
+          // Penpal changed: disable previous active penpal row and insert new active assignment
+          statements.push(
+            db.prepare(
+              'UPDATE correspondence SET is_active = 0, ended_at = CURRENT_TIMESTAMP WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1'
+            ).bind(targetDetaineeId)
+          );
+          statements.push(
+            db.prepare(
+              'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
+            ).bind(
+              targetDetaineeId,
+              incomingPenpal,
+              incomingLocNote || existingCorr.loc_note || null
+            )
+          );
+          existingCorrByDetainee.set(targetDetaineeId, {
+            id: existingCorr.id,
+            penpal: incomingPenpal,
+            loc_note: incomingLocNote || existingCorr.loc_note || null
+          });
+        } else if (existingCorr) {
           statements.push(
             db.prepare(`
               UPDATE correspondence SET
@@ -1132,17 +1168,19 @@ export async function commitCuratedIngestion(
                 loc_note = COALESCE(?, loc_note)
               WHERE id = ?
             `).bind(
-              normalized.correspondence.penpal || null,
-              normalized.correspondence.loc_note || null,
-              existingCorrId
+              incomingPenpal,
+              incomingLocNote,
+              existingCorr.id
             )
           );
         } else {
           statements.push(
-            db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
+            db.prepare(
+              'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
+            ).bind(
               targetDetaineeId,
-              normalized.correspondence.penpal || null,
-              normalized.correspondence.loc_note || null
+              incomingPenpal,
+              incomingLocNote
             )
           );
         }

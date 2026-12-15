@@ -399,9 +399,9 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
     }
   }
   if (filter.penpalStatus === 'yes') {
-    whereClauses.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
+    whereClauses.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
   } else if (filter.penpalStatus === 'no') {
-    whereClauses.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
+    whereClauses.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
   }
   if (filter.habeasStatus === 'yes') {
     whereClauses.push(`EXISTS (SELECT 1 FROM legal_proceedings lp INNER JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL AND TRIM(h.notes) != '')`);
@@ -434,7 +434,7 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
       (SELECT lp.judge_ordered FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) AS judge_ordered,
       (SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) AS decision_date,
       (SELECT h.notes FROM legal_proceedings lp INNER JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL AND TRIM(h.notes) != '' LIMIT 1) AS habeas_notes,
-      (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0') LIMIT 1) AS penpal,
+      (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0') ORDER BY cp.id DESC LIMIT 1) AS penpal,
       CASE
         WHEN dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
         THEN CAST(

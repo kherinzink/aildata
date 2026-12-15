@@ -331,7 +331,13 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
         .then(full => {
           const stay = full.detentions?.[0];
           const legal = full.legalProceedings?.[0];
-          const corr = full.correspondence?.[0];
+          const corrList = Array.isArray(full.correspondence) ? full.correspondence : [];
+          const activeCorr = corrList.find(
+            (c: any) => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
+          );
+          const latestLocNoteCorr = corrList.find(
+            (c: any) => c.loc_note && String(c.loc_note).trim() !== ''
+          );
           setSelectedDetainee(prev => {
             if (!prev || prev.id !== d.id) return prev;
             return {
@@ -343,8 +349,9 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               judge_ordered: legal?.judge_ordered ?? prev.judge_ordered,
               decision_date: legal?.decision_date ?? prev.decision_date,
               notes: legal?.notes ?? prev.notes,
-              penpal: corr?.penpal ?? prev.penpal,
-              loc_note: corr?.loc_note ?? prev.loc_note
+              penpal: activeCorr?.penpal ?? '',
+              loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
+              correspondenceHistory: corrList
             };
           });
         })

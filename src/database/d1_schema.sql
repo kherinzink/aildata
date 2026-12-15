@@ -98,6 +98,9 @@ CREATE TABLE IF NOT EXISTS correspondence (
     detainee_id TEXT,
     penpal TEXT,
     loc_note TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    ended_at DATETIME,
     FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE
 );
 
@@ -225,6 +228,7 @@ CREATE INDEX IF NOT EXISTS idx_detentions_book_date ON detentions(book_date_gcj)
 CREATE INDEX IF NOT EXISTS idx_detentions_book_dep ON detentions(book_date_gcj, departure_date);
 CREATE INDEX IF NOT EXISTS idx_charges_detention_id ON charges(detention_id);
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_id ON correspondence(detainee_id);
+CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_active ON correspondence(detainee_id, is_active);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_detention_id ON legal_proceedings(detention_id);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_habeus_id ON legal_proceedings(habeus_id);
 CREATE INDEX IF NOT EXISTS idx_detentions_detainee_book ON detentions(detainee_id, book_date_gcj DESC);

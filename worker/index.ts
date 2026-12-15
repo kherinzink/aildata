@@ -969,8 +969,8 @@ export default {
               ELSE NULL
             END as day_wait,
             (SELECT h.notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL LIMIT 1) as habeas_notes,
-            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id LIMIT 1) as penpal,
-            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id LIMIT 1) as loc_note
+            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY cp.id DESC LIMIT 1) as penpal,
+            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note
           ${fromJoins}
         `;
 
@@ -1076,7 +1076,7 @@ export default {
         }
 
         const correspondence = (await env.DB.prepare(
-          'SELECT * FROM correspondence WHERE detainee_id = ?'
+          'SELECT * FROM correspondence WHERE detainee_id = ? ORDER BY COALESCE(is_active, 1) DESC, id DESC'
         ).bind(detaineeId).all()).results || [];
 
         return new Response(JSON.stringify({
@@ -1140,7 +1140,9 @@ export default {
             `).bind(targetDetentionId).first<any>()
           : null;
         const existingCharges = targetDetentionId ? (await env.DB.prepare('SELECT charge_description FROM charges WHERE detention_id = ?').bind(targetDetentionId).all()).results?.map((c: any) => c.charge_description) || [] : [];
-        const existingCorr = await env.DB.prepare('SELECT id, penpal, loc_note FROM correspondence WHERE detainee_id = ? LIMIT 1').bind(detaineeId).first<any>();
+        const existingCorr = await env.DB.prepare(
+          'SELECT id, penpal, loc_note, is_active, assigned_at, ended_at FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+        ).bind(detaineeId).first<any>();
         const existingProc = targetDetentionId
           ? await env.DB.prepare(
               'SELECT lp.id, lp.habeus_id, lp.decision_date, lp.judge_ordered, h.notes as habeas_notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = ? LIMIT 1'
@@ -1278,52 +1280,79 @@ export default {
         }
 
         let correspondenceModified = false;
-        // 3. Correspondence (penpal & loc_note) updates
+        // 3. Correspondence (penpal & loc_note) updates — preserve old penpal as disabled history when changed/cleared
         const hasPenpal = body.penpal !== undefined;
         const hasLocNote = body.loc_note !== undefined;
         if (hasPenpal || hasLocNote) {
           correspondenceModified = true;
-          const corrUpdates: string[] = [];
-          const corrParams: any[] = [];
-          let nextPenpal: string | null = existingCorr?.penpal ?? null;
-          let nextLocNote: string | null = existingCorr?.loc_note ?? null;
+          const oldPenpal: string | null = existingCorr?.penpal?.trim() ? String(existingCorr.penpal).trim() : null;
+          const oldLocNote: string | null = existingCorr?.loc_note?.trim() ? String(existingCorr.loc_note).trim() : null;
 
-          if (hasPenpal) {
+          const nextPenpal: string | null = hasPenpal ? (normalizePenpal(body.penpal) ?? null) : oldPenpal;
+          const nextLocNote: string | null = hasLocNote ? (normalizeLocNote(body.loc_note) ?? null) : oldLocNote;
+
+          if (hasPenpal && String(oldPenpal ?? '') !== String(nextPenpal ?? '')) {
             changedFields.push('penpal');
-            nextPenpal = normalizePenpal(body.penpal) ?? null;
-            const oldPenpal = existingCorr?.penpal || null;
-            if (String(oldPenpal ?? '') !== String(nextPenpal ?? '')) {
-              diffs.push({ field: 'penpal', before: oldPenpal, after: nextPenpal });
-            }
-            corrUpdates.push('penpal = ?');
-            corrParams.push(nextPenpal);
+            diffs.push({ field: 'penpal', before: oldPenpal, after: nextPenpal });
+          } else if (hasPenpal) {
+            changedFields.push('penpal');
           }
 
-          if (hasLocNote) {
+          if (hasLocNote && String(oldLocNote ?? '') !== String(nextLocNote ?? '')) {
             changedFields.push('loc_note');
-            nextLocNote = normalizeLocNote(body.loc_note) ?? null;
-            const oldLocNote = existingCorr?.loc_note || null;
-            if (String(oldLocNote ?? '') !== String(nextLocNote ?? '')) {
-              diffs.push({ field: 'loc_note', before: oldLocNote, after: nextLocNote });
-            }
-            corrUpdates.push('loc_note = ?');
-            corrParams.push(nextLocNote);
+            diffs.push({ field: 'loc_note', before: oldLocNote, after: nextLocNote });
+          } else if (hasLocNote) {
+            changedFields.push('loc_note');
           }
 
-          if (existingCorr?.id) {
-            corrParams.push(existingCorr.id, detaineeId);
+          const penpalChanged =
+            hasPenpal &&
+            oldPenpal !== null &&
+            (nextPenpal === null || oldPenpal.toLowerCase() !== nextPenpal.toLowerCase());
+
+          if (penpalChanged) {
+            // Deactivate current penpal row(s) so previous penpal remains preserved as disabled history
             statements.push(
               env.DB.prepare(
-                `UPDATE correspondence SET ${corrUpdates.join(', ')} WHERE id = ? AND detainee_id = ?`
-              ).bind(...corrParams)
+                'UPDATE correspondence SET is_active = 0, ended_at = CURRENT_TIMESTAMP WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1'
+              ).bind(detaineeId)
             );
+            // Insert a new active row if there is a new penpal or a loc_note to carry forward
+            if (nextPenpal !== null || nextLocNote !== null) {
+              statements.push(
+                env.DB.prepare(
+                  'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
+                ).bind(detaineeId, nextPenpal, nextLocNote)
+              );
+            }
+          } else if (existingCorr?.id) {
+            // Same penpal (or activating first penpal on a loc_note-only row, or updating loc_note only)
+            const corrUpdates: string[] = [];
+            const corrParams: any[] = [];
+            if (hasPenpal) {
+              corrUpdates.push('penpal = ?');
+              corrParams.push(nextPenpal);
+              if (nextPenpal !== null && oldPenpal === null) {
+                corrUpdates.push('assigned_at = CURRENT_TIMESTAMP');
+              }
+            }
+            if (hasLocNote) {
+              corrUpdates.push('loc_note = ?');
+              corrParams.push(nextLocNote);
+            }
+            if (corrUpdates.length > 0) {
+              corrParams.push(existingCorr.id, detaineeId);
+              statements.push(
+                env.DB.prepare(
+                  `UPDATE correspondence SET ${corrUpdates.join(', ')} WHERE id = ? AND detainee_id = ?`
+                ).bind(...corrParams)
+              );
+            }
           } else if (nextPenpal !== null || nextLocNote !== null) {
             statements.push(
-              env.DB.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
-                detaineeId,
-                nextPenpal,
-                nextLocNote
-              )
+              env.DB.prepare(
+                'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
+              ).bind(detaineeId, nextPenpal, nextLocNote)
             );
           }
         }
@@ -1502,7 +1531,8 @@ export default {
           SELECT COUNT(DISTINCT c.detainee_id) as c
           FROM correspondence c
           INNER JOIN detentions dt ON dt.detainee_id = c.detainee_id
-          WHERE c.penpal IS NOT NULL
+          WHERE COALESCE(c.is_active, 1) = 1
+            AND c.penpal IS NOT NULL
             AND TRIM(c.penpal) != ''
             AND LOWER(TRIM(c.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')
             AND ${ACTIVE_DETENTION_SQL}
@@ -2056,7 +2086,7 @@ export default {
           if (normalized.correspondence.penpal || normalized.correspondence.loc_note) {
             statements.push(
               env.DB.prepare(
-                'INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)'
+                'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
               ).bind(
                 detaineeId,
                 normalized.correspondence.penpal || null,

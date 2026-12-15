@@ -41,7 +41,8 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
     SELECT COUNT(DISTINCT c.detainee_id) as penpalCount
     FROM correspondence c
     INNER JOIN detentions d ON d.detainee_id = c.detainee_id
-    WHERE c.penpal IS NOT NULL
+    WHERE COALESCE(c.is_active, 1) = 1
+      AND c.penpal IS NOT NULL
       AND TRIM(c.penpal) != ''
       AND LOWER(TRIM(c.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')
       AND (

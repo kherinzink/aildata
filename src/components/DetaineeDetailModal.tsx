@@ -1,7 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, Modal, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
+import { StyleSheet, Text, TextInput, View, Modal, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { DatePickerModal } from './DatePicker';
-import { updateDetainee } from '../services/dataService';
+import { updateDetainee, getDetaineeDetail, getAuthUser } from '../services/dataService';
+
+export interface CorrespondenceHistoryItem {
+  id?: number | string;
+  penpal?: string | null;
+  loc_note?: string | null;
+  is_active?: number | boolean | null;
+  assigned_at?: string | null;
+  ended_at?: string | null;
+}
 
 export interface DetaineeDetailRecord {
   id?: string;
@@ -31,6 +40,7 @@ export interface DetaineeDetailRecord {
   // Correspondence
   penpal?: string;
   loc_note?: string;
+  correspondenceHistory?: CorrespondenceHistoryItem[];
   // Raw Data fallback
   rawAttributes?: Record<string, any>;
 }
@@ -60,6 +70,15 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [savingField, setSavingField] = useState<string | null>(null);
 
+  // Penpal editing & history state
+  const [activePenpal, setActivePenpal] = useState<string>('');
+  const [correspondenceHistory, setCorrespondenceHistory] = useState<CorrespondenceHistoryItem[]>([]);
+  const [editingPenpal, setEditingPenpal] = useState<boolean>(false);
+  const [penpalDraft, setPenpalDraft] = useState<string>('');
+
+  const authUser = getAuthUser();
+  const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
+
   useEffect(() => {
     if (detainee) {
       setLocalDates({
@@ -67,11 +86,57 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
         departure_date: detainee.departure_date || '',
         decision_date: detainee.decision_date || ''
       });
+      setActivePenpal(detainee.penpal || '');
+      setCorrespondenceHistory(detainee.correspondenceHistory || []);
+      setEditingPenpal(false);
+      setPenpalDraft(detainee.penpal || '');
       setToastMessage(null);
     }
   }, [detainee]);
 
   if (!detainee) return null;
+
+  const formatShortDate = (val?: string | null) => {
+    if (!val) return null;
+    const s = String(val).trim();
+    const match = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : s;
+  };
+
+  const disabledPenpals = correspondenceHistory.filter(
+    item => Number(item.is_active ?? 1) === 0 && item.penpal && String(item.penpal).trim() !== ''
+  );
+
+  const handleSavePenpal = async (nextValue: string) => {
+    if (!detainee.id) return;
+    const cleaned = nextValue.trim();
+    setSavingField('penpal');
+    try {
+      await updateDetainee(detainee.id, { penpal: cleaned });
+      const refreshed = await getDetaineeDetail(detainee.id);
+      const corrList: CorrespondenceHistoryItem[] = Array.isArray(refreshed.correspondence)
+        ? (refreshed.correspondence as CorrespondenceHistoryItem[])
+        : [];
+      const activeRow = corrList.find(
+        c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
+      );
+      const resolvedPenpal = activeRow?.penpal || '';
+      setActivePenpal(resolvedPenpal);
+      setCorrespondenceHistory(corrList);
+      detainee.penpal = resolvedPenpal || undefined;
+      detainee.correspondenceHistory = corrList;
+      setEditingPenpal(false);
+      setPenpalDraft(resolvedPenpal);
+      setToastMessage(cleaned ? `✓ Penpal updated to "${cleaned}"` : '✓ Active penpal disabled and moved to history');
+      setTimeout(() => setToastMessage(null), 3500);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      setToastMessage(`⚠️ Failed to update penpal: ${e.message}`);
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      setSavingField(null);
+    }
+  };
 
   const handleOpenDatePicker = (key: 'book_date_gcj' | 'departure_date' | 'decision_date', label: string) => {
     if (!detainee.id) return;
@@ -281,14 +346,111 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
               <Text style={styles.sectionTitle}>✉️ Correspondence & Penpals</Text>
               <View style={styles.grid}>
                 <View style={styles.field}>
-                  <Text style={styles.label}>Penpal</Text>
-                  <Text style={styles.value}>{detainee.penpal || 'None'}</Text>
+                  <Text style={styles.label}>Active Penpal</Text>
+                  {editingPenpal ? (
+                    <View style={styles.penpalEditBox}>
+                      <TextInput
+                        style={styles.penpalInput}
+                        value={penpalDraft}
+                        onChangeText={setPenpalDraft}
+                        placeholder="Enter penpal name..."
+                        placeholderTextColor="#94a3b8"
+                        autoFocus
+                      />
+                      <View style={styles.penpalActionRow}>
+                        <TouchableOpacity
+                          style={styles.penpalSaveBtn}
+                          disabled={savingField === 'penpal'}
+                          onPress={() => handleSavePenpal(penpalDraft)}
+                        >
+                          {savingField === 'penpal' ? (
+                            <ActivityIndicator size="small" color="#ffffff" />
+                          ) : (
+                            <Text style={styles.penpalSaveBtnText}>Save</Text>
+                          )}
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.penpalCancelBtn}
+                          disabled={savingField === 'penpal'}
+                          onPress={() => {
+                            setEditingPenpal(false);
+                            setPenpalDraft(activePenpal);
+                          }}
+                        >
+                          <Text style={styles.penpalCancelBtnText}>Cancel</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.penpalValueRow}>
+                      <Text style={styles.value}>{activePenpal || 'None'}</Text>
+                      {Boolean(activePenpal) && (
+                        <View style={styles.activePill}>
+                          <Text style={styles.activePillText}>ACTIVE</Text>
+                        </View>
+                      )}
+                      {canEdit && Boolean(detainee.id) && (
+                        <View style={styles.penpalActionRow}>
+                          <TouchableOpacity
+                            style={styles.penpalEditBtn}
+                            disabled={savingField === 'penpal'}
+                            onPress={() => {
+                              setPenpalDraft(activePenpal);
+                              setEditingPenpal(true);
+                            }}
+                          >
+                            <Text style={styles.penpalEditBtnText}>
+                              {activePenpal ? '✏️ Change' : '➕ Assign'}
+                            </Text>
+                          </TouchableOpacity>
+                          {Boolean(activePenpal) && (
+                            <TouchableOpacity
+                              style={styles.penpalDisableBtn}
+                              disabled={savingField === 'penpal'}
+                              onPress={() => handleSavePenpal('')}
+                            >
+                              <Text style={styles.penpalDisableBtnText}>Disable</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  )}
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Location / Former Penpal Note</Text>
                   <Text style={styles.value}>{detainee.loc_note || 'None'}</Text>
                 </View>
               </View>
+
+              {disabledPenpals.length > 0 && (
+                <View style={styles.historyBox}>
+                  <Text style={styles.historyTitle}>
+                    Former / Disabled Penpal History ({disabledPenpals.length})
+                  </Text>
+                  {disabledPenpals.map((entry, idx) => {
+                    const start = formatShortDate(entry.assigned_at);
+                    const end = formatShortDate(entry.ended_at);
+                    return (
+                      <View key={String(entry.id ?? idx)} style={styles.historyRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.historyPenpalName}>{entry.penpal}</Text>
+                          {(start || end) && (
+                            <Text style={styles.historyDates}>
+                              {start ? `Assigned ${start}` : ''}
+                              {start && end ? ' • ' : ''}
+                              {end ? `Disabled ${end}` : ''}
+                            </Text>
+                          )}
+                        </View>
+                        <View style={styles.disabledPill}>
+                          <Text style={styles.disabledPillText}>DISABLED</Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
             </View>
 
             {/* Raw attributes preview if present */}
@@ -520,5 +682,139 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontWeight: '600',
     fontSize: 14,
+  },
+  penpalValueRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  penpalEditBox: {
+    marginTop: 4,
+    gap: 6,
+  },
+  penpalInput: {
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 13,
+    color: '#0f172a',
+    backgroundColor: '#f8fafc',
+  },
+  penpalActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  penpalEditBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  penpalEditBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#1d4ed8',
+  },
+  penpalDisableBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+  },
+  penpalDisableBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#b91c1c',
+  },
+  penpalSaveBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#2563eb',
+  },
+  penpalSaveBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  penpalCancelBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#f1f5f9',
+  },
+  penpalCancelBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  activePill: {
+    backgroundColor: '#dcfce7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  activePillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#166534',
+  },
+  historyBox: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    gap: 6,
+  },
+  historyTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  historyPenpalName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  historyDates: {
+    fontSize: 11,
+    color: '#94a3b8',
+    marginTop: 2,
+  },
+  disabledPill: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  disabledPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#64748b',
   },
 });

@@ -422,7 +422,13 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           .then((full) => {
             const latestStay = full.detentions?.[0];
             const latestLegal = full.legalProceedings?.[0];
-            const latestCorr = full.correspondence?.[0];
+            const corrList = Array.isArray(full.correspondence) ? full.correspondence : [];
+            const activeCorr = corrList.find(
+              (c: any) => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
+            );
+            const latestLocNoteCorr = corrList.find(
+              (c: any) => c.loc_note && String(c.loc_note).trim() !== ''
+            );
             setSelectedDetainee((prev) => {
               if (!prev || prev.id !== d.id) return prev;
               return {
@@ -438,8 +444,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 judge_ordered: latestLegal?.judge_ordered ?? prev.judge_ordered,
                 decision_date: latestLegal?.decision_date ?? prev.decision_date,
                 notes: latestLegal?.notes ?? prev.notes,
-                penpal: latestCorr?.penpal ?? prev.penpal,
-                loc_note: latestCorr?.loc_note ?? prev.loc_note
+                penpal: activeCorr?.penpal ?? '',
+                loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
+                correspondenceHistory: corrList
               };
             });
           })
