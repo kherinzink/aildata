@@ -1,14 +1,80 @@
-import { normalizeSpreadsheetRow, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
+import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
 import { runRetentionJob } from './src/retention';
 import { analyzeSpreadsheetRows, commitCuratedIngestion } from './src/deduplicator';
 import { recordAuditLog } from './src/auditLogger';
+import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
+import { getAnalyticsFilterOptions, runAnalyticsSummary, runAnalyticsDrilldown, ALLOWED_DIMENSIONS, PivotDimension } from './src/analytics';
+import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
 
 export interface Env {
   DB: D1Database;
   JWT_SECRET?: string;
+  ALLOW_LOCALHOST_CORS?: string;
 }
 
-const DEFAULT_JWT_SECRET = 'aildata_secure_edge_hmac_secret_2026_primary_key';
+const MIN_JWT_SECRET_LENGTH = 32;
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const DUMMY_PBKDF2_SALT = '00000000000000000000000000000000';
+const MAX_INGESTION_ROWS = 50000;
+const MAX_INGESTION_BODY_BYTES = 100 * 1024 * 1024; // 100 MB
+
+function getValidatedJwtSecret(env: Env): string | null {
+  if (typeof env.JWT_SECRET === 'string' && env.JWT_SECRET.length >= MIN_JWT_SECRET_LENGTH) {
+    return env.JWT_SECRET;
+  }
+  return null;
+}
+
+function parseBoundedInt(raw: string | null, fallback: number, min: number, max: number): number {
+  const parsed = Number.parseInt(raw ?? '', 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
+
+function parseUtcTimestampMs(raw: string | null | undefined): number | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  // SQLite datetime() emits "YYYY-MM-DD HH:MM:SS" in UTC without a timezone indicator
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+    ? trimmed.replace(' ', 'T') + 'Z'
+    : trimmed;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const enc = new TextEncoder();
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(value));
+  return Array.from(new Uint8Array(digest))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const aBytes = enc.encode(a);
+  const bBytes = enc.encode(b);
+  if (aBytes.length !== bBytes.length) {
+    // Still perform constant-time work so length mismatches do not short-circuit early
+    let dummy = 0;
+    for (let i = 0; i < aBytes.length; i++) {
+      dummy |= aBytes[i] ^ aBytes[i];
+    }
+    return dummy !== 0 && false;
+  }
+  const subtle = crypto.subtle as SubtleCrypto & {
+    timingSafeEqual?: (a: ArrayBufferView | ArrayBuffer, b: ArrayBufferView | ArrayBuffer) => boolean;
+  };
+  if (typeof subtle.timingSafeEqual === 'function') {
+    return subtle.timingSafeEqual(aBytes, bBytes);
+  }
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
 
 // Base64URL encoding/decoding utilities (standard Web Crypto compatible)
 function toBase64Url(bytes: Uint8Array): string {
@@ -69,7 +135,7 @@ async function hashPassword(password: string, salt: string = 'aildata_salt'): Pr
 }
 
 // Cryptographic HMAC-SHA256 Token Signing
-async function createSignedToken(payload: Record<string, any>, secret: string = DEFAULT_JWT_SECRET): Promise<string> {
+async function createSignedToken(payload: { id: string; email: string; role: string; status: string; tv: number; exp: number }, secret: string): Promise<string> {
   const enc = new TextEncoder();
   const payloadB64 = toBase64Url(enc.encode(JSON.stringify(payload)));
   const key = await crypto.subtle.importKey(
@@ -85,7 +151,7 @@ async function createSignedToken(payload: Record<string, any>, secret: string = 
 }
 
 // Cryptographic HMAC-SHA256 Token Verification
-async function verifySignedToken(token: string, secret: string = DEFAULT_JWT_SECRET): Promise<{ id: string; email: string; role: string } | null> {
+async function verifySignedToken(token: string, secret: string): Promise<{ id: string; email: string; role: string; tv: number; exp: number } | null> {
   try {
     const parts = token.split('.');
     if (parts.length !== 2) return null;
@@ -104,40 +170,77 @@ async function verifySignedToken(token: string, secret: string = DEFAULT_JWT_SEC
 
     const payloadJson = new TextDecoder().decode(fromBase64Url(payloadB64));
     const payload = JSON.parse(payloadJson);
-    if (payload.exp && payload.exp < Date.now()) return null;
+    if (
+      !payload ||
+      typeof payload.id !== 'string' ||
+      payload.id.length === 0 ||
+      typeof payload.exp !== 'number' ||
+      !Number.isFinite(payload.exp) ||
+      payload.exp <= Date.now() ||
+      typeof payload.tv !== 'number' ||
+      !Number.isInteger(payload.tv) ||
+      payload.tv < 1
+    ) {
+      return null;
+    }
     return payload;
   } catch {
     return null;
   }
 }
 
-// Extract and verify signed session token
-async function getAuthenticatedUser(request: Request, env: Env): Promise<{ id: string; email: string; role: string } | null> {
+// Extract, cryptographically verify, and validate session token against live D1 user state
+async function getAuthenticatedUser(request: Request, env: Env, jwtSecret: string): Promise<{ id: string; email: string; role: string } | null> {
   try {
     const authHeader = request.headers.get('Authorization');
     if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const token = authHeader.split(' ')[1];
-    const secret = env.JWT_SECRET || DEFAULT_JWT_SECRET;
-    return await verifySignedToken(token, secret);
+    const token = authHeader.slice(7).trim();
+    if (!token) return null;
+    const payload = await verifySignedToken(token, jwtSecret);
+    if (!payload) return null;
+
+    const dbUser = await env.DB.prepare(
+      'SELECT id, email, role, status, COALESCE(token_version, 1) as token_version FROM users WHERE id = ?'
+    ).bind(payload.id).first<{ id: string; email: string; role: string; status: string | null; token_version: number }>();
+
+    if (!dbUser) return null;
+    if ((dbUser.status || 'active') !== 'active') return null;
+    if (Number(dbUser.token_version) !== payload.tv) return null;
+
+    // Always enforce live DB role rather than trusting the token's cached role
+    return {
+      id: dbUser.id,
+      email: dbUser.email,
+      role: dbUser.role
+    };
   } catch {
     return null;
   }
 }
 
-// Strict Origin-Restricted CORS
-function getCorsHeaders(request: Request): Record<string, string> {
+// Strict Origin-Restricted CORS & Defensive Security Headers
+function getCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin');
-  const allowedOrigins = [
-    'https://aildata-web.pages.dev',
-    'http://localhost:8081',
-    'http://localhost:19006',
-    'http://localhost:3000'
-  ];
+  const allowLocalhost = env.ALLOW_LOCALHOST_CORS === 'true';
 
   let allowOrigin = 'https://aildata-web.pages.dev';
   if (origin) {
-    if (allowedOrigins.includes(origin) || origin.endsWith('.aildata-web.pages.dev')) {
-      allowOrigin = origin;
+    try {
+      const parsed = new URL(origin);
+      const isProdPages =
+        parsed.protocol === 'https:' &&
+        (parsed.hostname === 'aildata-web.pages.dev' || parsed.hostname.endsWith('.aildata-web.pages.dev'));
+      const isAllowedDevLocalhost =
+        allowLocalhost &&
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+        ['8081', '19006', '3000'].includes(parsed.port);
+
+      if (isProdPages || isAllowedDevLocalhost) {
+        allowOrigin = origin;
+      }
+    } catch {
+      // Malformed Origin header: keep default allowOrigin
     }
   }
 
@@ -148,7 +251,12 @@ function getCorsHeaders(request: Request): Record<string, string> {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
     'Pragma': 'no-cache',
-    'Expires': '0'
+    'Expires': '0',
+    'Vary': 'Origin',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
   };
 }
 
@@ -162,8 +270,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
-    const corsHeaders = getCorsHeaders(request);
-    const jwtSecret = env.JWT_SECRET || DEFAULT_JWT_SECRET;
+    const corsHeaders = getCorsHeaders(request, env);
 
     if (method === 'OPTIONS') {
       return new Response(null, { headers: corsHeaders });
@@ -191,7 +298,27 @@ export default {
   </div>
 </body>
 </html>`;
-      return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html;charset=UTF-8' } });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html;charset=UTF-8',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer',
+          'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+        }
+      });
+    }
+
+    // Fail closed if JWT_SECRET is missing or weak
+    const jwtSecret = getValidatedJwtSecret(env);
+    if (!jwtSecret) {
+      console.error('[SECURITY] JWT_SECRET is missing or shorter than 32 characters. Refusing API request.');
+      return new Response(
+        JSON.stringify({ error: 'Server authentication configuration error' }),
+        { status: 500, headers: corsHeaders }
+      );
     }
 
     try {
@@ -202,31 +329,38 @@ export default {
         return new Response(JSON.stringify({ needsSetup: totalUsers === 0 }), { status: 200, headers: corsHeaders });
       }
 
-      // 2. Auth: Login (Public with rate limiting & transparent salt upgrade)
+      // 2. Auth: Login (Public with rate limiting, timing mitigation & transparent salt upgrade)
       if (path === '/api/auth/login' && method === 'POST') {
         const body: any = await request.json();
-        const { email, password } = body;
+        const { email, password } = body || {};
 
-        if (!email || !password) {
+        if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
           return new Response(JSON.stringify({ error: 'Email and password are required' }), { status: 400, headers: corsHeaders });
         }
 
         const cleanEmail = email.toLowerCase().trim();
 
-        // Check brute-force lock
+        // Check brute-force lock using UTC timestamp parsing
         const lockRes: any = await env.DB.prepare(
           'SELECT attempt_count, locked_until FROM failed_logins WHERE identifier = ?'
         ).bind(cleanEmail).first();
 
-        if (lockRes && lockRes.locked_until && new Date(lockRes.locked_until).getTime() > Date.now()) {
-          const remainingMinutes = Math.max(1, Math.ceil((new Date(lockRes.locked_until).getTime() - Date.now()) / 60000));
+        const lockedUntilMs = parseUtcTimestampMs(lockRes?.locked_until);
+        const nowMs = Date.now();
+        if (lockedUntilMs !== null && lockedUntilMs > nowMs) {
+          const remainingMinutes = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
           return new Response(JSON.stringify({ 
             error: `Account temporarily locked due to too many failed attempts. Please try again in ${remainingMinutes} minute(s).` 
           }), { status: 429, headers: corsHeaders });
         }
 
+        // If a previous lock window has expired, reset prior attempt count so the user gets a fresh window
+        const priorAttempts = (lockedUntilMs !== null && lockedUntilMs <= nowMs)
+          ? 0
+          : Number(lockRes?.attempt_count || 0);
+
         const user: any = await env.DB.prepare(
-          'SELECT id, email, role, status, password_hash, salt FROM users WHERE email = ?'
+          'SELECT id, email, role, status, password_hash, salt, COALESCE(token_version, 1) as token_version FROM users WHERE email = ?'
         ).bind(cleanEmail).first();
 
         let passwordValid = false;
@@ -234,37 +368,51 @@ export default {
 
         if (user) {
           if (user.salt) {
-            // Modern format: unique per-user salt
+            // Modern format: unique per-user salt with constant-time comparison
             const hash = await hashPassword(password, user.salt);
-            passwordValid = (hash === user.password_hash);
+            passwordValid = timingSafeEqualHex(hash, String(user.password_hash || ''));
           } else {
-            // Backward-compatible check against legacy static salt
+            // Backward-compatible check against legacy static salt with constant-time comparison
             const legacyHash = await hashPassword(password, 'aildata_salt');
-            if (legacyHash === user.password_hash) {
+            if (timingSafeEqualHex(legacyHash, String(user.password_hash || ''))) {
               passwordValid = true;
               needsSaltUpgrade = true;
             }
           }
+        } else {
+          // Run dummy PBKDF2 work to equalize latency and prevent email-enumeration timing oracle
+          await hashPassword(password, DUMMY_PBKDF2_SALT);
         }
 
         if (!user || !passwordValid) {
           // Increment failed attempt counter
-          const attempts = (lockRes?.attempt_count || 0) + 1;
+          const attempts = priorAttempts + 1;
           if (attempts >= 5) {
+            const lockedUntilIso = new Date(Date.now() + 15 * 60000).toISOString();
             await env.DB.prepare(`
               INSERT INTO failed_logins (identifier, attempt_count, locked_until, last_attempt)
-              VALUES (?, ?, datetime('now', '+15 minutes'), CURRENT_TIMESTAMP)
+              VALUES (?, ?, ?, CURRENT_TIMESTAMP)
               ON CONFLICT(identifier) DO UPDATE SET
                 attempt_count = excluded.attempt_count,
                 locked_until = excluded.locked_until,
                 last_attempt = CURRENT_TIMESTAMP;
-            `).bind(cleanEmail, attempts).run();
+            `).bind(cleanEmail, attempts, lockedUntilIso).run();
+
+            await recordAuditLog(
+              env.DB,
+              { email: cleanEmail },
+              'ACCOUNT_LOCKED',
+              user?.id ?? null,
+              { attempts, lockedUntil: lockedUntilIso },
+              request
+            );
           } else {
             await env.DB.prepare(`
-              INSERT INTO failed_logins (identifier, attempt_count, last_attempt)
-              VALUES (?, ?, CURRENT_TIMESTAMP)
+              INSERT INTO failed_logins (identifier, attempt_count, locked_until, last_attempt)
+              VALUES (?, ?, NULL, CURRENT_TIMESTAMP)
               ON CONFLICT(identifier) DO UPDATE SET
                 attempt_count = excluded.attempt_count,
+                locked_until = NULL,
                 last_attempt = CURRENT_TIMESTAMP;
             `).bind(cleanEmail, attempts).run();
           }
@@ -297,9 +445,16 @@ export default {
 
         await recordAuditLog(env.DB, { id: user.id, email: user.email }, 'LOGIN_SUCCESS', user.id, null, request);
 
-        // Issue cryptographically signed HMAC token
+        // Issue cryptographically signed HMAC token (24h TTL, bound to live token_version)
         const token = await createSignedToken(
-          { id: user.id, email: user.email, role: user.role, status: user.status || 'active', exp: Date.now() + 86400000 * 7 },
+          {
+            id: user.id,
+            email: user.email,
+            role: user.role,
+            status: user.status || 'active',
+            tv: Number(user.token_version ?? 1),
+            exp: Date.now() + SESSION_TTL_MS
+          },
           jwtSecret
         );
 
@@ -312,7 +467,7 @@ export default {
 
       // 3. Auth: Register (Admin only, except when 0 users exist to bootstrap initial admin)
       if (path === '/api/auth/register' && method === 'POST') {
-        const caller = await getAuthenticatedUser(request, env);
+        const caller = await getAuthenticatedUser(request, env, jwtSecret);
         
         // Count existing users
         const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM users').first<{ count: number }>();
@@ -327,12 +482,17 @@ export default {
         }
 
         const body: any = await request.json();
-        const { email, password, role } = body;
+        const { email, password, role } = body || {};
 
-        if (!email || !password) {
+        if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
           return new Response(JSON.stringify({ error: 'Email and password are required' }), { status: 400, headers: corsHeaders });
         }
 
+        if (password.length < 8) {
+          return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
+        }
+
+        const cleanEmail = email.toLowerCase().trim();
         const assignedRole = totalUsers === 0 ? 'admin' : ((role === 'admin' || role === 'analyst') ? role : 'viewer');
         const userId = 'usr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
         const salt = generateSalt();
@@ -340,22 +500,22 @@ export default {
 
         try {
           await env.DB.prepare(
-            'INSERT INTO users (id, email, password_hash, salt, role, status) VALUES (?, ?, ?, ?, ?, ?)'
-          ).bind(userId, email.toLowerCase().trim(), passwordHash, salt, assignedRole, 'active').run();
+            'INSERT INTO users (id, email, password_hash, salt, role, status, token_version) VALUES (?, ?, ?, ?, ?, ?, 1)'
+          ).bind(userId, cleanEmail, passwordHash, salt, assignedRole, 'active').run();
 
           await recordAuditLog(
             env.DB, 
-            totalUsers === 0 ? { id: userId, email: email.toLowerCase().trim() } : caller, 
+            totalUsers === 0 ? { id: userId, email: cleanEmail } : caller, 
             'USER_REGISTERED', 
             userId, 
-            { email: email.toLowerCase().trim(), role: assignedRole }, 
+            { email: cleanEmail, role: assignedRole }, 
             request
           );
 
           // Only issue an auto-login token if this was first-time setup (0 existing users)
           const token = totalUsers === 0
             ? await createSignedToken(
-                { id: userId, email: email.toLowerCase().trim(), role: assignedRole, status: 'active', exp: Date.now() + 86400000 * 7 },
+                { id: userId, email: cleanEmail, role: assignedRole, status: 'active', tv: 1, exp: Date.now() + SESSION_TTL_MS },
                 jwtSecret
               )
             : undefined;
@@ -363,7 +523,7 @@ export default {
           return new Response(JSON.stringify({ 
             success: true, 
             token, 
-            user: { id: userId, email: email.toLowerCase().trim(), role: assignedRole, status: 'active' } 
+            user: { id: userId, email: cleanEmail, role: assignedRole, status: 'active' } 
           }), { status: 201, headers: corsHeaders });
         } catch (err: any) {
           return new Response(JSON.stringify({ error: 'Email already registered or invalid data' }), { status: 400, headers: corsHeaders });
@@ -372,20 +532,22 @@ export default {
 
       // 4. Auth: Validate Invite Token (Public)
       if (path.startsWith('/api/auth/invite/') && method === 'GET') {
-        const token = path.split('/api/auth/invite/')[1];
-        if (!token) {
+        const rawToken = decodeURIComponent(path.slice('/api/auth/invite/'.length)).trim();
+        if (!rawToken) {
           return new Response(JSON.stringify({ valid: false, error: 'Invite token is required' }), { status: 400, headers: corsHeaders });
         }
 
+        const tokenHash = await sha256Hex(rawToken);
         const user: any = await env.DB.prepare(
           'SELECT email, role, invite_expires_at FROM users WHERE invite_token = ? AND password_hash = ?'
-        ).bind(token, 'PENDING_ACTIVATION').first();
+        ).bind(tokenHash, 'PENDING_ACTIVATION').first();
 
         if (!user) {
           return new Response(JSON.stringify({ valid: false, error: 'Invalid or already activated invitation link' }), { status: 404, headers: corsHeaders });
         }
 
-        if (new Date(user.invite_expires_at).getTime() < Date.now()) {
+        const expiresMs = parseUtcTimestampMs(user.invite_expires_at);
+        if (expiresMs === null || expiresMs < Date.now()) {
           return new Response(JSON.stringify({ valid: false, error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
@@ -395,9 +557,9 @@ export default {
       // 5. Auth: Activate Account (Public - user sets their own password)
       if (path === '/api/auth/activate' && method === 'POST') {
         const body: any = await request.json();
-        const { token, password } = body;
+        const { token, password } = body || {};
 
-        if (!token || !password) {
+        if (typeof token !== 'string' || !token.trim() || typeof password !== 'string' || !password) {
           return new Response(JSON.stringify({ error: 'Token and password are required' }), { status: 400, headers: corsHeaders });
         }
 
@@ -405,28 +567,31 @@ export default {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
+        const tokenHash = await sha256Hex(token.trim());
         const user: any = await env.DB.prepare(
-          'SELECT id, email, role, invite_expires_at FROM users WHERE invite_token = ? AND password_hash = ?'
-        ).bind(token, 'PENDING_ACTIVATION').first();
+          'SELECT id, email, role, invite_expires_at, COALESCE(token_version, 1) as token_version FROM users WHERE invite_token = ? AND password_hash = ?'
+        ).bind(tokenHash, 'PENDING_ACTIVATION').first();
 
         if (!user) {
           return new Response(JSON.stringify({ error: 'Invalid or already activated invitation link' }), { status: 400, headers: corsHeaders });
         }
 
-        if (new Date(user.invite_expires_at).getTime() < Date.now()) {
+        const expiresMs = parseUtcTimestampMs(user.invite_expires_at);
+        if (expiresMs === null || expiresMs < Date.now()) {
           return new Response(JSON.stringify({ error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
+        const nextTokenVersion = Number(user.token_version ?? 1) + 1;
         const salt = generateSalt();
         const passwordHash = await hashPassword(password, salt);
         await env.DB.prepare(
-          'UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL, status = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?'
-        ).bind(passwordHash, salt, 'active', user.id).run();
+          'UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL, status = ?, token_version = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?'
+        ).bind(passwordHash, salt, 'active', nextTokenVersion, user.id).run();
 
         await recordAuditLog(env.DB, { id: user.id, email: user.email }, 'USER_ACTIVATED', user.id, null, request);
 
         const sessionToken = await createSignedToken(
-          { id: user.id, email: user.email, role: user.role, status: 'active', exp: Date.now() + 86400000 * 7 },
+          { id: user.id, email: user.email, role: user.role, status: 'active', tv: nextTokenVersion, exp: Date.now() + SESSION_TTL_MS },
           jwtSecret
         );
 
@@ -438,7 +603,7 @@ export default {
       }
 
       // Authentication checkpoint for all protected /api endpoints
-      const authUser = await getAuthenticatedUser(request, env);
+      const authUser = await getAuthenticatedUser(request, env, jwtSecret);
       if (!authUser) {
         return new Response(JSON.stringify({ error: 'Unauthorized: Session missing, invalid, or expired' }), { status: 401, headers: corsHeaders });
       }
@@ -450,9 +615,9 @@ export default {
         }
 
         const body: any = await request.json();
-        const { email, role } = body;
+        const { email, role } = body || {};
 
-        if (!email) {
+        if (typeof email !== 'string' || !email.trim()) {
           return new Response(JSON.stringify({ error: 'Email is required' }), { status: 400, headers: corsHeaders });
         }
 
@@ -465,18 +630,19 @@ export default {
         }
 
         const inviteToken = 'inv_' + crypto.randomUUID().replace(/-/g, '');
+        const inviteTokenHash = await sha256Hex(inviteToken);
         const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
         const newUserId = 'usr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
 
         const targetId = existing ? existing.id : newUserId;
         if (existing) {
           await env.DB.prepare(
-            'UPDATE users SET role = ?, invite_token = ?, invite_expires_at = ? WHERE id = ?'
-          ).bind(assignedRole, inviteToken, expiresAt, existing.id).run();
+            'UPDATE users SET role = ?, invite_token = ?, invite_expires_at = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?'
+          ).bind(assignedRole, inviteTokenHash, expiresAt, existing.id).run();
         } else {
           await env.DB.prepare(
-            'INSERT INTO users (id, email, password_hash, role, invite_token, invite_expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)'
-          ).bind(targetId, cleanEmail, 'PENDING_ACTIVATION', assignedRole, inviteToken, expiresAt).run();
+            'INSERT INTO users (id, email, password_hash, role, invite_token, invite_expires_at, token_version, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
+          ).bind(targetId, cleanEmail, 'PENDING_ACTIVATION', assignedRole, inviteTokenHash, expiresAt).run();
         }
 
         await recordAuditLog(env.DB, authUser, 'USER_INVITED', targetId, { email: cleanEmail, role: assignedRole }, request);
@@ -527,8 +693,8 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
 
-        const limit = parseInt(url.searchParams.get('limit') || '100', 10);
-        const offset = parseInt(url.searchParams.get('offset') || '0', 10);
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 500);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
         const actionFilter = url.searchParams.get('action');
 
         let query = 'SELECT id, actor_id, actor_email, action, target_id, metadata, ip_address, created_at FROM audit_logs';
@@ -582,7 +748,7 @@ export default {
           }
         }
 
-        await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(newRole, userId).run();
+        await env.DB.prepare('UPDATE users SET role = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?').bind(newRole, userId).run();
         await recordAuditLog(env.DB, authUser, 'ROLE_CHANGED', userId, { field: 'role', before: targetUser.role, after: newRole, previousRole: targetUser.role, newRole }, request);
 
         return new Response(JSON.stringify({ 
@@ -623,7 +789,7 @@ export default {
           }
         }
 
-        await env.DB.prepare('UPDATE users SET status = ? WHERE id = ?').bind(newStatus, userId).run();
+        await env.DB.prepare('UPDATE users SET status = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?').bind(newStatus, userId).run();
         await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, { field: 'status', before: targetUser.status, after: newStatus, previousStatus: targetUser.status, newStatus }, request);
 
         return new Response(JSON.stringify({ 
@@ -645,6 +811,7 @@ export default {
         }
 
         await env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)').bind(targetUser.email).run();
+        await recordAuditLog(env.DB, authUser, 'ACCOUNT_UNLOCKED', userId, { email: targetUser.email }, request);
 
         return new Response(JSON.stringify({ 
           success: true, 
@@ -665,14 +832,17 @@ export default {
         }
 
         const inviteToken = 'inv_' + crypto.randomUUID().replace(/-/g, '');
+        const inviteTokenHash = await sha256Hex(inviteToken);
         const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
 
         await env.DB.batch([
-          env.DB.prepare('UPDATE users SET password_hash = ?, invite_token = ?, invite_expires_at = ? WHERE id = ?')
-            .bind('PENDING_ACTIVATION', inviteToken, expiresAt, userId),
+          env.DB.prepare('UPDATE users SET password_hash = ?, invite_token = ?, invite_expires_at = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?')
+            .bind('PENDING_ACTIVATION', inviteTokenHash, expiresAt, userId),
           env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)')
             .bind(targetUser.email)
         ]);
+
+        await recordAuditLog(env.DB, authUser, 'INVITE_RESET', userId, { email: targetUser.email, role: targetUser.role, expiresAt }, request);
 
         return new Response(JSON.stringify({ 
           success: true, 
@@ -691,9 +861,9 @@ export default {
 
         const userId = path.split('/api/admin/users/')[1].replace('/password', '');
         const body: any = await request.json();
-        const { password } = body;
+        const { password } = body || {};
 
-        if (!password || password.length < 8) {
+        if (typeof password !== 'string' || password.length < 8) {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
@@ -706,11 +876,13 @@ export default {
         const passwordHash = await hashPassword(password, salt);
 
         await env.DB.batch([
-          env.DB.prepare('UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL WHERE id = ?')
+          env.DB.prepare('UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?')
             .bind(passwordHash, salt, userId),
           env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)')
             .bind(targetUser.email)
         ]);
+
+        await recordAuditLog(env.DB, authUser, 'PASSWORD_RESET', userId, { email: targetUser.email }, request);
 
         return new Response(JSON.stringify({ 
           success: true, 
@@ -752,24 +924,33 @@ export default {
           env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)').bind(targetUser.email)
         ]);
 
+        await recordAuditLog(env.DB, authUser, 'USER_DELETED', userId, { email: targetUser.email, role: targetUser.role }, request);
+
         return new Response(JSON.stringify({ 
           success: true, 
           message: `User ${targetUser.email} has been permanently deleted.` 
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 7. Dynamic Records: Get All or by Category (Viewer+)
+      // 7. Dynamic Records: Get Raw Staging Snapshots (Analyst+ only, bounded pagination)
       if (path === '/api/records' && method === 'GET') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Raw staging records require analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
         const category = url.searchParams.get('category');
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 500);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+
         let query = 'SELECT id, category, data_json as dataJson, created_at as createdAt, updated_at as updatedAt FROM dynamic_records';
         let stmt;
 
         if (category) {
-          query += ' WHERE category = ? ORDER BY created_at DESC;';
-          stmt = env.DB.prepare(query).bind(category);
+          query += ' WHERE category = ? ORDER BY created_at DESC LIMIT ? OFFSET ?;';
+          stmt = env.DB.prepare(query).bind(category, limit, offset);
         } else {
-          query += ' ORDER BY created_at DESC;';
-          stmt = env.DB.prepare(query);
+          query += ' ORDER BY created_at DESC LIMIT ? OFFSET ?;';
+          stmt = env.DB.prepare(query).bind(limit, offset);
         }
 
         const { results } = await stmt.all();
@@ -806,64 +987,142 @@ export default {
 
       // 8. Detainees: Get Normalized Detainees list with latest detention summary (Viewer+)
       if (path === '/api/detainees' && method === 'GET') {
-        const limitParam = url.searchParams.get('limit');
-        const limit = limitParam ? Math.min(parseInt(limitParam, 10), 1000) : 100;
-        const offset = parseInt(url.searchParams.get('offset') || '0', 10);
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 1000);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
         const search = url.searchParams.get('search')?.toLowerCase().trim();
         const sortBy = url.searchParams.get('sortBy');
         const sortOrder = url.searchParams.get('sortOrder')?.toLowerCase() === 'asc' ? 'ASC' : 'DESC';
 
+        const today = new Date().toISOString().split('T')[0];
+
         const validSortColumns: Record<string, string> = {
           name: 'd.name',
           jacket_number: 'd.jacket_number',
+          ice_case_number: 'd.ice_case_number',
           country: 'd.country',
           age: 'd.age',
+          race: 'd.race',
           sex: 'd.sex',
           book_date_gcj: 'dt.book_date_gcj',
-          departure_date: 'dt.departure_date',
-          delivering_agency: 'dt.delivering_agency',
+          departure_date: `CASE WHEN dt.departure_date IS NULL OR TRIM(dt.departure_date) = '' OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current') THEN '9999-12-31' ELSE dt.departure_date END`,
+          days_in_gcj: 'days_in_gcj',
+          cell: 'dt.cell',
+          days_prior_facility: 'dt.days_prior_facility',
+          came_from: 'f_from.name',
+          sent_to: 'f_to.name',
+          delivering_agency: 'a.name',
+          stay_count: 'stay_count',
           charges: 'charges_summary',
           judge_ordered: 'judge_ordered',
+          decision_date: 'decision_date',
+          day_wait: 'day_wait',
+          habeas_notes: 'habeas_notes',
           penpal: 'penpal',
+          loc_note: 'loc_note',
           created_at: 'd.created_at'
         };
 
-        const sortCol = sortBy && validSortColumns[sortBy] ? validSortColumns[sortBy] : 'd.created_at';
+        const sortCol = sortBy && Object.prototype.hasOwnProperty.call(validSortColumns, sortBy)
+          ? validSortColumns[sortBy]
+          : 'd.created_at';
 
-        let query = `
-          SELECT 
-            d.id, d.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
-            dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.delivering_agency,
-            (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) as charge_count,
-            (SELECT GROUP_CONCAT(c.charge_description, '; ') FROM charges c WHERE c.detention_id = dt.id) as charges_summary,
-            (SELECT judge_ordered FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) as judge_ordered,
-            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id LIMIT 1) as penpal
+        const fromJoins = `
           FROM detainees d
           LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
             SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
           )
+          LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
         `;
 
-        let countQuery = `SELECT COUNT(*) as total FROM detainees d`;
-        let countStmt;
+        let query = `
+          SELECT 
+            d.id, d.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
+            dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
+            f_from.name as came_from, f_to.name as sent_to, f_to.name as sent_to_note,
+            a.name as delivering_agency,
+            (SELECT COUNT(*) FROM detentions d2 WHERE d2.detainee_id = d.id) as stay_count,
+            CASE
+              WHEN dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+              THEN CAST(
+                MAX(0, julianday(
+                  CASE
+                    WHEN dt.departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                    THEN substr(dt.departure_date, 1, 10)
+                    ELSE ?
+                  END
+                ) - julianday(substr(dt.book_date_gcj, 1, 10)))
+                AS INTEGER
+              )
+              ELSE NULL
+            END as days_in_gcj,
+            (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) as charge_count,
+            (SELECT GROUP_CONCAT(c.charge_description, '; ') FROM charges c WHERE c.detention_id = dt.id) as charges_summary,
+            (SELECT judge_ordered FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) as judge_ordered,
+            (SELECT decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) as decision_date,
+            CASE
+              WHEN dt.departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+               AND (SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+              THEN CAST(
+                MAX(0, julianday(substr(dt.departure_date, 1, 10)) - julianday(substr((SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1), 1, 10)))
+                AS INTEGER
+              )
+              ELSE NULL
+            END as day_wait,
+            (SELECT h.notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL LIMIT 1) as habeas_notes,
+            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id LIMIT 1) as penpal,
+            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id LIMIT 1) as loc_note
+          ${fromJoins}
+        `;
+
+        let searchWhere = '';
+        const searchParams: string[] = [];
         if (search) {
-          countQuery += ` WHERE LOWER(d.name) LIKE ? OR d.jacket_number LIKE ? OR d.ice_case_number LIKE ? OR LOWER(d.country) LIKE ?`;
-          countStmt = env.DB.prepare(countQuery).bind(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
-        } else {
-          countStmt = env.DB.prepare(countQuery);
+          const likePattern = `%${search}%`;
+          const clauses = [
+            `LOWER(COALESCE(d.name, '')) LIKE ?`,
+            `LOWER(COALESCE(d.jacket_number, '')) LIKE ?`,
+            `LOWER(COALESCE(d.ice_case_number, '')) LIKE ?`,
+            `LOWER(COALESCE(d.country, '')) LIKE ?`,
+            `LOWER(COALESCE(d.age, '')) LIKE ?`,
+            `LOWER(COALESCE(d.race, '')) LIKE ?`,
+            `LOWER(COALESCE(d.sex, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.book_date_gcj, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.departure_date, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.cell, '')) LIKE ?`,
+            `CAST(COALESCE(dt.days_prior_facility, '') AS TEXT) LIKE ?`,
+            `LOWER(COALESCE(f_from.name, '')) LIKE ?`,
+            `LOWER(COALESCE(f_to.name, '')) LIKE ?`,
+            `LOWER(COALESCE(a.name, '')) LIKE ?`,
+            `EXISTS (SELECT 1 FROM charges c WHERE c.detention_id = dt.id AND LOWER(COALESCE(c.charge_description, '')) LIKE ?)`,
+            `EXISTS (SELECT 1 FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND (LOWER(COALESCE(lp.judge_ordered, '')) LIKE ? OR LOWER(COALESCE(lp.decision_date, '')) LIKE ? OR LOWER(COALESCE(h.notes, '')) LIKE ?))`,
+            `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
+          ];
+          for (let i = 0; i < 20; i++) searchParams.push(likePattern);
+
+          // Also match displayed "In Custody" label when user searches for "in custody" / "custody"
+          if ('in custody'.includes(search)) {
+            clauses.push(`(dt.departure_date IS NULL OR TRIM(dt.departure_date) = '' OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current'))`);
+          }
+
+          searchWhere = ` WHERE ${clauses.join(' OR ')}`;
         }
+
+        const countQuery = search
+          ? `SELECT COUNT(*) as total ${fromJoins} ${searchWhere};`
+          : `SELECT COUNT(*) as total FROM detainees d;`;
+        const countStmt = search
+          ? env.DB.prepare(countQuery).bind(...searchParams)
+          : env.DB.prepare(countQuery);
         const countRes = await countStmt.first<{ total: number }>();
         const total = countRes?.total || 0;
 
-        let stmt;
-        if (search) {
-          query += ` WHERE LOWER(d.name) LIKE ? OR d.jacket_number LIKE ? OR d.ice_case_number LIKE ? OR LOWER(d.country) LIKE ?`;
-          query += ` ORDER BY ${sortCol} ${sortOrder}, d.created_at DESC LIMIT ? OFFSET ?;`;
-          stmt = env.DB.prepare(query).bind(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, limit, offset);
-        } else {
-          query += ` ORDER BY ${sortCol} ${sortOrder}, d.created_at DESC LIMIT ? OFFSET ?;`;
-          stmt = env.DB.prepare(query).bind(limit, offset);
-        }
+        const secondaryOrder = sortBy === 'departure_date' ? 'days_in_gcj DESC, d.created_at DESC' : 'd.created_at DESC';
+        query += `${searchWhere} ORDER BY ${sortCol} ${sortOrder}, ${secondaryOrder} LIMIT ? OFFSET ?;`;
+        const stmt = search
+          ? env.DB.prepare(query).bind(today, ...searchParams, limit, offset)
+          : env.DB.prepare(query).bind(today, limit, offset);
 
         const { results } = await stmt.all();
         return new Response(JSON.stringify({ results, total }), { status: 200, headers: corsHeaders });
@@ -887,9 +1146,21 @@ export default {
         // Optional high-assurance logging for sensitive detainee record access
         await recordAuditLog(env.DB, authUser, 'SENSITIVE_RECORD_ACCESSED', detaineeId, { detaineeId }, request);
 
-        const detentions = (await env.DB.prepare(
-          'SELECT * FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC'
-        ).bind(detaineeId).all()).results || [];
+        const detentions = (await env.DB.prepare(`
+          SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+                 dt.days_prior_facility,
+                 f_from.name AS came_from,
+                 f_to.name AS sent_to,
+                 f_to.name AS sent_to_note,
+                 a.name AS delivering_agency,
+                 dt.created_at
+          FROM detentions dt
+          LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          WHERE dt.detainee_id = ?
+          ORDER BY dt.book_date_gcj DESC
+        `).bind(detaineeId).all()).results || [];
 
         const detentionIds = detentions.map((d: any) => d.id);
         let charges: any[] = [];
@@ -902,7 +1173,10 @@ export default {
           ).bind(...detentionIds).all()).results || [];
 
           legalProceedings = (await env.DB.prepare(
-            `SELECT * FROM legal_proceedings WHERE detention_id IN (${placeholders})`
+            `SELECT lp.*, h.notes AS notes
+             FROM legal_proceedings lp
+             LEFT JOIN habeas h ON h.id = lp.habeus_id
+             WHERE lp.detention_id IN (${placeholders})`
           ).bind(...detentionIds).all()).results || [];
         }
 
@@ -940,17 +1214,43 @@ export default {
         }
 
         let targetDetentionId = body.detention_id;
-        if (!targetDetentionId) {
+        if (targetDetentionId) {
+          const ownedStay = await env.DB.prepare(
+            'SELECT id FROM detentions WHERE id = ? AND detainee_id = ?'
+          ).bind(targetDetentionId, detaineeId).first<{ id: string }>();
+          if (!ownedStay) {
+            return new Response(
+              JSON.stringify({ error: 'Detention record not found for this detainee' }),
+              { status: 404, headers: corsHeaders }
+            );
+          }
+        } else {
           const latestStay = await env.DB.prepare(
             'SELECT * FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC, created_at DESC LIMIT 1'
           ).bind(detaineeId).first<any>();
           targetDetentionId = latestStay?.id;
         }
 
-        const existingDetention = targetDetentionId ? await env.DB.prepare('SELECT * FROM detentions WHERE id = ?').bind(targetDetentionId).first<any>() : null;
+        const existingDetention = targetDetentionId
+          ? await env.DB.prepare(`
+              SELECT dt.id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
+                     f_from.name AS came_from,
+                     f_to.name AS sent_to,
+                     a.name AS delivering_agency
+              FROM detentions dt
+              LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+              LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+              LEFT JOIN agencies a ON a.id = dt.delivering_agency
+              WHERE dt.id = ?
+            `).bind(targetDetentionId).first<any>()
+          : null;
         const existingCharges = targetDetentionId ? (await env.DB.prepare('SELECT charge_description FROM charges WHERE detention_id = ?').bind(targetDetentionId).all()).results?.map((c: any) => c.charge_description) || [] : [];
-        const existingCorr = await env.DB.prepare('SELECT penpal FROM correspondence WHERE detainee_id = ? LIMIT 1').bind(detaineeId).first<any>();
-        const existingProc = await env.DB.prepare('SELECT lp.decision_date, lp.judge_ordered FROM legal_proceedings lp JOIN detentions d ON lp.detention_id = d.id WHERE d.detainee_id = ? LIMIT 1').bind(detaineeId).first<any>();
+        const existingCorr = await env.DB.prepare('SELECT id, penpal, loc_note FROM correspondence WHERE detainee_id = ? LIMIT 1').bind(detaineeId).first<any>();
+        const existingProc = targetDetentionId
+          ? await env.DB.prepare(
+              'SELECT lp.id, lp.habeus_id, lp.decision_date, lp.judge_ordered, h.notes as habeas_notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = ? LIMIT 1'
+            ).bind(targetDetentionId).first<any>()
+          : null;
 
         const diffs: { field: string; before: any; after: any }[] = [];
 
@@ -970,7 +1270,13 @@ export default {
         for (const [key, col] of Object.entries(detaineeFields)) {
           if (body[key] !== undefined) {
             changedFields.push(key);
-            const newVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
+            const rawVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
+            let newVal: string | null = rawVal;
+            if (col === 'country') {
+              newVal = normalizeCountry(rawVal) ?? null;
+            } else if (col === 'ice_case_number') {
+              newVal = normalizeIceCaseNumber(rawVal) ?? null;
+            }
             const oldVal = existingDetainee[col] ?? null;
             if (String(oldVal ?? '') !== String(newVal ?? '')) {
               diffs.push({ field: key, before: oldVal, after: newVal });
@@ -995,6 +1301,9 @@ export default {
           book_date_gcj: 'book_date_gcj',
           departure_date: 'departure_date',
           cell: 'cell',
+          days_prior_facility: 'days_prior_facility',
+          came_from: 'came_from',
+          sent_to: 'sent_to',
           delivering_agency: 'delivering_agency'
         };
 
@@ -1010,22 +1319,38 @@ export default {
               for (const [key, col] of Object.entries(detentionFields)) {
                 if (body[key] !== undefined) {
                   changedFields.push(`detention_${key}`);
-                  const newVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
+                  const rawNewVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
+                  let newVal: string | number | null = rawNewVal;
+                  if ((col === 'book_date_gcj' || col === 'departure_date') && rawNewVal) {
+                    newVal = normalizeDateString(rawNewVal);
+                  } else if (col === 'days_prior_facility') {
+                    newVal = parseOptionalInt(rawNewVal);
+                  } else if (col === 'came_from' || col === 'sent_to') {
+                    newVal = normalizeFacilityName(rawNewVal) ?? null;
+                  } else if (col === 'delivering_agency') {
+                    newVal = normalizeAgencyName(rawNewVal) ?? null;
+                  }
                   const oldVal = existingDetention ? existingDetention[col] ?? null : null;
                   if (String(oldVal ?? '') !== String(newVal ?? '')) {
                     diffs.push({ field: `detention_${key}`, before: oldVal, after: newVal });
                   }
                   detentionUpdates.push(`${col} = ?`);
-                  detentionParams.push(newVal);
+                  if (col === 'delivering_agency') {
+                    detentionParams.push(await resolveSingleLookupId(env.DB, 'agencies', newVal ? String(newVal) : null));
+                  } else if (col === 'came_from' || col === 'sent_to') {
+                    detentionParams.push(await resolveSingleLookupId(env.DB, 'facilities', newVal ? String(newVal) : null));
+                  } else {
+                    detentionParams.push(newVal);
+                  }
                 }
               }
 
               if (detentionUpdates.length > 0) {
                 detentionEdited = true;
-                detentionParams.push(targetDetentionId);
+                detentionParams.push(targetDetentionId, detaineeId);
                 statements.push(
                   env.DB.prepare(
-                    `UPDATE detentions SET ${detentionUpdates.join(', ')} WHERE id = ?`
+                    `UPDATE detentions SET ${detentionUpdates.join(', ')} WHERE id = ? AND detainee_id = ?`
                   ).bind(...detentionParams)
                 );
               }
@@ -1057,90 +1382,146 @@ export default {
           }
         }
 
-        // 3. Correspondence (penpal) updates
-        if (body.penpal !== undefined) {
-          changedFields.push('penpal');
-          const penpalVal = body.penpal !== null && String(body.penpal).trim() !== '' ? String(body.penpal).trim() : null;
-          const oldPenpal = existingCorr?.penpal || null;
-          if (String(oldPenpal ?? '') !== String(penpalVal ?? '')) {
-            diffs.push({ field: 'penpal', before: oldPenpal, after: penpalVal });
+        let correspondenceModified = false;
+        // 3. Correspondence (penpal & loc_note) updates
+        const hasPenpal = body.penpal !== undefined;
+        const hasLocNote = body.loc_note !== undefined;
+        if (hasPenpal || hasLocNote) {
+          correspondenceModified = true;
+          const corrUpdates: string[] = [];
+          const corrParams: any[] = [];
+          let nextPenpal: string | null = existingCorr?.penpal ?? null;
+          let nextLocNote: string | null = existingCorr?.loc_note ?? null;
+
+          if (hasPenpal) {
+            changedFields.push('penpal');
+            nextPenpal = normalizePenpal(body.penpal) ?? null;
+            const oldPenpal = existingCorr?.penpal || null;
+            if (String(oldPenpal ?? '') !== String(nextPenpal ?? '')) {
+              diffs.push({ field: 'penpal', before: oldPenpal, after: nextPenpal });
+            }
+            corrUpdates.push('penpal = ?');
+            corrParams.push(nextPenpal);
           }
 
-          const existingCorrRecord = await env.DB.prepare(
-            'SELECT id FROM correspondence WHERE detainee_id = ? LIMIT 1'
-          ).bind(detaineeId).first<{ id: number }>();
+          if (hasLocNote) {
+            changedFields.push('loc_note');
+            nextLocNote = normalizeLocNote(body.loc_note) ?? null;
+            const oldLocNote = existingCorr?.loc_note || null;
+            if (String(oldLocNote ?? '') !== String(nextLocNote ?? '')) {
+              diffs.push({ field: 'loc_note', before: oldLocNote, after: nextLocNote });
+            }
+            corrUpdates.push('loc_note = ?');
+            corrParams.push(nextLocNote);
+          }
 
-          if (existingCorrRecord) {
+          if (existingCorr?.id) {
+            corrParams.push(existingCorr.id, detaineeId);
             statements.push(
-              env.DB.prepare('UPDATE correspondence SET penpal = ? WHERE detainee_id = ?').bind(penpalVal, detaineeId)
+              env.DB.prepare(
+                `UPDATE correspondence SET ${corrUpdates.join(', ')} WHERE id = ? AND detainee_id = ?`
+              ).bind(...corrParams)
             );
-          } else if (penpalVal) {
+          } else if (nextPenpal !== null || nextLocNote !== null) {
             statements.push(
-              env.DB.prepare('INSERT INTO correspondence (detainee_id, penpal) VALUES (?, ?)').bind(detaineeId, penpalVal)
+              env.DB.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
+                detaineeId,
+                nextPenpal,
+                nextLocNote
+              )
             );
           }
         }
 
         let legalModified = false;
-        // 4. Legal Proceedings (decision_date) updates
-        if (body.decision_date !== undefined) {
-          changedFields.push('decision_date');
+        // 4–6. Legal Proceedings (decision_date, judge_ordered, habeas_notes) scoped strictly to targetDetentionId
+        const hasDecisionDate = body.decision_date !== undefined;
+        const hasJudgeOrdered = body.judge_ordered !== undefined;
+        const hasHabeasNotes = body.habeas_notes !== undefined;
+
+        if ((hasDecisionDate || hasJudgeOrdered || hasHabeasNotes) && targetDetentionId) {
           legalModified = true;
-          const decVal = body.decision_date !== null && String(body.decision_date).trim() !== '' ? String(body.decision_date).trim() : null;
-          const oldDec = existingProc?.decision_date || null;
-          if (String(oldDec ?? '') !== String(decVal ?? '')) {
-            diffs.push({ field: 'decision_date', before: oldDec, after: decVal });
+          const lpUpdates: string[] = [];
+          const lpParams: any[] = [];
+          let nextDecisionDate: string | null = existingProc?.decision_date ?? null;
+          let nextJudgeOrdered: string | null = existingProc?.judge_ordered ?? null;
+          let nextHabeusId: number | null = existingProc?.habeus_id ?? null;
+
+          if (hasDecisionDate) {
+            changedFields.push('decision_date');
+            const rawDecVal = body.decision_date !== null && String(body.decision_date).trim() !== '' ? String(body.decision_date).trim() : null;
+            nextDecisionDate = rawDecVal ? normalizeStrictDateString(rawDecVal) : null;
+            const oldDec = existingProc?.decision_date || null;
+            if (String(oldDec ?? '') !== String(nextDecisionDate ?? '')) {
+              diffs.push({ field: 'decision_date', before: oldDec, after: nextDecisionDate });
+            }
+            lpUpdates.push('decision_date = ?');
+            lpParams.push(nextDecisionDate);
           }
 
-          const existingProcRecord = await env.DB.prepare(
-            'SELECT lp.id FROM legal_proceedings lp JOIN detentions d ON lp.detention_id = d.id WHERE d.detainee_id = ? LIMIT 1'
-          ).bind(detaineeId).first<{ id: number }>();
+          if (hasJudgeOrdered) {
+            changedFields.push('judge_ordered');
+            nextJudgeOrdered = body.judge_ordered !== null && String(body.judge_ordered).trim() !== '' ? (normalizeJudgeOrdered(String(body.judge_ordered)) ?? null) : null;
+            const oldJudge = existingProc?.judge_ordered || null;
+            if (String(oldJudge ?? '') !== String(nextJudgeOrdered ?? '')) {
+              diffs.push({ field: 'judge_ordered', before: oldJudge, after: nextJudgeOrdered });
+            }
+            lpUpdates.push('judge_ordered = ?');
+            lpParams.push(nextJudgeOrdered);
+          }
 
-          if (existingProcRecord) {
-            statements.push(
-              env.DB.prepare('UPDATE legal_proceedings SET decision_date = ? WHERE id = ?').bind(decVal, existingProcRecord.id)
-            );
-          } else {
-            const detentionForProc = await env.DB.prepare(
-              'SELECT id FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC, created_at DESC LIMIT 1'
-            ).bind(detaineeId).first<{ id: string }>();
+          let deleteOrphanedHabeasId: number | null = null;
+          if (hasHabeasNotes) {
+            changedFields.push('habeas_notes');
+            const noteVal = normalizeHabeasNotes(body.habeas_notes) ?? null;
+            const oldNote = existingProc?.habeas_notes || null;
+            if (String(oldNote ?? '') !== String(noteVal ?? '')) {
+              diffs.push({ field: 'habeas_notes', before: oldNote, after: noteVal });
+            }
 
-            if (detentionForProc && decVal) {
-              statements.push(
-                env.DB.prepare('INSERT INTO legal_proceedings (detention_id, decision_date) VALUES (?, ?)').bind(detentionForProc.id, decVal)
-              );
+            if (existingProc?.habeus_id) {
+              if (noteVal) {
+                statements.push(
+                  env.DB.prepare('UPDATE habeas SET notes = ? WHERE id = ?').bind(noteVal, existingProc.habeus_id)
+                );
+              } else {
+                nextHabeusId = null;
+                lpUpdates.push('habeus_id = ?');
+                lpParams.push(null);
+                deleteOrphanedHabeasId = existingProc.habeus_id;
+              }
+            } else if (noteVal) {
+              const insertedHabeas = await env.DB.prepare('INSERT INTO habeas (notes) VALUES (?) RETURNING id')
+                .bind(noteVal)
+                .first<{ id: number }>();
+              if (insertedHabeas?.id) {
+                nextHabeusId = insertedHabeas.id;
+                lpUpdates.push('habeus_id = ?');
+                lpParams.push(insertedHabeas.id);
+              }
             }
           }
-        }
 
-        // 5. Legal Proceedings (judge_ordered) updates
-        if (body.judge_ordered !== undefined) {
-          changedFields.push('judge_ordered');
-          legalModified = true;
-          const judgeVal = body.judge_ordered !== null && String(body.judge_ordered).trim() !== '' ? normalizeJudgeOrdered(String(body.judge_ordered)) : null;
-          const oldJudge = existingProc?.judge_ordered || null;
-          if (String(oldJudge ?? '') !== String(judgeVal ?? '')) {
-            diffs.push({ field: 'judge_ordered', before: oldJudge, after: judgeVal });
-          }
-
-          const existingProcRecord = await env.DB.prepare(
-            'SELECT lp.id FROM legal_proceedings lp JOIN detentions d ON lp.detention_id = d.id WHERE d.detainee_id = ? LIMIT 1'
-          ).bind(detaineeId).first<{ id: number }>();
-
-          if (existingProcRecord) {
-            statements.push(
-              env.DB.prepare('UPDATE legal_proceedings SET judge_ordered = ? WHERE id = ?').bind(judgeVal, existingProcRecord.id)
-            );
-          } else {
-            const detentionForProc = await env.DB.prepare(
-              'SELECT id FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC, created_at DESC LIMIT 1'
-            ).bind(detaineeId).first<{ id: string }>();
-
-            if (detentionForProc) {
+          if (existingProc?.id) {
+            if (lpUpdates.length > 0) {
+              lpParams.push(existingProc.id, targetDetentionId);
               statements.push(
-                env.DB.prepare('INSERT INTO legal_proceedings (detention_id, judge_ordered) VALUES (?, ?)').bind(detentionForProc.id, judgeVal)
+                env.DB.prepare(
+                  `UPDATE legal_proceedings SET ${lpUpdates.join(', ')} WHERE id = ? AND detention_id = ?`
+                ).bind(...lpParams)
               );
             }
+            if (deleteOrphanedHabeasId !== null) {
+              statements.push(
+                env.DB.prepare('DELETE FROM habeas WHERE id = ?').bind(deleteOrphanedHabeasId)
+              );
+            }
+          } else if (nextDecisionDate !== null || nextJudgeOrdered !== null || nextHabeusId !== null) {
+            statements.push(
+              env.DB.prepare(
+                'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
+              ).bind(targetDetentionId, nextHabeusId, nextJudgeOrdered, nextDecisionDate)
+            );
           }
         }
 
@@ -1161,8 +1542,12 @@ export default {
             await recordAuditLog(env.DB, authUser, 'CHARGE_MODIFIED', detaineeId, { changedFields, diffs: chDiffs }, request);
           }
           if (legalModified) {
-            const lgDiffs = diffs.filter(d => d.field === 'decision_date' || d.field === 'judge_ordered');
+            const lgDiffs = diffs.filter(d => d.field === 'decision_date' || d.field === 'judge_ordered' || d.field === 'habeas_notes');
             await recordAuditLog(env.DB, authUser, 'LEGAL_PROCEEDING_MODIFIED', detaineeId, { changedFields, diffs: lgDiffs }, request);
+          }
+          if (correspondenceModified) {
+            const corrDiffs = diffs.filter(d => d.field === 'penpal' || d.field === 'loc_note');
+            await recordAuditLog(env.DB, authUser, 'CORRESPONDENCE_MODIFIED', detaineeId, { changedFields, diffs: corrDiffs }, request);
           }
         }
 
@@ -1172,6 +1557,28 @@ export default {
       // 10. Stats: Server-side SQL Aggregations (Viewer+)
       if (path === '/api/stats' && method === 'GET') {
         const today = new Date().toISOString().split('T')[0];
+        const rawAsOf = url.searchParams.get('asOf')?.trim();
+        const asOf = rawAsOf && /^\d{4}-\d{2}-\d{2}$/.test(rawAsOf) && !isNaN(Date.parse(rawAsOf))
+          ? rawAsOf
+          : today;
+
+        // Shared predicate: detention stay was active (in custody) on `asOf`
+        // (booked on/before `asOf` AND not yet departed on/before `asOf`). Expects `.bind(asOf, asOf)`.
+        const ACTIVE_DETENTION_SQL = `(
+          (
+            dt.book_date_gcj IS NULL
+            OR TRIM(dt.book_date_gcj) = ''
+            OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            OR substr(dt.book_date_gcj, 1, 10) <= ?
+          )
+          AND (
+            dt.departure_date IS NULL
+            OR TRIM(dt.departure_date) = ''
+            OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            OR dt.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            OR substr(dt.departure_date, 1, 10) > ?
+          )
+        )`;
 
         // Counts
         const totalDynamic = (await env.DB.prepare('SELECT COUNT(*) as c FROM dynamic_records').first<{ c: number }>())?.c ?? 0;
@@ -1181,40 +1588,44 @@ export default {
         const totalLegal = (await env.DB.prepare('SELECT COUNT(*) as c FROM legal_proceedings').first<{ c: number }>())?.c ?? 0;
         const totalCorrespondence = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence').first<{ c: number }>())?.c ?? 0;
 
-        // Custody status
+        // Custody status as of `asOf`
         const activeCustody = (await env.DB.prepare(`
-          SELECT COUNT(DISTINCT detainee_id) as c FROM detentions
-          WHERE departure_date IS NULL 
-             OR TRIM(departure_date) = '' 
-             OR LOWER(departure_date) IN ('present', 'today', 'ongoing')
-             OR departure_date > ?
-        `).bind(today).first<{ c: number }>())?.c ?? 0;
+          SELECT COUNT(DISTINCT dt.detainee_id) as c FROM detentions dt
+          WHERE ${ACTIVE_DETENTION_SQL}
+        `).bind(asOf, asOf).first<{ c: number }>())?.c ?? 0;
 
         const releasedCustody = (await env.DB.prepare(`
           SELECT COUNT(DISTINCT detainee_id) as c FROM detentions
           WHERE departure_date IS NOT NULL 
             AND TRIM(departure_date) != '' 
-            AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-            AND departure_date <= ?
-        `).bind(today).first<{ c: number }>())?.c ?? 0;
+            AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(departure_date, 1, 10) <= ?
+        `).bind(asOf).first<{ c: number }>())?.c ?? 0;
 
         const penpalCount = (await env.DB.prepare(`
-          SELECT COUNT(DISTINCT detainee_id) as c FROM correspondence
-          WHERE penpal IS NOT NULL AND TRIM(penpal) != ''
-        `).first<{ c: number }>())?.c ?? 0;
+          SELECT COUNT(DISTINCT c.detainee_id) as c
+          FROM correspondence c
+          INNER JOIN detentions dt ON dt.detainee_id = c.detainee_id
+          WHERE c.penpal IS NOT NULL
+            AND TRIM(c.penpal) != ''
+            AND LOWER(TRIM(c.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')
+            AND ${ACTIVE_DETENTION_SQL}
+        `).bind(asOf, asOf).first<{ c: number }>())?.c ?? 0;
 
-        // Metric 1: Removed in last 6 months (Distinct departed detainees)
+        // Metric 1: Removed in last 6 months ending at `asOf` (Distinct departed detainees)
         const removedLast6MonthsRes = await env.DB.prepare(`
           SELECT COUNT(DISTINCT detainee_id) as c FROM detentions
           WHERE departure_date IS NOT NULL 
             AND TRIM(departure_date) != '' 
-            AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-            AND departure_date >= date('now', '-6 months')
-            AND departure_date <= ?
-        `).bind(today).first<{ c: number }>();
+            AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(departure_date, 1, 10) >= date(?, '-6 months')
+            AND substr(departure_date, 1, 10) <= ?
+        `).bind(asOf, asOf).first<{ c: number }>();
         const removedLast6Months = removedLast6MonthsRes?.c ?? 0;
 
-        // Metric 1b: Removals broken down by month (last 6 months)
+        // Metric 1b: Removals broken down by month (6 months ending at `asOf`)
         const removalsByMonthRaw = (await env.DB.prepare(`
           SELECT 
             substr(departure_date, 1, 7) as month,
@@ -1222,14 +1633,15 @@ export default {
           FROM detentions
           WHERE departure_date IS NOT NULL 
             AND TRIM(departure_date) != '' 
-            AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-            AND departure_date >= date('now', '-6 months')
-            AND departure_date <= ?
+            AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(departure_date, 1, 10) >= date(?, '-6 months')
+            AND substr(departure_date, 1, 10) <= ?
           GROUP BY month
           ORDER BY month ASC
-        `).bind(today).all<{ month: string; count: number }>()).results || [];
+        `).bind(asOf, asOf).all<{ month: string; count: number }>()).results || [];
 
-        // Metric 2: Average new per day per month (Intake velocity from detentions)
+        // Metric 2: Average new per day per month (6 months ending at `asOf`)
         const intakeVelocityRaw = (await env.DB.prepare(`
           SELECT 
             substr(book_date_gcj, 1, 7) as month,
@@ -1238,11 +1650,12 @@ export default {
           FROM detentions
           WHERE book_date_gcj IS NOT NULL 
             AND TRIM(book_date_gcj) != ''
-            AND book_date_gcj >= date('now', '-6 months')
-            AND book_date_gcj <= ?
+            AND book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(book_date_gcj, 1, 10) >= date(?, '-6 months')
+            AND substr(book_date_gcj, 1, 10) <= ?
           GROUP BY month
           ORDER BY month ASC
-        `).bind(today).all<{ month: string; total: number; active_days: number }>()).results || [];
+        `).bind(asOf, asOf).all<{ month: string; total: number; active_days: number }>()).results || [];
 
         const intakeVelocity = intakeVelocityRaw.map(r => ({
           month: r.month,
@@ -1250,7 +1663,7 @@ export default {
           avgPerDay: Number(((r.total / Math.max(r.active_days || 1, 1))).toFixed(1))
         }));
 
-        // Metric 3: Stats by age group (from normalized detainees)
+        // Metric 3: Stats by age group (from normalized detainees — all & current in custody)
         const ageDistributionRaw = (await env.DB.prepare(`
           SELECT 
             CASE 
@@ -1283,58 +1696,140 @@ export default {
           percentage: Number(((r.count / totalAgeCount) * 100).toFixed(1))
         }));
 
-        // Metric 4: Stats by origin (country from normalized detainees)
+        const ageDistributionCurrentRaw = (await env.DB.prepare(`
+          SELECT 
+            CASE 
+              WHEN d.age IS NULL OR TRIM(d.age) = '' OR CAST(d.age AS INT) <= 0 THEN 'Unknown'
+              WHEN CAST(d.age AS INT) < 18 THEN 'Under 18'
+              WHEN CAST(d.age AS INT) BETWEEN 18 AND 25 THEN '18–25'
+              WHEN CAST(d.age AS INT) BETWEEN 26 AND 35 THEN '26–35'
+              WHEN CAST(d.age AS INT) BETWEEN 36 AND 50 THEN '36–50'
+              WHEN CAST(d.age AS INT) >= 51 THEN '51+'
+              ELSE 'Unknown'
+            END as age_group,
+            COUNT(DISTINCT d.id) as count
+          FROM detainees d
+          INNER JOIN detentions dt ON dt.detainee_id = d.id
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY age_group
+          ORDER BY 
+            CASE age_group
+              WHEN 'Under 18' THEN 1
+              WHEN '18–25' THEN 2
+              WHEN '26–35' THEN 3
+              WHEN '36–50' THEN 4
+              WHEN '51+' THEN 5
+              ELSE 6
+            END
+        `).bind(asOf, asOf).all<{ age_group: string; count: number }>()).results || [];
+
+        const totalAgeCurrentCount = ageDistributionCurrentRaw.reduce((acc, curr) => acc + curr.count, 0) || 1;
+        const ageDistributionCurrent = ageDistributionCurrentRaw.map(r => ({
+          group: r.age_group,
+          count: r.count,
+          percentage: Number(((r.count / totalAgeCurrentCount) * 100).toFixed(1))
+        }));
+
+        // Metric 4: Stats by origin (country from normalized detainees — all & current in custody, case-insensitive)
         const allCountriesRaw = (await env.DB.prepare(`
           SELECT 
-            COALESCE(NULLIF(TRIM(country), ''), 'Unknown') as country, 
+            MIN(COALESCE(NULLIF(TRIM(country), ''), 'Unknown')) as country,
             COUNT(*) as count
           FROM detainees
-          GROUP BY country
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(country), ''), 'Unknown'))
           ORDER BY count DESC
         `).all<{ country: string; count: number }>()).results || [];
 
         const totalOriginCount = allCountriesRaw.reduce((acc, curr) => acc + curr.count, 0) || 1;
-        const topOrigins = allCountriesRaw.slice(0, 5);
-        const otherOriginsCount = allCountriesRaw.slice(5).reduce((acc, curr) => acc + curr.count, 0);
-
-        const originDistribution = topOrigins.map(r => ({
+        const originMapAll = allCountriesRaw.map(r => ({
           country: r.country,
           count: r.count,
           percentage: Number(((r.count / totalOriginCount) * 100).toFixed(1))
         }));
-        if (otherOriginsCount > 0) {
-          originDistribution.push({
-            country: 'Other',
-            count: otherOriginsCount,
-            percentage: Number(((otherOriginsCount / totalOriginCount) * 100).toFixed(1))
-          });
-        }
 
-        // Top countries
-        const topCountries = (await env.DB.prepare(`
-          SELECT COALESCE(NULLIF(TRIM(country), ''), 'Unknown') as country, COUNT(*) as count
-          FROM detainees
-          GROUP BY country
+        const currentCountriesRaw = (await env.DB.prepare(`
+          SELECT
+            MIN(COALESCE(NULLIF(TRIM(d.country), ''), 'Unknown')) as country,
+            COUNT(DISTINCT d.id) as count
+          FROM detainees d
+          INNER JOIN detentions dt ON dt.detainee_id = d.id
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(d.country), ''), 'Unknown'))
           ORDER BY count DESC
-          LIMIT 5
-        `).all<{ country: string; count: number }>()).results || [];
+        `).bind(asOf, asOf).all<{ country: string; count: number }>()).results || [];
 
-        // Top agencies
+        const totalCurrentOriginCount = Math.max(
+          activeCustody,
+          currentCountriesRaw.reduce((acc, curr) => acc + curr.count, 0),
+          1
+        );
+        const originMapCurrent = currentCountriesRaw.map(r => ({
+          country: r.country,
+          count: r.count,
+          percentage: Number(((r.count / totalCurrentOriginCount) * 100).toFixed(1))
+        }));
+
+        const buildOriginDonut = (rows: { country: string; count: number }[], denom: number) => {
+          const top5 = rows.slice(0, 5);
+          const otherCount = rows.slice(5).reduce((acc, curr) => acc + curr.count, 0);
+          const list = top5.map(r => ({
+            country: r.country,
+            count: r.count,
+            percentage: Number(((r.count / denom) * 100).toFixed(1))
+          }));
+          if (otherCount > 0) {
+            list.push({
+              country: 'Other',
+              count: otherCount,
+              percentage: Number(((otherCount / denom) * 100).toFixed(1))
+            });
+          }
+          return list;
+        };
+
+        const originDistribution = buildOriginDonut(allCountriesRaw, totalOriginCount);
+        const originDistributionCurrent = buildOriginDonut(currentCountriesRaw, totalCurrentOriginCount);
+
+        // Top countries (all & current in custody)
+        const topCountries = allCountriesRaw.slice(0, 5);
+        const topCountriesCurrent = currentCountriesRaw.slice(0, 5);
+
+        // Top agencies (all & current in custody, case-insensitive)
         const topAgencies = (await env.DB.prepare(`
-          SELECT COALESCE(NULLIF(TRIM(delivering_agency), ''), 'Unknown') as agency, COUNT(*) as count
-          FROM detentions
-          GROUP BY agency
+          SELECT MIN(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown')) as agency, COUNT(*) as count
+          FROM detentions dt
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown'))
           ORDER BY count DESC
           LIMIT 5
         `).all<{ agency: string; count: number }>()).results || [];
 
-        // Sex breakdown
+        const topAgenciesCurrent = (await env.DB.prepare(`
+          SELECT MIN(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown')) as agency, COUNT(*) as count
+          FROM detentions dt
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown'))
+          ORDER BY count DESC
+          LIMIT 5
+        `).bind(asOf, asOf).all<{ agency: string; count: number }>()).results || [];
+
+        // Sex breakdown (all & current in custody, case-insensitive)
         const sexDistribution = (await env.DB.prepare(`
-          SELECT COALESCE(NULLIF(TRIM(sex), ''), 'Unknown') as sex, COUNT(*) as count
+          SELECT MIN(COALESCE(NULLIF(TRIM(sex), ''), 'Unknown')) as sex, COUNT(*) as count
           FROM detainees
-          GROUP BY sex
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(sex), ''), 'Unknown'))
           ORDER BY count DESC
         `).all<{ sex: string; count: number }>()).results || [];
+
+        const sexDistributionCurrent = (await env.DB.prepare(`
+          SELECT MIN(COALESCE(NULLIF(TRIM(d.sex), ''), 'Unknown')) as sex, COUNT(DISTINCT d.id) as count
+          FROM detainees d
+          INNER JOIN detentions dt ON dt.detainee_id = d.id
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(d.sex), ''), 'Unknown'))
+          ORDER BY count DESC
+        `).bind(asOf, asOf).all<{ sex: string; count: number }>()).results || [];
 
         // Recent aggregate rollups
         const rollups = (await env.DB.prepare(`
@@ -1342,6 +1837,7 @@ export default {
         `).all()).results || [];
 
         return new Response(JSON.stringify({
+          asOfDate: asOf,
           totalDynamic,
           counts: {
             detainees: totalDetainees,
@@ -1357,12 +1853,97 @@ export default {
           removalsByMonth: removalsByMonthRaw,
           intakeVelocity,
           ageDistribution,
+          ageDistributionCurrent,
           originDistribution,
+          originDistributionCurrent,
+          originMapAll,
+          originMapCurrent,
           topCountries: topCountries.map(r => [r.country, r.count]),
+          topCountriesCurrent: topCountriesCurrent.map(r => [r.country, r.count]),
           topAgencies: topAgencies.map(r => [r.agency, r.count]),
+          topAgenciesCurrent: topAgenciesCurrent.map(r => [r.agency, r.count]),
           sexDistribution: sexDistribution.map(r => [r.sex, r.count]),
+          sexDistributionCurrent: sexDistributionCurrent.map(r => [r.sex, r.count]),
           rollups
         }), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a. Advanced Analytics: Filter Options (Analyst & Admin ONLY)
+      if (path === '/api/analytics/options' && method === 'GET') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const options = await getAnalyticsFilterOptions(env.DB);
+        return new Response(JSON.stringify(options), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a2. Advanced Analytics: Cohort Summary, Pivot, LOS, Facility Flows, Legal & Charges (Analyst & Admin ONLY)
+      if (path === '/api/analytics/summary' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const rowDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.rowDim) ? body.rowDim : 'country';
+        const colDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.colDim) ? body.colDim : 'judge_ordered';
+
+        const summary = await runAnalyticsSummary(env.DB, filter, rowDim, colDim);
+        return new Response(JSON.stringify(summary), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a3. Advanced Analytics: Paginated Cohort Drill-Down (Analyst & Admin ONLY, audit-logged)
+      if (path === '/api/analytics/drilldown' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const slice = body?.slice && typeof body.slice === 'object' ? body.slice : {};
+        const limit = Math.min(Math.max(1, Number(body?.limit) || 50), 200);
+        const offset = Math.max(0, Number(body?.offset) || 0);
+
+        const drilldown = await runAnalyticsDrilldown(env.DB, filter, slice, limit, offset);
+        await recordAuditLog(env.DB, authUser, 'ANALYTICS_DRILLDOWN_ACCESSED', null, {
+          filter,
+          slice,
+          resultTotal: drilldown.total,
+          limit,
+          offset
+        }, request);
+
+        return new Response(JSON.stringify(drilldown), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a4. Advanced Analytics: Historical Census & Net-Flow Time Series (Analyst & Admin ONLY)
+      if (path === '/api/analytics/timeseries' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const startDate = typeof body?.startDate === 'string' ? body.startDate : undefined;
+        const endDate = typeof body?.endDate === 'string' ? body.endDate : undefined;
+        const granularity: TimeSeriesGranularity =
+          body?.granularity === 'day' || body?.granularity === 'week' || body?.granularity === 'month'
+            ? body.granularity
+            : 'month';
+
+        const result = await runAnalyticsTimeSeries(env.DB, filter, startDate, endDate, granularity);
+        return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a5. Advanced Analytics: Period-over-Period Comparison (Analyst & Admin ONLY)
+      if (path === '/api/analytics/compare' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const periodA = body?.periodA && typeof body.periodA === 'object' ? body.periodA : undefined;
+        const periodB = body?.periodB && typeof body.periodB === 'object' ? body.periodB : undefined;
+
+        const result = await runAnalyticsPeriodCompare(env.DB, filter, periodA, periodB);
+        return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
       }
 
       // 10b. Pre-Flight Analysis for Curation & Deduplication (Analyst+)
@@ -1371,11 +1952,19 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Analysis requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
+        const contentLength = Number.parseInt(request.headers.get('Content-Length') || '0', 10);
+        if (Number.isFinite(contentLength) && contentLength > MAX_INGESTION_BODY_BYTES) {
+          return new Response(JSON.stringify({ error: 'Payload too large (max 100 MB per request)' }), { status: 413, headers: corsHeaders });
+        }
+
         const body: any = await request.json();
-        const { category, rows } = body;
+        const { category, rows } = body || {};
 
         if (!category || !rows || !Array.isArray(rows)) {
           return new Response(JSON.stringify({ error: 'Category and rows array required' }), { status: 400, headers: corsHeaders });
+        }
+        if (rows.length > MAX_INGESTION_ROWS) {
+          return new Response(JSON.stringify({ error: `Too many rows: maximum ${MAX_INGESTION_ROWS} rows per analysis request` }), { status: 413, headers: corsHeaders });
         }
 
         const analysis = await analyzeSpreadsheetRows(env.DB, category, rows);
@@ -1391,18 +1980,34 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Ingestion requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
+        const contentLength = Number.parseInt(request.headers.get('Content-Length') || '0', 10);
+        if (Number.isFinite(contentLength) && contentLength > MAX_INGESTION_BODY_BYTES) {
+          return new Response(JSON.stringify({ error: 'Payload too large (max 100 MB per request)' }), { status: 413, headers: corsHeaders });
+        }
+
         const body: any = await request.json();
-        const { category, cleanRows, curatedDecisions } = body;
+        const { category, cleanRows, curatedDecisions } = body || {};
 
         if (!category || !Array.isArray(cleanRows) || !Array.isArray(curatedDecisions)) {
           return new Response(JSON.stringify({ error: 'category, cleanRows, and curatedDecisions arrays are required' }), { status: 400, headers: corsHeaders });
         }
+        if (cleanRows.length + curatedDecisions.length > MAX_INGESTION_ROWS) {
+          return new Response(JSON.stringify({ error: `Too many rows: maximum ${MAX_INGESTION_ROWS} combined rows per commit request` }), { status: 413, headers: corsHeaders });
+        }
 
-        const result = await commitCuratedIngestion(env.DB, {
-          category,
-          cleanRows,
-          curatedDecisions
-        });
+        let result;
+        try {
+          result = await commitCuratedIngestion(env.DB, {
+            category,
+            cleanRows,
+            curatedDecisions
+          });
+        } catch (err: any) {
+          if (typeof err?.message === 'string' && err.message.startsWith('DETENTION_OWNERSHIP_ERROR:')) {
+            return new Response(JSON.stringify({ error: 'Invalid merge target: detention does not belong to specified detainee' }), { status: 400, headers: corsHeaders });
+          }
+          throw err;
+        }
 
         await recordAuditLog(env.DB, authUser, 'CURATED_INGESTION_COMMITTED', null, { category, insertedDetainees: result.insertedDetainees, updatedDetainees: result.updatedDetainees }, request);
 
@@ -1411,18 +2016,31 @@ export default {
 
       // 10d. Data Export & Reports Endpoint (Analyst+)
       if (path === '/api/export' && method === 'POST') {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst' && authUser.role !== 'viewer') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Export requires authentication' }), { status: 403, headers: corsHeaders });
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Export requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
         const body: any = await request.json();
-        const { format = 'json', entityType = 'detainees', filterCriteria = {} } = body;
+        const { format = 'json', entityType = 'detainees', filterCriteria = {} } = body || {};
 
         let items: any[] = [];
         if (entityType === 'detainees') {
           items = (await env.DB.prepare('SELECT * FROM detainees ORDER BY created_at DESC LIMIT 1000').all()).results || [];
         } else if (entityType === 'detentions') {
-          items = (await env.DB.prepare('SELECT * FROM detentions ORDER BY book_date_gcj DESC LIMIT 1000').all()).results || [];
+          items = (await env.DB.prepare(`
+            SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+                   dt.days_prior_facility,
+                   f_from.name AS came_from,
+                   f_to.name AS sent_to,
+                   a.name AS delivering_agency,
+                   dt.created_at
+            FROM detentions dt
+            LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+            LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+            LEFT JOIN agencies a ON a.id = dt.delivering_agency
+            ORDER BY dt.book_date_gcj DESC
+            LIMIT 1000
+          `).all()).results || [];
         } else {
           items = (await env.DB.prepare('SELECT id, category, data_json as dataJson, created_at as createdAt FROM dynamic_records LIMIT 1000').all()).results || [];
         }
@@ -1438,19 +2056,45 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Ingestion requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
+        const contentLength = Number.parseInt(request.headers.get('Content-Length') || '0', 10);
+        if (Number.isFinite(contentLength) && contentLength > MAX_INGESTION_BODY_BYTES) {
+          return new Response(JSON.stringify({ error: 'Payload too large (max 100 MB per request)' }), { status: 413, headers: corsHeaders });
+        }
+
         const body: any = await request.json();
-        const { category, rows } = body;
+        const { category, rows } = body || {};
 
         if (!category || !rows || !Array.isArray(rows)) {
           return new Response(JSON.stringify({ error: 'Category and rows array required' }), { status: 400, headers: corsHeaders });
         }
+        if (rows.length > MAX_INGESTION_ROWS) {
+          return new Response(JSON.stringify({ error: `Too many rows: maximum ${MAX_INGESTION_ROWS} rows per batch request` }), { status: 413, headers: corsHeaders });
+        }
+
+        const normalizedRows = rows.map((row: any) => normalizeSpreadsheetRow(row));
+
+        // Resolve lookup tables (facilities, agencies, habeas) before building relational inserts
+        const facilityNames: (string | null | undefined)[] = [];
+        const agencyNames: (string | null | undefined)[] = [];
+        for (const norm of normalizedRows) {
+          facilityNames.push(norm.detention.came_from, norm.detention.sent_to);
+          agencyNames.push(norm.detention.delivering_agency);
+        }
+
+        const [facilityMap, agencyMap] = await Promise.all([
+          resolveLookupIds(env.DB, 'facilities', facilityNames),
+          resolveLookupIds(env.DB, 'agencies', agencyNames)
+        ]);
+        const habeasIds = await insertHabeasRecords(
+          env.DB,
+          normalizedRows.map((norm) => norm.habeas?.notes)
+        );
 
         const statements: D1PreparedStatement[] = [];
 
-        for (let idx = 0; idx < rows.length; idx++) {
-          const row = rows[idx];
+        for (let idx = 0; idx < normalizedRows.length; idx++) {
           const dynamicId = `rec_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 5)}`;
-          const normalized = normalizeSpreadsheetRow(row);
+          const normalized = normalizedRows[idx];
 
           // 1. Raw Staging Insert
           statements.push(
@@ -1489,8 +2133,8 @@ export default {
           // Insert detention
           statements.push(
             env.DB.prepare(`
-              INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_in_gcj, days_prior_facility, came_from, sent_to_note, delivering_agency, duplicate_jacket_returned, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
+              INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
             `).bind(
               detentionId,
               detaineeId,
@@ -1498,12 +2142,10 @@ export default {
               dt.book_date_gcj || null,
               dt.departure_date || null,
               dt.cell || null,
-              dt.days_in_gcj || null,
-              dt.days_prior_facility || null,
-              dt.came_from || null,
-              dt.sent_to_note || null,
-              dt.delivering_agency || null,
-              dt.duplicate_jacket_returned || null
+              parseOptionalInt(dt.days_prior_facility),
+              lookupId(facilityMap, dt.came_from),
+              lookupId(facilityMap, dt.sent_to),
+              lookupId(agencyMap, dt.delivering_agency)
             )
           );
 
@@ -1516,17 +2158,17 @@ export default {
             );
           }
 
-          // Insert legal proceedings if present
-          if (normalized.legal.judge_ordered || normalized.legal.decision_date || normalized.legal.notes) {
+          // Insert legal proceedings (linking habeas record if present)
+          const habeusId = habeasIds[idx];
+          if (normalized.legal.judge_ordered || normalized.legal.decision_date || habeusId !== null) {
             statements.push(
               env.DB.prepare(
-                'INSERT INTO legal_proceedings (detention_id, judge_ordered, decision_date, day_wait, notes) VALUES (?, ?, ?, ?, ?)'
+                'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
               ).bind(
                 detentionId,
+                habeusId,
                 normalized.legal.judge_ordered || null,
-                normalized.legal.decision_date || null,
-                normalized.legal.day_wait || null,
-                normalized.legal.notes || null
+                normalized.legal.decision_date || null
               )
             );
           }
@@ -1552,6 +2194,8 @@ export default {
           await env.DB.batch(chunk);
         }
 
+        await recordAuditLog(env.DB, authUser, 'BATCH_INGESTION', null, { category, rowCount: rows.length }, request);
+
         return new Response(JSON.stringify({ success: true, count: rows.length }), { status: 200, headers: corsHeaders });
       }
 
@@ -1574,9 +2218,12 @@ export default {
           await env.DB.batch([
             env.DB.prepare('DELETE FROM correspondence;'),
             env.DB.prepare('DELETE FROM legal_proceedings;'),
+            env.DB.prepare('DELETE FROM habeas;'),
             env.DB.prepare('DELETE FROM charges;'),
             env.DB.prepare('DELETE FROM detentions;'),
             env.DB.prepare('DELETE FROM detainees;'),
+            env.DB.prepare('DELETE FROM facilities;'),
+            env.DB.prepare('DELETE FROM agencies;'),
             env.DB.prepare('DELETE FROM aggregate_rollups;')
           ]);
           await recordAuditLog(env.DB, authUser, 'DATABASE_RELATIONAL_CLEARED', null, { scope: 'relational' }, request);
@@ -1587,9 +2234,12 @@ export default {
             env.DB.prepare('DELETE FROM dynamic_records;'),
             env.DB.prepare('DELETE FROM correspondence;'),
             env.DB.prepare('DELETE FROM legal_proceedings;'),
+            env.DB.prepare('DELETE FROM habeas;'),
             env.DB.prepare('DELETE FROM charges;'),
             env.DB.prepare('DELETE FROM detentions;'),
             env.DB.prepare('DELETE FROM detainees;'),
+            env.DB.prepare('DELETE FROM facilities;'),
+            env.DB.prepare('DELETE FROM agencies;'),
             env.DB.prepare('DELETE FROM aggregate_rollups;')
           ]);
           await recordAuditLog(env.DB, authUser, 'DATABASE_CLEARED', null, { scope: 'all' }, request);
@@ -1629,6 +2279,11 @@ export default {
               DELETE FROM legal_proceedings 
               WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
             `).bind(category),
+            // 2b. Prune orphaned habeas notes
+            env.DB.prepare(`
+              DELETE FROM habeas
+              WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
+            `),
             // 3. Delete detentions in this category
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
             // 4. Delete correspondence for detainees who no longer have detentions
@@ -1640,6 +2295,19 @@ export default {
             env.DB.prepare(`
               DELETE FROM detainees 
               WHERE id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            // 6. Prune orphaned facilities & agencies no longer referenced by any detention
+            env.DB.prepare(`
+              DELETE FROM facilities
+              WHERE id NOT IN (
+                SELECT came_from FROM detentions WHERE came_from IS NOT NULL
+                UNION
+                SELECT sent_to FROM detentions WHERE sent_to IS NOT NULL
+              )
+            `),
+            env.DB.prepare(`
+              DELETE FROM agencies
+              WHERE id NOT IN (SELECT DISTINCT delivering_agency FROM detentions WHERE delivering_agency IS NOT NULL)
             `)
           ]);
           await recordAuditLog(env.DB, authUser, 'CATEGORY_RELATIONAL_DELETED', null, { category, scope: 'relational' }, request);
@@ -1656,6 +2324,10 @@ export default {
               DELETE FROM legal_proceedings 
               WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
             `).bind(category),
+            env.DB.prepare(`
+              DELETE FROM habeas
+              WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
+            `),
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
             env.DB.prepare(`
               DELETE FROM correspondence 
@@ -1664,6 +2336,18 @@ export default {
             env.DB.prepare(`
               DELETE FROM detainees 
               WHERE id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM facilities
+              WHERE id NOT IN (
+                SELECT came_from FROM detentions WHERE came_from IS NOT NULL
+                UNION
+                SELECT sent_to FROM detentions WHERE sent_to IS NOT NULL
+              )
+            `),
+            env.DB.prepare(`
+              DELETE FROM agencies
+              WHERE id NOT IN (SELECT DISTINCT delivering_agency FROM detentions WHERE delivering_agency IS NOT NULL)
             `)
           ]);
           await recordAuditLog(env.DB, authUser, 'CATEGORY_DELETED', null, { category, scope: 'all' }, request);
@@ -1677,6 +2361,7 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to trigger retention purge' }), { status: 403, headers: corsHeaders });
         }
         const result = await runRetentionJob(env.DB);
+        await recordAuditLog(env.DB, authUser, 'RETENTION_PURGE', null, { ...result }, request);
         return new Response(JSON.stringify({ success: true, result }), { status: 200, headers: corsHeaders });
       }
 

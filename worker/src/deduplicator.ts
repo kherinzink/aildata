@@ -1,4 +1,7 @@
-import { normalizeSpreadsheetRow, NormalizedEntity, ExtractedDetainee, ExtractedDetention, ExtractedLegal, ExtractedCorrespondence } from './normalizer';
+import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizeJudgeOrdered, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, NormalizedEntity, ExtractedDetainee, ExtractedDetention, ExtractedLegal, ExtractedCorrespondence } from './normalizer';
+import { resolveLookupIds, lookupId, parseOptionalInt, insertHabeasRecords } from './lookupResolver';
+
+export { normalizeDateString };
 
 export type MatchType =
   | 'EXACT_DUPLICATE'
@@ -36,7 +39,7 @@ export interface ExistingDetentionRef {
   book_date_gcj: string | null;
   departure_date: string | null;
   cell: string | null;
-  days_in_gcj: string | null;
+  days_in_gcj?: string | null;
   delivering_agency: string | null;
   charges_summary?: string;
 }
@@ -117,49 +120,8 @@ export interface IngestionCommitResult {
 }
 
 // ---------------------------------------------------------------------------
-// Normalization Helpers
+// Normalization Helpers (normalizeDateString re-exported from ./normalizer)
 // ---------------------------------------------------------------------------
-
-export function normalizeDateString(val: any): string | null {
-  if (val === undefined || val === null) return null;
-  const str = String(val).trim();
-  if (!str) return null;
-
-  // Check Excel serial number (numeric, 5 digits between 25000 and 65000)
-  if (/^\d{5}$/.test(str)) {
-    const serial = parseInt(str, 10);
-    const utcDays = serial - 25569;
-    const date = new Date(utcDays * 86400 * 1000);
-    if (!isNaN(date.getTime())) {
-      return date.toISOString().split('T')[0];
-    }
-  }
-
-  // Check standard ISO YYYY-MM-DD
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str.substring(0, 10);
-  }
-
-  // Check MM/DD/YYYY or M/D/YYYY
-  const mdy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-  if (mdy) {
-    const month = mdy[1].padStart(2, '0');
-    const day = mdy[2].padStart(2, '0');
-    const year = mdy[3];
-    return `${year}-${month}-${day}`;
-  }
-
-  // Check YYYY/MM/DD
-  const ymd = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
-  if (ymd) {
-    const year = ymd[1];
-    const month = ymd[2].padStart(2, '0');
-    const day = ymd[3].padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  }
-
-  return str;
-}
 
 export function normalizeIdentifier(val: any): string | null {
   if (val === undefined || val === null) return null;
@@ -228,7 +190,6 @@ function computeFieldDiffs(
   addField('book_date_gcj', 'Booking Date', existingDetention?.book_date_gcj, incomingDetention.book_date_gcj);
   addField('departure_date', 'Departure Date', existingDetention?.departure_date, incomingDetention.departure_date);
   addField('cell', 'Cell / Pod', existingDetention?.cell, incomingDetention.cell);
-  addField('days_in_gcj', 'Days in GCJ', existingDetention?.days_in_gcj, incomingDetention.days_in_gcj);
   addField('delivering_agency', 'Delivering Agency', existingDetention?.delivering_agency, incomingDetention.delivering_agency);
 
   // Compare charges list
@@ -309,9 +270,11 @@ async function fetchCandidateDetentions(
     const placeholders = chunk.map(() => '?').join(', ');
     const res = await db
       .prepare(`
-        SELECT d.id, d.detainee_id, d.book_date_gcj, d.departure_date, d.cell, d.days_in_gcj, d.delivering_agency,
+        SELECT d.id, d.detainee_id, d.book_date_gcj, d.departure_date, d.cell,
+               a.name AS delivering_agency,
                GROUP_CONCAT(c.charge_description, ' ;; ') AS charges_summary
         FROM detentions d
+        LEFT JOIN agencies a ON a.id = d.delivering_agency
         LEFT JOIN charges c ON c.detention_id = d.id
         WHERE d.detainee_id IN (${placeholders})
         GROUP BY d.id
@@ -576,9 +539,138 @@ export async function commitCuratedIngestion(
   let updatedDetentions = 0;
   let skippedRows = 0;
 
+  // 0a. Verify detention ownership for all merge decisions targeting a specific detention before any mutations
+  const mergeDetentionChecks = curatedDecisions.filter(
+    (d) => d.action === 'merge' && d.targetDetaineeId && d.targetDetentionId
+  );
+  if (mergeDetentionChecks.length > 0) {
+    const uniqueDetentionIds = Array.from(
+      new Set(mergeDetentionChecks.map((d) => String(d.targetDetentionId)))
+    );
+    const detentionOwnerMap = new Map<string, string>();
+    const LOOKUP_CHUNK = 90;
+    for (let i = 0; i < uniqueDetentionIds.length; i += LOOKUP_CHUNK) {
+      const chunk = uniqueDetentionIds.slice(i, i + LOOKUP_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const { results } = await db
+        .prepare(`SELECT id, detainee_id FROM detentions WHERE id IN (${placeholders})`)
+        .bind(...chunk)
+        .all<{ id: string; detainee_id: string }>();
+      for (const row of results || []) {
+        detentionOwnerMap.set(row.id, row.detainee_id);
+      }
+    }
+
+    for (const d of mergeDetentionChecks) {
+      const actualOwner = detentionOwnerMap.get(String(d.targetDetentionId));
+      if (!actualOwner || actualOwner !== String(d.targetDetaineeId)) {
+        throw new Error(
+          `DETENTION_OWNERSHIP_ERROR: Detention ${d.targetDetentionId} does not belong to detainee ${d.targetDetaineeId}`
+        );
+      }
+    }
+  }
+
+  // 0. Re-normalize client-supplied cleanRows & curatedDecisions server-side before resolving lookup FKs
+  const sanitizedCleanRows = cleanRows.map((item) => {
+    if (typeof item.rawJson === 'string') {
+      try {
+        const parsed = JSON.parse(item.rawJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return {
+            rowIndex: item.rowIndex,
+            normalized: normalizeSpreadsheetRow(parsed),
+            rawJson: item.rawJson
+          };
+        }
+      } catch {
+        // Fall through to field-level sanitization if rawJson is not valid JSON
+      }
+    }
+
+    const norm = item.normalized || ({} as Partial<NormalizedEntity>);
+    const dt = norm.detention || {};
+    const lg = norm.legal || {};
+    const safeRawJson = typeof item.rawJson === 'string' ? item.rawJson : JSON.stringify(norm);
+    return {
+      rowIndex: item.rowIndex,
+      rawJson: safeRawJson,
+      normalized: {
+        detainee: {
+          ...(norm.detainee || {}),
+          country: normalizeCountry(norm.detainee?.country),
+          ice_case_number: normalizeIceCaseNumber(norm.detainee?.ice_case_number)
+        },
+        detention: {
+          ...dt,
+          book_date_gcj: normalizeDateString(dt.book_date_gcj) ?? undefined,
+          departure_date: normalizeDateString(dt.departure_date) ?? undefined,
+          came_from: normalizeFacilityName(dt.came_from),
+          sent_to: normalizeFacilityName(dt.sent_to),
+          delivering_agency: normalizeAgencyName(dt.delivering_agency)
+        },
+        charges: Array.isArray(norm.charges)
+          ? norm.charges.map((c: any) => String(c).trim()).filter(Boolean)
+          : [],
+        legal: {
+          judge_ordered: normalizeJudgeOrdered(lg.judge_ordered),
+          decision_date: normalizeStrictDateString(lg.decision_date) ?? undefined
+        },
+        habeas: {
+          notes: normalizeHabeasNotes(norm.habeas?.notes)
+        },
+        correspondence: {
+          penpal: normalizePenpal(norm.correspondence?.penpal),
+          loc_note: normalizeLocNote(norm.correspondence?.loc_note)
+        },
+        rawJson: safeRawJson
+      } as NormalizedEntity
+    };
+  });
+
+  const normalizedDecisions: (NormalizedEntity | null)[] = curatedDecisions.map((decision) =>
+    decision.action === 'skip' ? null : normalizeSpreadsheetRow(decision.incomingRow)
+  );
+
+  const facilityNames: (string | null | undefined)[] = [];
+  const agencyNames: (string | null | undefined)[] = [];
+
+  for (const item of sanitizedCleanRows) {
+    const dt = item.normalized.detention;
+    facilityNames.push(dt.came_from, dt.sent_to);
+    agencyNames.push(dt.delivering_agency);
+  }
+  for (const norm of normalizedDecisions) {
+    if (!norm) continue;
+    facilityNames.push(norm.detention.came_from, norm.detention.sent_to);
+    agencyNames.push(norm.detention.delivering_agency);
+  }
+
+  const [facilityMap, agencyMap] = await Promise.all([
+    resolveLookupIds(db, 'facilities', facilityNames),
+    resolveLookupIds(db, 'agencies', agencyNames)
+  ]);
+
+  const cleanHabeasIds = await insertHabeasRecords(
+    db,
+    sanitizedCleanRows.map((item) => item.normalized.habeas?.notes)
+  );
+  const decisionHabeasIds = await insertHabeasRecords(
+    db,
+    normalizedDecisions.map((norm, idx) => {
+      if (!norm) return null;
+      const decision = curatedDecisions[idx];
+      // Insert habeas notes for new detentions (create_new or repeat-booking merge)
+      if (decision.action === 'create_new' || (decision.action === 'merge' && decision.targetDetaineeId && !decision.targetDetentionId)) {
+        return norm.habeas?.notes;
+      }
+      return null;
+    })
+  );
+
   // 1. Process Clean Rows (All new detainees)
-  for (let i = 0; i < cleanRows.length; i++) {
-    const item = cleanRows[i];
+  for (let i = 0; i < sanitizedCleanRows.length; i++) {
+    const item = sanitizedCleanRows[i];
     const { normalized, rawJson, rowIndex } = item;
     const dynamicId = `rec_${Date.now()}_${rowIndex}_${Math.random().toString(36).substring(2, 5)}`;
     const d = normalized.detainee;
@@ -616,8 +708,8 @@ export async function commitCuratedIngestion(
     // Insert detention stay
     statements.push(
       db.prepare(`
-        INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_in_gcj, days_prior_facility, came_from, sent_to_note, delivering_agency, duplicate_jacket_returned, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       `).bind(
         detentionId,
         detaineeId,
@@ -625,12 +717,10 @@ export async function commitCuratedIngestion(
         dt.book_date_gcj || null,
         dt.departure_date || null,
         dt.cell || null,
-        dt.days_in_gcj || null,
-        dt.days_prior_facility || null,
-        dt.came_from || null,
-        dt.sent_to_note || null,
-        dt.delivering_agency || null,
-        dt.duplicate_jacket_returned || null
+        parseOptionalInt(dt.days_prior_facility),
+        lookupId(facilityMap, dt.came_from),
+        lookupId(facilityMap, dt.sent_to),
+        lookupId(agencyMap, dt.delivering_agency)
       )
     );
     insertedDetentions++;
@@ -642,23 +732,23 @@ export async function commitCuratedIngestion(
       );
     }
 
-    // Insert legal proceedings
-    if (normalized.legal.judge_ordered || normalized.legal.decision_date || normalized.legal.notes) {
+    // Insert legal proceedings (linking habeas record if present)
+    const habeusId = cleanHabeasIds[i];
+    if (normalized.legal?.judge_ordered || normalized.legal?.decision_date || habeusId !== null) {
       statements.push(
         db.prepare(
-          'INSERT INTO legal_proceedings (detention_id, judge_ordered, decision_date, day_wait, notes) VALUES (?, ?, ?, ?, ?)'
+          'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
         ).bind(
           detentionId,
-          normalized.legal.judge_ordered || null,
-          normalized.legal.decision_date || null,
-          normalized.legal.day_wait || null,
-          normalized.legal.notes || null
+          habeusId,
+          normalized.legal?.judge_ordered || null,
+          normalized.legal?.decision_date || null
         )
       );
     }
 
     // Insert correspondence
-    if (normalized.correspondence.penpal || normalized.correspondence.loc_note) {
+    if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
       statements.push(
         db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
           detaineeId,
@@ -670,7 +760,8 @@ export async function commitCuratedIngestion(
   }
 
   // 2. Process Curated Decisions
-  for (const decision of curatedDecisions) {
+  for (let idx = 0; idx < curatedDecisions.length; idx++) {
+    const decision = curatedDecisions[idx];
     const { action, targetDetaineeId, targetDetentionId, incomingRow, rowIndex } = decision;
 
     if (action === 'skip') {
@@ -678,7 +769,7 @@ export async function commitCuratedIngestion(
       continue;
     }
 
-    const normalized = normalizeSpreadsheetRow(incomingRow);
+    const normalized = normalizedDecisions[idx]!;
     const d = normalized.detainee;
     const dt = normalized.detention;
     const rawJson = JSON.stringify(incomingRow);
@@ -716,8 +807,8 @@ export async function commitCuratedIngestion(
 
       statements.push(
         db.prepare(`
-          INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_in_gcj, days_prior_facility, came_from, sent_to_note, delivering_agency, duplicate_jacket_returned, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         `).bind(
           newDetentionId,
           newDetaineeId,
@@ -725,12 +816,10 @@ export async function commitCuratedIngestion(
           dt.book_date_gcj || null,
           dt.departure_date || null,
           dt.cell || null,
-          dt.days_in_gcj || null,
-          dt.days_prior_facility || null,
-          dt.came_from || null,
-          dt.sent_to_note || null,
-          dt.delivering_agency || null,
-          dt.duplicate_jacket_returned || null
+          parseOptionalInt(dt.days_prior_facility),
+          lookupId(facilityMap, dt.came_from),
+          lookupId(facilityMap, dt.sent_to),
+          lookupId(agencyMap, dt.delivering_agency)
         )
       );
       insertedDetentions++;
@@ -738,6 +827,30 @@ export async function commitCuratedIngestion(
       for (const ch of normalized.charges) {
         statements.push(
           db.prepare('INSERT INTO charges (detention_id, charge_description) VALUES (?, ?)').bind(newDetentionId, ch)
+        );
+      }
+
+      const habeusId = decisionHabeasIds[idx];
+      if (normalized.legal?.judge_ordered || normalized.legal?.decision_date || habeusId !== null) {
+        statements.push(
+          db.prepare(
+            'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
+          ).bind(
+            newDetentionId,
+            habeusId,
+            normalized.legal?.judge_ordered || null,
+            normalized.legal?.decision_date || null
+          )
+        );
+      }
+
+      if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
+        statements.push(
+          db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
+            newDetaineeId,
+            normalized.correspondence.penpal || null,
+            normalized.correspondence.loc_note || null
+          )
         );
       }
     } else if (action === 'merge' && targetDetaineeId) {
@@ -766,25 +879,24 @@ export async function commitCuratedIngestion(
       updatedDetainees++;
 
       if (targetDetentionId) {
-        // Update existing detention stay
+        // Update existing detention stay (ownership already verified above; AND detainee_id = ? enforced as defense-in-depth)
         statements.push(
           db.prepare(`
             UPDATE detentions SET
               departure_date = COALESCE(?, departure_date),
               cell = COALESCE(?, cell),
-              days_in_gcj = COALESCE(?, days_in_gcj),
               came_from = COALESCE(?, came_from),
-              sent_to_note = COALESCE(?, sent_to_note),
+              sent_to = COALESCE(?, sent_to),
               delivering_agency = COALESCE(?, delivering_agency)
-            WHERE id = ?
+            WHERE id = ? AND detainee_id = ?
           `).bind(
             dt.departure_date || null,
             dt.cell || null,
-            dt.days_in_gcj || null,
-            dt.came_from || null,
-            dt.sent_to_note || null,
-            dt.delivering_agency || null,
-            targetDetentionId
+            lookupId(facilityMap, dt.came_from),
+            lookupId(facilityMap, dt.sent_to),
+            lookupId(agencyMap, dt.delivering_agency),
+            targetDetentionId,
+            targetDetaineeId
           )
         );
         updatedDetentions++;
@@ -805,8 +917,8 @@ export async function commitCuratedIngestion(
         const newDetentionId = `dtn_${Date.now()}_${rowIndex}_${Math.random().toString(36).substring(2, 6)}`;
         statements.push(
           db.prepare(`
-            INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_in_gcj, days_prior_facility, came_from, sent_to_note, delivering_agency, duplicate_jacket_returned, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Yes', CURRENT_TIMESTAMP)
+            INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           `).bind(
             newDetentionId,
             targetDetaineeId,
@@ -814,11 +926,10 @@ export async function commitCuratedIngestion(
             dt.book_date_gcj || null,
             dt.departure_date || null,
             dt.cell || null,
-            dt.days_in_gcj || null,
-            dt.days_prior_facility || null,
-            dt.came_from || null,
-            dt.sent_to_note || null,
-            dt.delivering_agency || null
+            parseOptionalInt(dt.days_prior_facility),
+            lookupId(facilityMap, dt.came_from),
+            lookupId(facilityMap, dt.sent_to),
+            lookupId(agencyMap, dt.delivering_agency)
           )
         );
         insertedDetentions++;
@@ -826,6 +937,20 @@ export async function commitCuratedIngestion(
         for (const ch of normalized.charges) {
           statements.push(
             db.prepare('INSERT INTO charges (detention_id, charge_description) VALUES (?, ?)').bind(newDetentionId, ch)
+          );
+        }
+
+        const habeusId = decisionHabeasIds[idx];
+        if (normalized.legal?.judge_ordered || normalized.legal?.decision_date || habeusId !== null) {
+          statements.push(
+            db.prepare(
+              'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
+            ).bind(
+              newDetentionId,
+              habeusId,
+              normalized.legal?.judge_ordered || null,
+              normalized.legal?.decision_date || null
+            )
           );
         }
       }

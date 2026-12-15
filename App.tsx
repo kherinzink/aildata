@@ -1,13 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, TouchableOpacity, ScrollView, TextInput, SafeAreaView } from 'react-native';
-import { initializeDatabase, getTableNames, getRecords, insertRecord, getStorageMode, getAuthToken, getAuthUser, logoutUser, setUnauthorizedCallback, DynamicRecord } from './src/services/dataService';
-import { DatePickerInput, getTodayISO } from './src/components/DatePicker';
+import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView } from 'react-native';
+import { initializeDatabase, getTableNames, getStorageMode, getAuthToken, getAuthUser, logoutUser, setUnauthorizedCallback } from './src/services/dataService';
 import { SpreadsheetView } from './src/views/SpreadsheetView';
 import { DashboardView } from './src/views/DashboardView';
 import { ImportFileView } from './src/views/ImportFileView';
+import { AddRecordView } from './src/views/AddRecordView';
 import { AuthView } from './src/views/AuthView';
 import { AdminView } from './src/views/AdminView';
+import { AnalyticsView } from './src/views/AnalyticsView';
 
 export default function App() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!getAuthToken());
@@ -20,18 +21,11 @@ export default function App() {
     });
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
   const [dbStatus, setDbStatus] = useState<string>('Initializing...');
   const [storageMode, setStorageMode] = useState<string>('');
   const [tables, setTables] = useState<string[]>([]);
-  const [records, setRecords] = useState<DynamicRecord[]>([]);
-  
-  // Insert Form State
-  const [inputKey, setInputKey] = useState<string>('');
-  const [inputValue, setInputValue] = useState<string>('');
-  const [inputName, setInputName] = useState<string>('');
-  const [inputBookDate, setInputBookDate] = useState<string>(getTodayISO());
-  const [inputDepDate, setInputDepDate] = useState<string>('');
+  const [refreshKey, setRefreshKey] = useState<number>(0);
 
   const loadData = async () => {
     try {
@@ -40,8 +34,7 @@ export default function App() {
       setDbStatus('Connected & Secured');
       const tableList = await getTableNames();
       setTables(tableList);
-      const recs = await getRecords();
-      setRecords(recs);
+      setRefreshKey(prev => prev + 1);
     } catch (error: any) {
       setDbStatus(`Error: ${error.message}`);
     }
@@ -63,38 +56,6 @@ export default function App() {
     logoutUser();
     setIsAuthenticated(false);
     setCurrentUser(null);
-  };
-
-  const handleAddRecord = async () => {
-    if (!inputName.trim()) return;
-    if (currentUser?.role === 'viewer') {
-      alert('Access denied: Viewers cannot add records.');
-      return;
-    }
-    try {
-      const recordPayload: Record<string, any> = {
-        "Name (From Jail Tracker)": inputName.trim(),
-        "Book Date in GCJ": inputBookDate || getTodayISO(),
-        "Delivering Agency": "Manual Entry"
-      };
-      if (inputDepDate && inputDepDate.trim()) {
-        recordPayload["Departure date (or today)"] = inputDepDate.trim();
-      }
-      if (inputKey.trim()) {
-        recordPayload[inputKey.trim()] = inputValue.trim() || "Value";
-      }
-
-      await insertRecord('detainee_record', recordPayload);
-      setInputName('');
-      setInputKey('');
-      setInputValue('');
-      setInputBookDate(getTodayISO());
-      setInputDepDate('');
-      await loadData();
-      setActiveTab('spreadsheet');
-    } catch (e: any) {
-      alert(`Failed to insert: ${e.message}`);
-    }
   };
 
   if (!isAuthenticated) {
@@ -164,6 +125,15 @@ export default function App() {
             <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
           </TouchableOpacity>
 
+          {canModify && (
+            <TouchableOpacity 
+              style={[styles.tab, activeTab === 'analytics' && styles.activeTab]} 
+              onPress={() => setActiveTab('analytics')}
+            >
+              <Text style={[styles.tabText, activeTab === 'analytics' && styles.activeTabText]}>🔬 Analytics</Text>
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity 
             style={[styles.tab, activeTab === 'spreadsheet' && styles.activeTab]} 
             onPress={() => {
@@ -210,14 +180,15 @@ export default function App() {
       <View style={styles.contentContainer}>
         {activeTab === 'dashboard' && (
           <DashboardView 
-            records={records} 
+            refreshKey={refreshKey}
             storageMode={storageMode} 
             tables={tables} 
             currentUser={currentUser} 
             onDataChanged={loadData} 
           />
         )}
-        {activeTab === 'spreadsheet' && <SpreadsheetView records={records} />}
+        {activeTab === 'analytics' && canModify && <AnalyticsView onDataChanged={loadData} />}
+        {activeTab === 'spreadsheet' && <SpreadsheetView refreshKey={refreshKey} />}
         {activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} />}
         {activeTab === 'admin' && isAdmin && (
           <AdminView 
@@ -226,70 +197,14 @@ export default function App() {
           />
         )}
         {activeTab === 'insert' && canModify && (
-          <ScrollView contentContainerStyle={styles.insertContainer}>
-            <Text style={styles.sectionTitle}>Add New Record</Text>
-            
-            <Text style={styles.label}>Name (From Jail Tracker)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. JOHN DOE"
-              placeholderTextColor="#888"
-              value={inputName}
-              onChangeText={setInputName}
-            />
-
-            <Text style={styles.label}>Book Date in GCJ</Text>
-            <DatePickerInput
-              value={inputBookDate}
-              onChange={setInputBookDate}
-              title="Select Booking Date"
-              placeholder="YYYY-MM-DD"
-              style={{ marginBottom: 16 }}
-            />
-
-            <Text style={styles.label}>Departure / Release Date (Optional)</Text>
-            <DatePickerInput
-              value={inputDepDate}
-              onChange={setInputDepDate}
-              title="Select Departure Date"
-              placeholder="YYYY-MM-DD (or leave blank if present)"
-              allowClear
-              style={{ marginBottom: 16 }}
-            />
-
-            <Text style={styles.label}>Custom Field Key</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. Charges, Age, Cell, Decision Date"
-              placeholderTextColor="#888"
-              value={inputKey}
-              onChangeText={setInputKey}
-            />
-
-            <Text style={styles.label}>Custom Field Value</Text>
-            {inputKey.toLowerCase().includes('date') ? (
-              <DatePickerInput
-                value={inputValue}
-                onChange={setInputValue}
-                title={`Select ${inputKey}`}
-                placeholder="YYYY-MM-DD"
-                allowClear
-                style={{ marginBottom: 16 }}
-              />
-            ) : (
-              <TextInput
-                style={styles.input}
-                placeholder="e.g. Grand Larceny"
-                placeholderTextColor="#888"
-                value={inputValue}
-                onChangeText={setInputValue}
-              />
-            )}
-
-            <TouchableOpacity style={styles.button} onPress={handleAddRecord}>
-              <Text style={styles.buttonText}>Save to Database</Text>
-            </TouchableOpacity>
-          </ScrollView>
+          <AddRecordView
+            onRecordSaved={async (navigateToGrid) => {
+              await loadData();
+              if (navigateToGrid) {
+                setActiveTab('spreadsheet');
+              }
+            }}
+          />
         )}
       </View>
     </SafeAreaView>
@@ -404,45 +319,5 @@ const styles = StyleSheet.create({
   },
   contentContainer: {
     flex: 1,
-  },
-  insertContainer: {
-    padding: 24,
-    maxWidth: 600,
-    alignSelf: 'center',
-    width: '100%',
-  },
-  sectionTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#0f172a',
-    marginBottom: 16,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#334155',
-    marginBottom: 6,
-  },
-  input: {
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 14,
-    marginBottom: 16,
-    color: '#0f172a',
-  },
-  button: {
-    backgroundColor: '#2563eb',
-    padding: 14,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  buttonText: {
-    color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '600',
   },
 });

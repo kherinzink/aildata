@@ -1,5 +1,6 @@
 -- ============================================================================
 -- Aildata Framework - Relational Database Schema Definition (SQLite)
+-- Updated for Relational Redesign: Facilities, Agencies, Habeas, and Normalized Detentions
 -- ============================================================================
 
 PRAGMA journal_mode = WAL;
@@ -33,23 +34,46 @@ CREATE TABLE IF NOT EXISTS detainees (
     sex TEXT,
     country TEXT,
     ice_case_number TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    is_uncharged INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Facilities (Holding & Transfer Facilities)
+CREATE TABLE IF NOT EXISTS facilities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE
+);
+
+-- Agencies (Arresting / delivering / receiving agencies)
+CREATE TABLE IF NOT EXISTS agencies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE
+);
+
+-- Habeas (Habeas process notes, ongoing remarks)
+CREATE TABLE IF NOT EXISTS habeas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    notes TEXT NOT NULL
 );
 
 -- Detentions (Booking & Facility Stays)
 CREATE TABLE IF NOT EXISTS detentions (
     id TEXT PRIMARY KEY,
     detainee_id TEXT,
+    category TEXT,
     book_date_gcj TEXT,
     departure_date TEXT,
     cell TEXT,
-    days_in_gcj TEXT,
-    days_prior_facility TEXT,
-    came_from TEXT,
-    sent_to_note TEXT,
-    delivering_agency TEXT,
-    duplicate_jacket_returned TEXT,
-    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE
+    days_prior_facility INTEGER,
+    came_from INTEGER,
+    sent_to INTEGER,
+    delivering_agency INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
+    FOREIGN KEY(came_from) REFERENCES facilities(id) ON DELETE SET NULL,
+    FOREIGN KEY(sent_to) REFERENCES facilities(id) ON DELETE SET NULL,
+    FOREIGN KEY(delivering_agency) REFERENCES agencies(id) ON DELETE SET NULL
 );
 
 -- Charges (Legal Charges linked to bookings)
@@ -60,18 +84,18 @@ CREATE TABLE IF NOT EXISTS charges (
     FOREIGN KEY(detention_id) REFERENCES detentions(id) ON DELETE CASCADE
 );
 
--- Legal Proceedings (Judge orders, decision dates, habeas notes)
+-- Legal Proceedings (Judge orders, decision dates)
 CREATE TABLE IF NOT EXISTS legal_proceedings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     detention_id TEXT,
+    habeus_id INTEGER,
     judge_ordered TEXT,
     decision_date TEXT,
-    day_wait TEXT,
-    notes TEXT,
-    FOREIGN KEY(detention_id) REFERENCES detentions(id) ON DELETE CASCADE
+    FOREIGN KEY(detention_id) REFERENCES detentions(id) ON DELETE CASCADE,
+    FOREIGN KEY(habeus_id) REFERENCES habeas(id) ON DELETE SET NULL
 );
 
--- Correspondence (Penpals and location notes)
+-- Correspondence (Penpals & Location / Former Penpal Notes)
 CREATE TABLE IF NOT EXISTS correspondence (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     detainee_id TEXT,
@@ -88,6 +112,7 @@ CREATE TABLE IF NOT EXISTS users (
     salt TEXT,
     role TEXT NOT NULL DEFAULT 'viewer',
     status TEXT NOT NULL DEFAULT 'active',
+    token_version INTEGER NOT NULL DEFAULT 1,
     last_login DATETIME,
     invite_token TEXT,
     invite_expires_at DATETIME,
@@ -114,6 +139,30 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 5. Permanent Roll-up Snapshots (for historical metrics across retention sweeps)
+CREATE TABLE IF NOT EXISTS aggregate_rollups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    snapshot_date DATE NOT NULL UNIQUE,
+    total_active INTEGER NOT NULL,
+    total_released INTEGER NOT NULL,
+    with_penpal INTEGER NOT NULL,
+    by_country_json TEXT NOT NULL,
+    by_agency_json TEXT NOT NULL,
+    by_sex_json TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 6. Indexes for Fast Lookups
+CREATE INDEX IF NOT EXISTS idx_detainees_jacket ON detainees(jacket_number);
+CREATE INDEX IF NOT EXISTS idx_detainees_ice_case ON detainees(ice_case_number);
+CREATE INDEX IF NOT EXISTS idx_detainees_name ON detainees(name);
+CREATE INDEX IF NOT EXISTS idx_detentions_detainee_id ON detentions(detainee_id);
+CREATE INDEX IF NOT EXISTS idx_detentions_category ON detentions(category);
+CREATE INDEX IF NOT EXISTS idx_detentions_departure ON detentions(departure_date);
+CREATE INDEX IF NOT EXISTS idx_detentions_book_date ON detentions(book_date_gcj);
+CREATE INDEX IF NOT EXISTS idx_detentions_book_dep ON detentions(book_date_gcj, departure_date);
+CREATE INDEX IF NOT EXISTS idx_charges_detention_id ON charges(detention_id);
+CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_id ON correspondence(detainee_id);
 CREATE INDEX IF NOT EXISTS idx_users_invite_token ON users(invite_token);
 CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
 CREATE INDEX IF NOT EXISTS idx_failed_logins_identifier ON failed_logins(identifier);

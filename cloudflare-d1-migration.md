@@ -1,5 +1,7 @@
 # Implementation Plan: Migrating to Cloudflare D1 Database & Worker API (with Email Auth & RBAC Security)
 
+> **Status:** Historical / Completed Migration Plan. For the current D1 schema, auth/session architecture, and deployment workflow, see `TECHNICAL_ARCHITECTURE.md`, `SECURITY_REVIEW.md`, and `DEPLOYMENT_GUIDE.md`.
+
 ## Objective
 Migrate the `aildata` application from client-side `expo-sqlite` and browser `localStorage` to **Cloudflare D1** (serverless SQLite at the edge) backed by a **Cloudflare Worker API**, incorporating full **Security, Authentication (AuthN), and Authorization (AuthZ)** centered around **email-based user accounts** and Role-Based Access Control (RBAC).
 

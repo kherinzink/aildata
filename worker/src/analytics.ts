@@ -1,0 +1,1023 @@
+/**
+ * Advanced Relational Analytics Engine (Analyst & Admin Only)
+ * Supports multi-faceted cohort filtering, allowlisted cross-tabulation pivots,
+ * length-of-stay / wait-time percentile statistics, facility transfer flows,
+ * legal/charge/habeas breakdowns, and paginated cohort drill-downs.
+ */
+
+export interface AnalyticsFilter {
+  custodyStatus?: 'current' | 'departed' | 'all';
+  asOfDate?: string;
+  bookDateFrom?: string;
+  bookDateTo?: string;
+  country?: string;
+  agency?: string;
+  cameFrom?: string;
+  sentTo?: string;
+  judgeOrdered?: string;
+  chargedStatus?: 'all' | 'charged' | 'uncharged';
+  sex?: string;
+  ageGroup?: string;
+  penpalStatus?: 'all' | 'yes' | 'no';
+  habeasStatus?: 'all' | 'yes' | 'no';
+}
+
+export type PivotDimension =
+  | 'country'
+  | 'agency'
+  | 'came_from'
+  | 'sent_to'
+  | 'judge_ordered'
+  | 'charged_status'
+  | 'age_group'
+  | 'sex'
+  | 'custody_status'
+  | 'los_bucket'
+  | 'penpal_status'
+  | 'habeas_status';
+
+export interface AnalyticsDrilldownSlice {
+  rowDim?: PivotDimension;
+  rowVal?: string;
+  colDim?: PivotDimension;
+  colVal?: string;
+  losBucket?: string;
+  cameFrom?: string;
+  sentTo?: string;
+  charge?: string;
+  judgeOrdered?: string;
+  chargedStatus?: 'charged' | 'uncharged';
+  habeasStatus?: 'yes' | 'no';
+  agency?: string;
+  bookRangeStart?: string;
+  bookRangeEnd?: string;
+  departRangeStart?: string;
+  departRangeEnd?: string;
+  repeatOnly?: boolean;
+}
+
+export interface PercentileStats {
+  count: number;
+  mean: number;
+  median: number;
+  p75: number;
+  p90: number;
+  max: number;
+}
+
+export interface AnalyticsOptions {
+  countries: string[];
+  agencies: string[];
+  cameFromFacilities: string[];
+  sentToFacilities: string[];
+  judgeOrders: string[];
+  sexes: string[];
+  ageGroups: string[];
+}
+
+export interface PivotResult {
+  rowDim: PivotDimension;
+  colDim: PivotDimension;
+  rowLabels: string[];
+  colLabels: string[];
+  cells: Record<string, Record<string, number>>;
+  rowTotals: Record<string, number>;
+  colTotals: Record<string, number>;
+  grandTotal: number;
+}
+
+export interface AnalyticsSummary {
+  asOfDate: string;
+  cohort: {
+    detentionCount: number;
+    detaineeCount: number;
+    activeCount: number;
+    departedCount: number;
+    chargedCount: number;
+    unchargedCount: number;
+    habeasCount: number;
+    penpalCount: number;
+  };
+  pivot: PivotResult;
+  lengthOfStay: {
+    daysInGcj: PercentileStats;
+    daysPriorFacility: PercentileStats;
+    totalCombinedDays: PercentileStats;
+    decisionWaitDays: PercentileStats;
+    buckets: { label: string; count: number; percentage: number }[];
+    byJudgeOrder: { label: string; count: number; meanDays: number; medianDays: number }[];
+    byChargedStatus: { label: string; count: number; meanDays: number; medianDays: number }[];
+  };
+  facilityFlows: {
+    topOrigins: { facility: string; count: number; avgDaysPrior: number | null }[];
+    topDestinations: { facility: string; count: number }[];
+    topPairs: { from: string; to: string; count: number }[];
+  };
+  legalAndCharges: {
+    chargedSplit: {
+      charged: number;
+      uncharged: number;
+      chargedPct: number;
+      unchargedPct: number;
+    };
+    chargedByAgency: { agency: string; charged: number; uncharged: number; total: number; unchargedPct: number }[];
+    topCharges: { charge: string; count: number }[];
+    judgeOutcomes: { outcome: string; count: number; percentage: number; avgStayDays: number | null; avgWaitDays: number | null }[];
+    habeasImpact: {
+      withHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
+      withoutHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
+    };
+  };
+}
+
+const VALID_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const ALLOWED_DIMENSIONS = new Set<PivotDimension>([
+  'country',
+  'agency',
+  'came_from',
+  'sent_to',
+  'judge_ordered',
+  'charged_status',
+  'age_group',
+  'sex',
+  'custody_status',
+  'los_bucket',
+  'penpal_status',
+  'habeas_status'
+]);
+
+const VALID_AGE_GROUPS = new Set(['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']);
+const VALID_LOS_BUCKETS = ['0–30d', '31–60d', '61–90d', '91–180d', '180d+', 'Unknown'] as const;
+
+function resolveAsOf(raw?: string): string {
+  const today = new Date().toISOString().split('T')[0];
+  if (!raw) return today;
+  const trimmed = String(raw).trim();
+  if (VALID_ISO_RE.test(trimmed) && !isNaN(Date.parse(trimmed))) {
+    return trimmed;
+  }
+  return today;
+}
+
+function isValidIso(val?: string): val is string {
+  return Boolean(val && VALID_ISO_RE.test(val.trim()) && !isNaN(Date.parse(val.trim())));
+}
+
+function computeAgeGroup(ageRaw: string | null | undefined): string {
+  if (!ageRaw) return 'Unknown';
+  const n = parseInt(String(ageRaw).trim(), 10);
+  if (Number.isNaN(n) || n <= 0) return 'Unknown';
+  if (n < 18) return 'Under 18';
+  if (n <= 25) return '18–25';
+  if (n <= 35) return '26–35';
+  if (n <= 50) return '36–50';
+  return '51+';
+}
+
+function computeLosBucket(days: number | null): string {
+  if (days === null || Number.isNaN(days) || days < 0) return 'Unknown';
+  if (days <= 30) return '0–30d';
+  if (days <= 60) return '31–60d';
+  if (days <= 90) return '61–90d';
+  if (days <= 180) return '91–180d';
+  return '180d+';
+}
+
+function computePercentiles(values: number[]): PercentileStats {
+  if (values.length === 0) {
+    return { count: 0, mean: 0, median: 0, p75: 0, p90: 0, max: 0 };
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const count = sorted.length;
+  const sum = sorted.reduce((acc, v) => acc + v, 0);
+  const mean = Number((sum / count).toFixed(1));
+  const quantile = (q: number) => {
+    const pos = (count - 1) * q;
+    const base = Math.floor(pos);
+    const rest = pos - base;
+    const next = sorted[base + 1] !== undefined ? sorted[base + 1] : sorted[base];
+    return Number((sorted[base] + rest * (next - sorted[base])).toFixed(1));
+  };
+  return {
+    count,
+    mean,
+    median: quantile(0.5),
+    p75: quantile(0.75),
+    p90: quantile(0.9),
+    max: sorted[count - 1]
+  };
+}
+
+interface CohortRow {
+  detention_id: string;
+  detainee_id: string;
+  jacket_number: string | null;
+  name: string | null;
+  ice_case_number: string | null;
+  age: string | null;
+  race: string | null;
+  sex: string | null;
+  country: string | null;
+  book_date_gcj: string | null;
+  departure_date: string | null;
+  cell: string | null;
+  days_prior_facility: number | null;
+  came_from: string | null;
+  sent_to: string | null;
+  delivering_agency: string | null;
+  charge_count: number;
+  charges_summary: string | null;
+  judge_ordered: string | null;
+  decision_date: string | null;
+  habeas_notes: string | null;
+  penpal: string | null;
+  days_in_gcj: number | null;
+  day_wait: number | null;
+  is_active: number;
+}
+
+function getRowDimensionValue(row: CohortRow, dim: PivotDimension): string {
+  switch (dim) {
+    case 'country':
+      return row.country?.trim() || 'Unknown';
+    case 'agency':
+      return row.delivering_agency?.trim() || 'Unknown';
+    case 'came_from':
+      return row.came_from?.trim() || 'None / Direct';
+    case 'sent_to':
+      return row.sent_to?.trim() || 'None Recorded';
+    case 'judge_ordered':
+      return row.judge_ordered?.trim() || 'No Order Recorded';
+    case 'charged_status':
+      return row.charge_count > 0 ? 'Charged' : 'Uncharged';
+    case 'age_group':
+      return computeAgeGroup(row.age);
+    case 'sex':
+      return row.sex?.trim() || 'Unknown';
+    case 'custody_status':
+      return row.is_active ? 'In Custody' : 'Departed';
+    case 'los_bucket':
+      return computeLosBucket(row.days_in_gcj);
+    case 'penpal_status':
+      return row.penpal?.trim() ? 'Has Penpal' : 'No Penpal';
+    case 'habeas_status':
+      return row.habeas_notes?.trim() ? 'Has Habeas Notes' : 'No Habeas Notes';
+  }
+}
+
+function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string; params: any[] } {
+  const whereClauses: string[] = [];
+  const params: any[] = [];
+
+  // Select expressions bind `asOf` twice (for days_in_gcj and is_active)
+  const selectParams: any[] = [asOf, asOf, asOf];
+
+  const ACTIVE_SQL = `(
+    (
+      dt.book_date_gcj IS NULL
+      OR TRIM(dt.book_date_gcj) = ''
+      OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      OR substr(dt.book_date_gcj, 1, 10) <= ?
+    )
+    AND (
+      dt.departure_date IS NULL
+      OR TRIM(dt.departure_date) = ''
+      OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+      OR dt.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      OR substr(dt.departure_date, 1, 10) > ?
+    )
+  )`;
+
+  const DEPARTED_SQL = `(
+    dt.departure_date IS NOT NULL
+    AND TRIM(dt.departure_date) != ''
+    AND LOWER(TRIM(dt.departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+    AND dt.departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+    AND substr(dt.departure_date, 1, 10) <= ?
+  )`;
+
+  const custody = filter.custodyStatus || 'current';
+  if (custody === 'current') {
+    whereClauses.push(ACTIVE_SQL);
+    params.push(asOf, asOf);
+  } else if (custody === 'departed') {
+    whereClauses.push(DEPARTED_SQL);
+    params.push(asOf);
+  } else if (filter.asOfDate && isValidIso(filter.asOfDate)) {
+    // When viewing 'all' with an explicit historical cutoff, restrict to stays booked on/before cutoff
+    whereClauses.push(`(
+      dt.book_date_gcj IS NULL
+      OR TRIM(dt.book_date_gcj) = ''
+      OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      OR substr(dt.book_date_gcj, 1, 10) <= ?
+    )`);
+    params.push(asOf);
+  }
+
+  if (isValidIso(filter.bookDateFrom)) {
+    whereClauses.push(`dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' AND substr(dt.book_date_gcj, 1, 10) >= ?`);
+    params.push(filter.bookDateFrom.trim());
+  }
+  if (isValidIso(filter.bookDateTo)) {
+    whereClauses.push(`dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' AND substr(dt.book_date_gcj, 1, 10) <= ?`);
+    params.push(filter.bookDateTo.trim());
+  }
+  if (filter.country && filter.country.trim()) {
+    if (filter.country.trim().toLowerCase() === 'unknown') {
+      whereClauses.push(`(d.country IS NULL OR TRIM(d.country) = '')`);
+    } else {
+      whereClauses.push(`LOWER(TRIM(d.country)) = LOWER(?)`);
+      params.push(filter.country.trim());
+    }
+  }
+  if (filter.agency && filter.agency.trim()) {
+    if (filter.agency.trim().toLowerCase() === 'unknown') {
+      whereClauses.push(`(a.name IS NULL OR TRIM(a.name) = '')`);
+    } else {
+      whereClauses.push(`LOWER(TRIM(a.name)) = LOWER(?)`);
+      params.push(filter.agency.trim());
+    }
+  }
+  if (filter.cameFrom && filter.cameFrom.trim()) {
+    if (filter.cameFrom.trim().toLowerCase() === 'none / direct') {
+      whereClauses.push(`(f_from.name IS NULL OR TRIM(f_from.name) = '')`);
+    } else {
+      whereClauses.push(`LOWER(TRIM(f_from.name)) = LOWER(?)`);
+      params.push(filter.cameFrom.trim());
+    }
+  }
+  if (filter.sentTo && filter.sentTo.trim()) {
+    if (filter.sentTo.trim().toLowerCase() === 'none recorded') {
+      whereClauses.push(`(f_to.name IS NULL OR TRIM(f_to.name) = '')`);
+    } else {
+      whereClauses.push(`LOWER(TRIM(f_to.name)) = LOWER(?)`);
+      params.push(filter.sentTo.trim());
+    }
+  }
+  if (filter.judgeOrdered && filter.judgeOrdered.trim()) {
+    if (filter.judgeOrdered.trim().toLowerCase() === 'no order recorded') {
+      whereClauses.push(`NOT EXISTS (SELECT 1 FROM legal_proceedings lp WHERE lp.detention_id = dt.id AND lp.judge_ordered IS NOT NULL AND TRIM(lp.judge_ordered) != '')`);
+    } else {
+      whereClauses.push(`EXISTS (SELECT 1 FROM legal_proceedings lp WHERE lp.detention_id = dt.id AND LOWER(TRIM(lp.judge_ordered)) = LOWER(?))`);
+      params.push(filter.judgeOrdered.trim());
+    }
+  }
+  if (filter.chargedStatus === 'charged') {
+    whereClauses.push(`EXISTS (SELECT 1 FROM charges c WHERE c.detention_id = dt.id)`);
+  } else if (filter.chargedStatus === 'uncharged') {
+    whereClauses.push(`NOT EXISTS (SELECT 1 FROM charges c WHERE c.detention_id = dt.id)`);
+  }
+  if (filter.sex && filter.sex.trim()) {
+    if (filter.sex.trim().toLowerCase() === 'unknown') {
+      whereClauses.push(`(d.sex IS NULL OR TRIM(d.sex) = '')`);
+    } else {
+      whereClauses.push(`LOWER(TRIM(d.sex)) = LOWER(?)`);
+      params.push(filter.sex.trim());
+    }
+  }
+  if (filter.ageGroup && VALID_AGE_GROUPS.has(filter.ageGroup)) {
+    switch (filter.ageGroup) {
+      case 'Under 18':
+        whereClauses.push(`CAST(d.age AS INT) > 0 AND CAST(d.age AS INT) < 18`);
+        break;
+      case '18–25':
+        whereClauses.push(`CAST(d.age AS INT) BETWEEN 18 AND 25`);
+        break;
+      case '26–35':
+        whereClauses.push(`CAST(d.age AS INT) BETWEEN 26 AND 35`);
+        break;
+      case '36–50':
+        whereClauses.push(`CAST(d.age AS INT) BETWEEN 36 AND 50`);
+        break;
+      case '51+':
+        whereClauses.push(`CAST(d.age AS INT) >= 51`);
+        break;
+      case 'Unknown':
+        whereClauses.push(`(d.age IS NULL OR TRIM(d.age) = '' OR CAST(d.age AS INT) <= 0)`);
+        break;
+    }
+  }
+  if (filter.penpalStatus === 'yes') {
+    whereClauses.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
+  } else if (filter.penpalStatus === 'no') {
+    whereClauses.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
+  }
+  if (filter.habeasStatus === 'yes') {
+    whereClauses.push(`EXISTS (SELECT 1 FROM legal_proceedings lp INNER JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL AND TRIM(h.notes) != '')`);
+  } else if (filter.habeasStatus === 'no') {
+    whereClauses.push(`NOT EXISTS (SELECT 1 FROM legal_proceedings lp INNER JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL AND TRIM(h.notes) != '')`);
+  }
+
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+  const sql = `
+    SELECT
+      dt.id AS detention_id,
+      d.id AS detainee_id,
+      d.jacket_number,
+      d.name,
+      d.ice_case_number,
+      d.age,
+      d.race,
+      d.sex,
+      d.country,
+      dt.book_date_gcj,
+      dt.departure_date,
+      dt.cell,
+      dt.days_prior_facility,
+      f_from.name AS came_from,
+      f_to.name AS sent_to,
+      a.name AS delivering_agency,
+      (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) AS charge_count,
+      (SELECT GROUP_CONCAT(c.charge_description, ' ;; ') FROM charges c WHERE c.detention_id = dt.id) AS charges_summary,
+      (SELECT lp.judge_ordered FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) AS judge_ordered,
+      (SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) AS decision_date,
+      (SELECT h.notes FROM legal_proceedings lp INNER JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL AND TRIM(h.notes) != '' LIMIT 1) AS habeas_notes,
+      (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0') LIMIT 1) AS penpal,
+      CASE
+        WHEN dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+        THEN CAST(
+          MAX(0, julianday(
+            CASE
+              WHEN dt.departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+               AND substr(dt.departure_date, 1, 10) <= ?
+              THEN substr(dt.departure_date, 1, 10)
+              ELSE ?
+            END
+          ) - julianday(substr(dt.book_date_gcj, 1, 10)))
+          AS INTEGER
+        )
+        ELSE NULL
+      END AS days_in_gcj,
+      CASE
+        WHEN dt.departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+         AND (SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+        THEN CAST(
+          MAX(0, julianday(substr(dt.departure_date, 1, 10)) - julianday(substr((SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1), 1, 10)))
+          AS INTEGER
+        )
+        ELSE NULL
+      END AS day_wait,
+      CASE
+        WHEN dt.departure_date IS NULL
+          OR TRIM(dt.departure_date) = ''
+          OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+          OR dt.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+          OR substr(dt.departure_date, 1, 10) > ?
+        THEN 1
+        ELSE 0
+      END AS is_active
+    FROM detentions dt
+    INNER JOIN detainees d ON d.id = dt.detainee_id
+    LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+    LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+    LEFT JOIN agencies a ON a.id = dt.delivering_agency
+    ${whereSql}
+    ORDER BY dt.book_date_gcj DESC, d.created_at DESC
+  `;
+
+  return { sql, params: [...selectParams, ...params] };
+}
+
+export async function getAnalyticsFilterOptions(db: D1Database): Promise<AnalyticsOptions> {
+  const [countriesRes, agenciesRes, cameFromRes, sentToRes, judgeRes, sexRes] = await Promise.all([
+    db.prepare(`
+      SELECT MIN(TRIM(country)) AS val
+      FROM detainees
+      WHERE country IS NOT NULL AND TRIM(country) != ''
+      GROUP BY LOWER(TRIM(country))
+      ORDER BY COUNT(*) DESC
+      LIMIT 100
+    `).all<{ val: string }>(),
+    db.prepare(`
+      SELECT MIN(TRIM(a.name)) AS val
+      FROM agencies a
+      INNER JOIN detentions dt ON dt.delivering_agency = a.id
+      WHERE a.name IS NOT NULL AND TRIM(a.name) != ''
+      GROUP BY LOWER(TRIM(a.name))
+      ORDER BY COUNT(*) DESC
+      LIMIT 100
+    `).all<{ val: string }>(),
+    db.prepare(`
+      SELECT MIN(TRIM(f.name)) AS val
+      FROM facilities f
+      INNER JOIN detentions dt ON dt.came_from = f.id
+      WHERE f.name IS NOT NULL AND TRIM(f.name) != ''
+      GROUP BY LOWER(TRIM(f.name))
+      ORDER BY COUNT(*) DESC
+      LIMIT 100
+    `).all<{ val: string }>(),
+    db.prepare(`
+      SELECT MIN(TRIM(f.name)) AS val
+      FROM facilities f
+      INNER JOIN detentions dt ON dt.sent_to = f.id
+      WHERE f.name IS NOT NULL AND TRIM(f.name) != ''
+      GROUP BY LOWER(TRIM(f.name))
+      ORDER BY COUNT(*) DESC
+      LIMIT 100
+    `).all<{ val: string }>(),
+    db.prepare(`
+      SELECT DISTINCT TRIM(judge_ordered) AS val
+      FROM legal_proceedings
+      WHERE judge_ordered IS NOT NULL AND TRIM(judge_ordered) != ''
+      ORDER BY val ASC
+    `).all<{ val: string }>(),
+    db.prepare(`
+      SELECT MIN(TRIM(sex)) AS val
+      FROM detainees
+      WHERE sex IS NOT NULL AND TRIM(sex) != ''
+      GROUP BY LOWER(TRIM(sex))
+      ORDER BY COUNT(*) DESC
+    `).all<{ val: string }>()
+  ]);
+
+  return {
+    countries: (countriesRes.results || []).map(r => r.val),
+    agencies: (agenciesRes.results || []).map(r => r.val),
+    cameFromFacilities: (cameFromRes.results || []).map(r => r.val),
+    sentToFacilities: (sentToRes.results || []).map(r => r.val),
+    judgeOrders: (judgeRes.results || []).map(r => r.val),
+    sexes: (sexRes.results || []).map(r => r.val),
+    ageGroups: ['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']
+  };
+}
+
+export async function runAnalyticsSummary(
+  db: D1Database,
+  filter: AnalyticsFilter = {},
+  rawRowDim: PivotDimension = 'country',
+  rawColDim: PivotDimension = 'judge_ordered'
+): Promise<AnalyticsSummary> {
+  const rowDim: PivotDimension = ALLOWED_DIMENSIONS.has(rawRowDim) ? rawRowDim : 'country';
+  const colDim: PivotDimension = ALLOWED_DIMENSIONS.has(rawColDim) ? rawColDim : 'judge_ordered';
+  const asOf = resolveAsOf(filter.asOfDate);
+
+  const { sql, params } = buildCohortQuery(filter, asOf);
+  const res = await db.prepare(sql).bind(...params).all<CohortRow>();
+  const rows = res.results || [];
+
+  // Cohort summary
+  const distinctDetainees = new Set<string>();
+  let activeCount = 0;
+  let departedCount = 0;
+  let chargedCount = 0;
+  let unchargedCount = 0;
+  let habeasCount = 0;
+  let penpalCount = 0;
+
+  // Pivot accumulators (case-normalized key -> canonical display label)
+  const rowKeyToLabel = new Map<string, string>();
+  const colKeyToLabel = new Map<string, string>();
+  const rowCounts = new Map<string, number>();
+  const colCounts = new Map<string, number>();
+  const cellCounts = new Map<string, Map<string, number>>();
+
+  // LOS accumulators
+  const daysInGcjVals: number[] = [];
+  const daysPriorVals: number[] = [];
+  const combinedDaysVals: number[] = [];
+  const waitDaysVals: number[] = [];
+  const bucketCounts = new Map<string, number>(VALID_LOS_BUCKETS.map(b => [b, 0]));
+  const stayByJudge = new Map<string, number[]>();
+  const waitByJudge = new Map<string, number[]>();
+  const judgeCounts = new Map<string, number>();
+  const stayByCharged = new Map<string, number[]>();
+
+  // Facility Flow accumulators
+  const originMap = new Map<string, { label: string; count: number; priorSum: number; priorCount: number }>();
+  const destMap = new Map<string, { label: string; count: number }>();
+  const pairMap = new Map<string, { from: string; to: string; count: number }>();
+
+  // Legal / Charges / Habeas accumulators
+  const agencyChargedMap = new Map<string, { label: string; charged: number; uncharged: number }>();
+  const chargeFreqMap = new Map<string, { label: string; count: number }>();
+  const habeasStayVals: number[] = [];
+  const nonHabeasStayVals: number[] = [];
+  let habeasActive = 0;
+  let nonHabeasActive = 0;
+
+  for (const row of rows) {
+    distinctDetainees.add(row.detainee_id);
+    if (row.is_active) activeCount++;
+    else departedCount++;
+
+    const isCharged = row.charge_count > 0;
+    if (isCharged) chargedCount++;
+    else unchargedCount++;
+
+    const hasHabeas = Boolean(row.habeas_notes && row.habeas_notes.trim());
+    if (hasHabeas) {
+      habeasCount++;
+      if (row.is_active) habeasActive++;
+    } else {
+      if (row.is_active) nonHabeasActive++;
+    }
+
+    if (row.penpal && row.penpal.trim()) penpalCount++;
+
+    // 1. Cross-Tab Pivot
+    const rLabel = getRowDimensionValue(row, rowDim);
+    const cLabel = getRowDimensionValue(row, colDim);
+    const rKey = rLabel.toLowerCase();
+    const cKey = cLabel.toLowerCase();
+    if (!rowKeyToLabel.has(rKey)) rowKeyToLabel.set(rKey, rLabel);
+    if (!colKeyToLabel.has(cKey)) colKeyToLabel.set(cKey, cLabel);
+    rowCounts.set(rKey, (rowCounts.get(rKey) || 0) + 1);
+    colCounts.set(cKey, (colCounts.get(cKey) || 0) + 1);
+    let inner = cellCounts.get(rKey);
+    if (!inner) {
+      inner = new Map<string, number>();
+      cellCounts.set(rKey, inner);
+    }
+    inner.set(cKey, (inner.get(cKey) || 0) + 1);
+
+    // 2. LOS & Wait Times
+    const gcjDays = typeof row.days_in_gcj === 'number' && !Number.isNaN(row.days_in_gcj) ? row.days_in_gcj : null;
+    const priorDays = typeof row.days_prior_facility === 'number' && !Number.isNaN(row.days_prior_facility) && row.days_prior_facility >= 0
+      ? row.days_prior_facility
+      : null;
+    const waitDays = typeof row.day_wait === 'number' && !Number.isNaN(row.day_wait) ? row.day_wait : null;
+
+    if (gcjDays !== null) {
+      daysInGcjVals.push(gcjDays);
+      if (hasHabeas) habeasStayVals.push(gcjDays);
+      else nonHabeasStayVals.push(gcjDays);
+    }
+    if (priorDays !== null) daysPriorVals.push(priorDays);
+    if (gcjDays !== null || priorDays !== null) {
+      combinedDaysVals.push((gcjDays ?? 0) + (priorDays ?? 0));
+    }
+    if (waitDays !== null) waitDaysVals.push(waitDays);
+
+    const bucket = computeLosBucket(gcjDays);
+    bucketCounts.set(bucket, (bucketCounts.get(bucket) || 0) + 1);
+
+    const judgeLabel = row.judge_ordered?.trim() || 'No Order Recorded';
+    judgeCounts.set(judgeLabel, (judgeCounts.get(judgeLabel) || 0) + 1);
+    if (gcjDays !== null) {
+      const list = stayByJudge.get(judgeLabel) || [];
+      list.push(gcjDays);
+      stayByJudge.set(judgeLabel, list);
+    }
+    if (waitDays !== null) {
+      const list = waitByJudge.get(judgeLabel) || [];
+      list.push(waitDays);
+      waitByJudge.set(judgeLabel, list);
+    }
+
+    const chargedLabel = isCharged ? 'Charged' : 'Uncharged';
+    if (gcjDays !== null) {
+      const list = stayByCharged.get(chargedLabel) || [];
+      list.push(gcjDays);
+      stayByCharged.set(chargedLabel, list);
+    }
+
+    // 3. Facility Flows
+    const fromName = row.came_from?.trim();
+    const toName = row.sent_to?.trim();
+    if (fromName) {
+      const key = fromName.toLowerCase();
+      const entry = originMap.get(key) || { label: fromName, count: 0, priorSum: 0, priorCount: 0 };
+      entry.count++;
+      if (priorDays !== null) {
+        entry.priorSum += priorDays;
+        entry.priorCount++;
+      }
+      originMap.set(key, entry);
+    }
+    if (toName) {
+      const key = toName.toLowerCase();
+      const entry = destMap.get(key) || { label: toName, count: 0 };
+      entry.count++;
+      destMap.set(key, entry);
+    }
+    if (fromName && toName) {
+      const pKey = `${fromName.toLowerCase()}|||${toName.toLowerCase()}`;
+      const entry = pairMap.get(pKey) || { from: fromName, to: toName, count: 0 };
+      entry.count++;
+      pairMap.set(pKey, entry);
+    }
+
+    // 4. Legal & Charges
+    const agencyLabel = row.delivering_agency?.trim() || 'Unknown';
+    const agKey = agencyLabel.toLowerCase();
+    const agEntry = agencyChargedMap.get(agKey) || { label: agencyLabel, charged: 0, uncharged: 0 };
+    if (isCharged) agEntry.charged++;
+    else agEntry.uncharged++;
+    agencyChargedMap.set(agKey, agEntry);
+
+    if (row.charges_summary) {
+      const parts = row.charges_summary.split(' ;; ').map(s => s.trim()).filter(Boolean);
+      for (const ch of parts) {
+        const chKey = ch.toLowerCase();
+        const chEntry = chargeFreqMap.get(chKey) || { label: ch, count: 0 };
+        chEntry.count++;
+        chargeFreqMap.set(chKey, chEntry);
+      }
+    }
+  }
+
+  // Finalize Pivot (Top 12 rows × Top 8 columns)
+  const sortedRowKeys = Array.from(rowCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 12)
+    .map(([k]) => k);
+  const sortedColKeys = Array.from(colCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 8)
+    .map(([k]) => k);
+
+  const rowLabels = sortedRowKeys.map(k => rowKeyToLabel.get(k)!);
+  const colLabels = sortedColKeys.map(k => colKeyToLabel.get(k)!);
+  const cells: Record<string, Record<string, number>> = {};
+  const rowTotals: Record<string, number> = {};
+  const colTotals: Record<string, number> = {};
+  for (const cl of colLabels) colTotals[cl] = 0;
+
+  let grandTotal = 0;
+  for (let rIdx = 0; rIdx < sortedRowKeys.length; rIdx++) {
+    const rKey = sortedRowKeys[rIdx];
+    const rLabel = rowLabels[rIdx];
+    cells[rLabel] = {};
+    let rSum = 0;
+    const inner = cellCounts.get(rKey);
+    for (let cIdx = 0; cIdx < sortedColKeys.length; cIdx++) {
+      const cKey = sortedColKeys[cIdx];
+      const cLabel = colLabels[cIdx];
+      const val = inner?.get(cKey) || 0;
+      cells[rLabel][cLabel] = val;
+      rSum += val;
+      colTotals[cLabel] += val;
+    }
+    rowTotals[rLabel] = rSum;
+    grandTotal += rSum;
+  }
+
+  const totalRows = Math.max(rows.length, 1);
+
+  // Finalize LOS buckets & subgroup stats
+  const buckets = VALID_LOS_BUCKETS.map(label => {
+    const count = bucketCounts.get(label) || 0;
+    return {
+      label,
+      count,
+      percentage: Number(((count / totalRows) * 100).toFixed(1))
+    };
+  });
+
+  const byJudgeOrder = Array.from(stayByJudge.entries())
+    .map(([label, vals]) => {
+      const p = computePercentiles(vals);
+      return { label, count: vals.length, meanDays: p.mean, medianDays: p.median };
+    })
+    .sort((a, b) => b.count - a.count);
+
+  const byChargedStatus = ['Charged', 'Uncharged'].map(label => {
+    const vals = stayByCharged.get(label) || [];
+    const p = computePercentiles(vals);
+    return { label, count: vals.length, meanDays: p.mean, medianDays: p.median };
+  });
+
+  // Finalize Facility Flows
+  const topOrigins = Array.from(originMap.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10)
+    .map(e => ({
+      facility: e.label,
+      count: e.count,
+      avgDaysPrior: e.priorCount > 0 ? Number((e.priorSum / e.priorCount).toFixed(1)) : null
+    }));
+
+  const topDestinations = Array.from(destMap.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10)
+    .map(e => ({ facility: e.label, count: e.count }));
+
+  const topPairs = Array.from(pairMap.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 15);
+
+  // Finalize Legal & Charges
+  const chargedByAgency = Array.from(agencyChargedMap.values())
+    .map(e => {
+      const total = e.charged + e.uncharged;
+      return {
+        agency: e.label,
+        charged: e.charged,
+        uncharged: e.uncharged,
+        total,
+        unchargedPct: Number(((e.uncharged / Math.max(total, 1)) * 100).toFixed(1))
+      };
+    })
+    .sort((a, b) => b.total - a.total)
+    .slice(0, 8);
+
+  const topCharges = Array.from(chargeFreqMap.values())
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 12)
+    .map(e => ({ charge: e.label, count: e.count }));
+
+  const judgeOutcomes = Array.from(judgeCounts.entries())
+    .map(([outcome, count]) => {
+      const stays = stayByJudge.get(outcome) || [];
+      const waits = waitByJudge.get(outcome) || [];
+      return {
+        outcome,
+        count,
+        percentage: Number(((count / totalRows) * 100).toFixed(1)),
+        avgStayDays: stays.length > 0 ? computePercentiles(stays).mean : null,
+        avgWaitDays: waits.length > 0 ? computePercentiles(waits).mean : null
+      };
+    })
+    .sort((a, b) => b.count - a.count);
+
+  const nonHabeasCount = rows.length - habeasCount;
+  const habeasStats = computePercentiles(habeasStayVals);
+  const nonHabeasStats = computePercentiles(nonHabeasStayVals);
+
+  return {
+    asOfDate: asOf,
+    cohort: {
+      detentionCount: rows.length,
+      detaineeCount: distinctDetainees.size,
+      activeCount,
+      departedCount,
+      chargedCount,
+      unchargedCount,
+      habeasCount,
+      penpalCount
+    },
+    pivot: {
+      rowDim,
+      colDim,
+      rowLabels,
+      colLabels,
+      cells,
+      rowTotals,
+      colTotals,
+      grandTotal
+    },
+    lengthOfStay: {
+      daysInGcj: computePercentiles(daysInGcjVals),
+      daysPriorFacility: computePercentiles(daysPriorVals),
+      totalCombinedDays: computePercentiles(combinedDaysVals),
+      decisionWaitDays: computePercentiles(waitDaysVals),
+      buckets,
+      byJudgeOrder,
+      byChargedStatus
+    },
+    facilityFlows: {
+      topOrigins,
+      topDestinations,
+      topPairs
+    },
+    legalAndCharges: {
+      chargedSplit: {
+        charged: chargedCount,
+        uncharged: unchargedCount,
+        chargedPct: Number(((chargedCount / totalRows) * 100).toFixed(1)),
+        unchargedPct: Number(((unchargedCount / totalRows) * 100).toFixed(1))
+      },
+      chargedByAgency,
+      topCharges,
+      judgeOutcomes,
+      habeasImpact: {
+        withHabeas: {
+          count: habeasCount,
+          percentage: Number(((habeasCount / totalRows) * 100).toFixed(1)),
+          meanStayDays: habeasStats.mean,
+          medianStayDays: habeasStats.median,
+          activePct: habeasCount > 0 ? Number(((habeasActive / habeasCount) * 100).toFixed(1)) : 0
+        },
+        withoutHabeas: {
+          count: nonHabeasCount,
+          percentage: Number(((nonHabeasCount / totalRows) * 100).toFixed(1)),
+          meanStayDays: nonHabeasStats.mean,
+          medianStayDays: nonHabeasStats.median,
+          activePct: nonHabeasCount > 0 ? Number(((nonHabeasActive / nonHabeasCount) * 100).toFixed(1)) : 0
+        }
+      }
+    }
+  };
+}
+
+export async function runAnalyticsDrilldown(
+  db: D1Database,
+  filter: AnalyticsFilter = {},
+  slice: AnalyticsDrilldownSlice = {},
+  limit = 50,
+  offset = 0
+): Promise<{ results: any[]; total: number; asOfDate: string }> {
+  const asOf = resolveAsOf(filter.asOfDate);
+  const safeLimit = Math.min(Math.max(1, Number(limit) || 50), 200);
+  const safeOffset = Math.max(0, Number(offset) || 0);
+
+  const { sql, params } = buildCohortQuery(filter, asOf);
+  const res = await db.prepare(sql).bind(...params).all<CohortRow>();
+  let rows = res.results || [];
+
+  // Apply click-slice refinements safely in-memory over the already-filtered cohort
+  if (slice.rowDim && ALLOWED_DIMENSIONS.has(slice.rowDim) && slice.rowVal !== undefined) {
+    const target = String(slice.rowVal).trim().toLowerCase();
+    rows = rows.filter(r => getRowDimensionValue(r, slice.rowDim!).toLowerCase() === target);
+  }
+  if (slice.colDim && ALLOWED_DIMENSIONS.has(slice.colDim) && slice.colVal !== undefined) {
+    const target = String(slice.colVal).trim().toLowerCase();
+    rows = rows.filter(r => getRowDimensionValue(r, slice.colDim!).toLowerCase() === target);
+  }
+  if (slice.losBucket) {
+    rows = rows.filter(r => computeLosBucket(r.days_in_gcj) === slice.losBucket);
+  }
+  if (slice.cameFrom) {
+    const target = slice.cameFrom.trim().toLowerCase();
+    rows = rows.filter(r => (r.came_from?.trim().toLowerCase() || '') === target);
+  }
+  if (slice.sentTo) {
+    const target = slice.sentTo.trim().toLowerCase();
+    rows = rows.filter(r => (r.sent_to?.trim().toLowerCase() || '') === target);
+  }
+  if (slice.agency) {
+    const target = slice.agency.trim().toLowerCase();
+    rows = rows.filter(r => (r.delivering_agency?.trim().toLowerCase() || 'unknown') === target);
+  }
+  if (slice.judgeOrdered) {
+    const target = slice.judgeOrdered.trim().toLowerCase();
+    rows = rows.filter(r => (r.judge_ordered?.trim().toLowerCase() || 'no order recorded') === target);
+  }
+  if (slice.chargedStatus === 'charged') {
+    rows = rows.filter(r => r.charge_count > 0);
+  } else if (slice.chargedStatus === 'uncharged') {
+    rows = rows.filter(r => r.charge_count === 0);
+  }
+  if (slice.habeasStatus === 'yes') {
+    rows = rows.filter(r => Boolean(r.habeas_notes && r.habeas_notes.trim()));
+  } else if (slice.habeasStatus === 'no') {
+    rows = rows.filter(r => !r.habeas_notes || !r.habeas_notes.trim());
+  }
+  if (slice.charge) {
+    const target = slice.charge.trim().toLowerCase();
+    rows = rows.filter(r => {
+      if (!r.charges_summary) return false;
+      return r.charges_summary.split(' ;; ').some(c => c.trim().toLowerCase() === target);
+    });
+  }
+  if (isValidIso(slice.bookRangeStart) || isValidIso(slice.bookRangeEnd)) {
+    const start = isValidIso(slice.bookRangeStart) ? slice.bookRangeStart.trim() : '0000-01-01';
+    const end = isValidIso(slice.bookRangeEnd) ? slice.bookRangeEnd.trim() : '9999-12-31';
+    rows = rows.filter(r => {
+      const b = r.book_date_gcj?.trim().substring(0, 10) || '';
+      return VALID_ISO_RE.test(b) && b >= start && b <= end;
+    });
+  }
+  if (isValidIso(slice.departRangeStart) || isValidIso(slice.departRangeEnd)) {
+    const start = isValidIso(slice.departRangeStart) ? slice.departRangeStart.trim() : '0000-01-01';
+    const end = isValidIso(slice.departRangeEnd) ? slice.departRangeEnd.trim() : '9999-12-31';
+    rows = rows.filter(r => {
+      const d = r.departure_date?.trim().substring(0, 10) || '';
+      return VALID_ISO_RE.test(d) && d >= start && d <= end;
+    });
+  }
+  if (slice.repeatOnly) {
+    const repeatRes = await db.prepare(`
+      SELECT detainee_id
+      FROM detentions
+      GROUP BY detainee_id
+      HAVING COUNT(*) > 1
+    `).all<{ detainee_id: string }>();
+    const repeatIds = new Set((repeatRes.results || []).map(r => r.detainee_id));
+    rows = rows.filter(r => repeatIds.has(r.detainee_id));
+  }
+
+  const total = rows.length;
+  const paged = rows.slice(safeOffset, safeOffset + safeLimit).map(r => ({
+    id: r.detainee_id,
+    detention_id: r.detention_id,
+    jacket_number: r.jacket_number,
+    name: r.name,
+    ice_case_number: r.ice_case_number,
+    age: r.age,
+    race: r.race,
+    sex: r.sex,
+    country: r.country,
+    book_date_gcj: r.book_date_gcj,
+    departure_date: r.departure_date,
+    cell: r.cell,
+    days_in_gcj: r.days_in_gcj,
+    days_prior_facility: r.days_prior_facility,
+    came_from: r.came_from,
+    sent_to: r.sent_to,
+    sent_to_note: r.sent_to,
+    delivering_agency: r.delivering_agency,
+    charge_count: r.charge_count,
+    charges_summary: r.charges_summary ? r.charges_summary.replace(/ ;; /g, '; ') : null,
+    judge_ordered: r.judge_ordered,
+    decision_date: r.decision_date,
+    day_wait: r.day_wait,
+    habeas_notes: r.habeas_notes,
+    penpal: r.penpal,
+    is_active: Boolean(r.is_active)
+  }));
+
+  return { results: paged, total, asOfDate: asOf };
+}

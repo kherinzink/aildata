@@ -206,6 +206,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   <Text style={styles.value}>{detainee.days_in_gcj || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
+                  <Text style={styles.label}>Days Prior Facility</Text>
+                  <Text style={styles.value}>{detainee.days_prior_facility || 'N/A'}</Text>
+                </View>
+                <View style={styles.field}>
                   <Text style={styles.label}>Delivering Agency</Text>
                   <Text style={styles.value}>{detainee.delivering_agency || 'N/A'}</Text>
                 </View>

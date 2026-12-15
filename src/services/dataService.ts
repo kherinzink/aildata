@@ -22,12 +22,22 @@ export interface DetaineeSummary {
   detention_id?: string;
   book_date_gcj?: string;
   departure_date?: string;
+  days_in_gcj?: number | null;
   cell?: string;
+  days_prior_facility?: number | null;
+  came_from?: string;
+  sent_to?: string;
+  sent_to_note?: string;
   delivering_agency?: string;
+  stay_count?: number;
   charge_count?: number;
   charges_summary?: string;
   judge_ordered?: string;
+  decision_date?: string;
+  day_wait?: number | null;
+  habeas_notes?: string;
   penpal?: string;
+  loc_note?: string;
 }
 
 export interface DetaineeDetail {
@@ -39,6 +49,7 @@ export interface DetaineeDetail {
 }
 
 export interface DashboardStats {
+  asOfDate?: string;
   totalDynamic: number;
   counts: {
     detainees: number;
@@ -54,10 +65,17 @@ export interface DashboardStats {
   removalsByMonth?: { month: string; count: number }[];
   intakeVelocity?: { month: string; total: number; avgPerDay: number }[];
   ageDistribution?: { group: string; count: number; percentage: number }[];
+  ageDistributionCurrent?: { group: string; count: number; percentage: number }[];
   originDistribution?: { country: string; count: number; percentage: number }[];
+  originDistributionCurrent?: { country: string; count: number; percentage: number }[];
+  originMapAll?: { country: string; count: number; percentage: number }[];
+  originMapCurrent?: { country: string; count: number; percentage: number }[];
   topCountries: [string, number][];
+  topCountriesCurrent?: [string, number][];
   topAgencies: [string, number][];
+  topAgenciesCurrent?: [string, number][];
   sexDistribution: [string, number][];
+  sexDistributionCurrent?: [string, number][];
   rollups: any[];
 }
 
@@ -466,8 +484,12 @@ export async function commitCuratedBatch(payload: IngestionCommitPayload): Promi
   return data;
 }
 
-export async function getRecords(category?: string): Promise<DynamicRecord[]> {
-  const url = category ? `${API_URL}/api/records?category=${encodeURIComponent(category)}` : `${API_URL}/api/records`;
+export async function getRecords(category?: string, limit = 100, offset = 0): Promise<DynamicRecord[]> {
+  const query = new URLSearchParams();
+  if (category) query.set('category', category);
+  query.set('limit', String(limit));
+  query.set('offset', String(offset));
+  const url = `${API_URL}/api/records?${query.toString()}`;
   const res = await apiFetch(url);
   if (!res.ok) throw new Error('Failed to fetch records from Cloudflare D1 API');
   const data = await res.json();
@@ -524,10 +546,272 @@ export async function updateDetainee(id: string, updates: Record<string, any>): 
   return data;
 }
 
-export async function getDashboardStats(): Promise<DashboardStats> {
-  const res = await apiFetch(`${API_URL}/api/stats`);
+export async function getDashboardStats(asOfDate?: string): Promise<DashboardStats> {
+  const qs = asOfDate && asOfDate.trim() ? `?asOf=${encodeURIComponent(asOfDate.trim())}` : '';
+  const res = await apiFetch(`${API_URL}/api/stats${qs}`);
   if (!res.ok) throw new Error('Failed to fetch dashboard stats');
   return await res.json();
+}
+
+export interface AnalyticsFilter {
+  custodyStatus?: 'current' | 'departed' | 'all';
+  asOfDate?: string;
+  bookDateFrom?: string;
+  bookDateTo?: string;
+  country?: string;
+  agency?: string;
+  cameFrom?: string;
+  sentTo?: string;
+  judgeOrdered?: string;
+  chargedStatus?: 'all' | 'charged' | 'uncharged';
+  sex?: string;
+  ageGroup?: string;
+  penpalStatus?: 'all' | 'yes' | 'no';
+  habeasStatus?: 'all' | 'yes' | 'no';
+}
+
+export type PivotDimension =
+  | 'country'
+  | 'agency'
+  | 'came_from'
+  | 'sent_to'
+  | 'judge_ordered'
+  | 'charged_status'
+  | 'age_group'
+  | 'sex'
+  | 'custody_status'
+  | 'los_bucket'
+  | 'penpal_status'
+  | 'habeas_status';
+
+export interface AnalyticsDrilldownSlice {
+  rowDim?: PivotDimension;
+  rowVal?: string;
+  colDim?: PivotDimension;
+  colVal?: string;
+  losBucket?: string;
+  cameFrom?: string;
+  sentTo?: string;
+  charge?: string;
+  judgeOrdered?: string;
+  chargedStatus?: 'charged' | 'uncharged';
+  habeasStatus?: 'yes' | 'no';
+  agency?: string;
+  bookRangeStart?: string;
+  bookRangeEnd?: string;
+  departRangeStart?: string;
+  departRangeEnd?: string;
+  repeatOnly?: boolean;
+}
+
+export interface AnalyticsOptions {
+  countries: string[];
+  agencies: string[];
+  cameFromFacilities: string[];
+  sentToFacilities: string[];
+  judgeOrders: string[];
+  sexes: string[];
+  ageGroups: string[];
+}
+
+export interface PercentileStats {
+  count: number;
+  mean: number;
+  median: number;
+  p75: number;
+  p90: number;
+  max: number;
+}
+
+export interface AnalyticsSummary {
+  asOfDate: string;
+  cohort: {
+    detentionCount: number;
+    detaineeCount: number;
+    activeCount: number;
+    departedCount: number;
+    chargedCount: number;
+    unchargedCount: number;
+    habeasCount: number;
+    penpalCount: number;
+  };
+  pivot: {
+    rowDim: PivotDimension;
+    colDim: PivotDimension;
+    rowLabels: string[];
+    colLabels: string[];
+    cells: Record<string, Record<string, number>>;
+    rowTotals: Record<string, number>;
+    colTotals: Record<string, number>;
+    grandTotal: number;
+  };
+  lengthOfStay: {
+    daysInGcj: PercentileStats;
+    daysPriorFacility: PercentileStats;
+    totalCombinedDays: PercentileStats;
+    decisionWaitDays: PercentileStats;
+    buckets: { label: string; count: number; percentage: number }[];
+    byJudgeOrder: { label: string; count: number; meanDays: number; medianDays: number }[];
+    byChargedStatus: { label: string; count: number; meanDays: number; medianDays: number }[];
+  };
+  facilityFlows: {
+    topOrigins: { facility: string; count: number; avgDaysPrior: number | null }[];
+    topDestinations: { facility: string; count: number }[];
+    topPairs: { from: string; to: string; count: number }[];
+  };
+  legalAndCharges: {
+    chargedSplit: {
+      charged: number;
+      uncharged: number;
+      chargedPct: number;
+      unchargedPct: number;
+    };
+    chargedByAgency: { agency: string; charged: number; uncharged: number; total: number; unchargedPct: number }[];
+    topCharges: { charge: string; count: number }[];
+    judgeOutcomes: { outcome: string; count: number; percentage: number; avgStayDays: number | null; avgWaitDays: number | null }[];
+    habeasImpact: {
+      withHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
+      withoutHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
+    };
+  };
+}
+
+export async function getAnalyticsOptions(): Promise<AnalyticsOptions> {
+  const res = await apiFetch(`${API_URL}/api/analytics/options`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load analytics options');
+  return data;
+}
+
+export async function queryAnalyticsSummary(
+  filter: AnalyticsFilter,
+  rowDim: PivotDimension,
+  colDim: PivotDimension
+): Promise<AnalyticsSummary> {
+  const res = await apiFetch(`${API_URL}/api/analytics/summary`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, rowDim, colDim })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to query analytics summary');
+  return data;
+}
+
+export async function queryAnalyticsDrilldown(
+  filter: AnalyticsFilter,
+  slice: AnalyticsDrilldownSlice,
+  limit = 50,
+  offset = 0
+): Promise<{ results: DetaineeSummary[]; total: number; asOfDate: string }> {
+  const res = await apiFetch(`${API_URL}/api/analytics/drilldown`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, slice, limit, offset })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load cohort drill-down');
+  return data;
+}
+
+export type TimeSeriesGranularity = 'day' | 'week' | 'month';
+
+export interface TimeSeriesPoint {
+  bucketKey: string;
+  label: string;
+  bucketStart: string;
+  bucketEnd: string;
+  activeCensus: number;
+  bookings: number;
+  departures: number;
+  netFlow: number;
+  repeatBookings: number;
+  source: 'live' | 'rollup';
+}
+
+export interface AnalyticsTimeSeriesResult {
+  startDate: string;
+  endDate: string;
+  granularity: TimeSeriesGranularity;
+  summary: {
+    peakCensus: number;
+    peakBucketLabel: string;
+    avgCensus: number;
+    totalBookings: number;
+    totalDepartures: number;
+    totalNetFlow: number;
+    repeatBookingsCount: number;
+    repeatBookingRatePct: number;
+    distinctReturnees: number;
+    medianDaysBetweenStays: number | null;
+  };
+  sourceBreakdown: {
+    liveBuckets: number;
+    rollupBuckets: number;
+  };
+  series: TimeSeriesPoint[];
+}
+
+export interface PeriodMetrics {
+  startDate: string;
+  endDate: string;
+  totalBookings: number;
+  totalDepartures: number;
+  netFlow: number;
+  avgCensus: number;
+  peakCensus: number;
+  medianStayDays: number;
+  unchargedPct: number;
+  topCountry: string;
+  topAgency: string;
+}
+
+export interface AnalyticsCompareResult {
+  periodA: PeriodMetrics;
+  periodB: PeriodMetrics;
+  deltas: {
+    bookingsDiff: number;
+    bookingsPct: number | null;
+    departuresDiff: number;
+    departuresPct: number | null;
+    netFlowDiff: number;
+    avgCensusDiff: number;
+    avgCensusPct: number | null;
+    peakCensusDiff: number;
+    medianStayDiff: number;
+    unchargedPctDiff: number;
+  };
+}
+
+export async function queryAnalyticsTimeSeries(
+  filter: AnalyticsFilter,
+  startDate?: string,
+  endDate?: string,
+  granularity: TimeSeriesGranularity = 'month'
+): Promise<AnalyticsTimeSeriesResult> {
+  const res = await apiFetch(`${API_URL}/api/analytics/timeseries`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, startDate, endDate, granularity })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load historical census time series');
+  return data;
+}
+
+export async function queryAnalyticsCompare(
+  filter: AnalyticsFilter,
+  periodA: { start: string; end: string },
+  periodB: { start: string; end: string }
+): Promise<AnalyticsCompareResult> {
+  const res = await apiFetch(`${API_URL}/api/analytics/compare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, periodA, periodB })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to compare time periods');
+  return data;
 }
 
 export async function runRetentionPurge(): Promise<any> {

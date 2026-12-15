@@ -12,14 +12,15 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
   const today = new Date().toISOString().split('T')[0];
 
   // 1. Compute summary metrics for today
-  // Active detentions (departure_date is NULL, empty, or > today)
+  // Active detentions (departure_date is NULL, empty, non-date custody marker, or > today)
   const activeRes = await db.prepare(`
     SELECT COUNT(DISTINCT detainee_id) as activeCount
     FROM detentions
     WHERE departure_date IS NULL 
        OR TRIM(departure_date) = '' 
-       OR LOWER(departure_date) IN ('present', 'today', 'ongoing')
-       OR departure_date > ?
+       OR LOWER(TRIM(departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+       OR departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+       OR substr(departure_date, 1, 10) > ?
   `).bind(today).first<{ activeCount: number }>();
   const totalActive = activeRes?.activeCount ?? 0;
 
@@ -29,17 +30,28 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
     FROM detentions
     WHERE departure_date IS NOT NULL 
       AND TRIM(departure_date) != '' 
-      AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-      AND departure_date <= ?
+      AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+      AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      AND substr(departure_date, 1, 10) <= ?
   `).bind(today).first<{ releasedCount: number }>();
   const totalReleased = releasedRes?.releasedCount ?? 0;
 
-  // Detainees with penpal
+  // Detainees currently in custody with a penpal
   const penpalRes = await db.prepare(`
-    SELECT COUNT(DISTINCT detainee_id) as penpalCount
-    FROM correspondence
-    WHERE penpal IS NOT NULL AND TRIM(penpal) != ''
-  `).first<{ penpalCount: number }>();
+    SELECT COUNT(DISTINCT c.detainee_id) as penpalCount
+    FROM correspondence c
+    INNER JOIN detentions d ON d.detainee_id = c.detainee_id
+    WHERE c.penpal IS NOT NULL
+      AND TRIM(c.penpal) != ''
+      AND LOWER(TRIM(c.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')
+      AND (
+        d.departure_date IS NULL
+        OR TRIM(d.departure_date) = ''
+        OR LOWER(TRIM(d.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+        OR d.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+        OR substr(d.departure_date, 1, 10) > ?
+      )
+  `).bind(today).first<{ penpalCount: number }>();
   const withPenpal = penpalRes?.penpalCount ?? 0;
 
   // Country breakdown
@@ -57,8 +69,9 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
 
   // Agency breakdown
   const agencyRows = await db.prepare(`
-    SELECT COALESCE(NULLIF(TRIM(delivering_agency), ''), 'Unknown') as agency, COUNT(*) as count
-    FROM detentions
+    SELECT COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown') as agency, COUNT(*) as count
+    FROM detentions dt
+    LEFT JOIN agencies a ON a.id = dt.delivering_agency
     GROUP BY agency
     ORDER BY count DESC
     LIMIT 10
@@ -112,11 +125,18 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
     DELETE FROM detentions
     WHERE departure_date IS NOT NULL
       AND TRIM(departure_date) != ''
-      AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-      AND departure_date < ?
+      AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+      AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+      AND substr(departure_date, 1, 10) < ?
   `).bind(d365).run();
 
   const purgedDetentionsCount = delDetentions.meta?.changes ?? 0;
+
+  // A2. Purge orphaned habeas notes whose legal_proceedings were cascaded
+  await db.prepare(`
+    DELETE FROM habeas
+    WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
+  `).run();
 
   // B. Purge orphaned detainees who now have no detention records
   const delOrphanDetainees = await db.prepare(`

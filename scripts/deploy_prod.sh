@@ -10,6 +10,7 @@ npx tsc --noEmit
 
 echo "[2/4] Exporting static web bundle..."
 npm run build:web
+cp public/_headers dist/_headers
 
 echo "[3/4] Deploying Cloudflare Worker API..."
 npx wrangler deploy

@@ -1,34 +1,32 @@
 # Aildata Framework
 
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0%2B-blue.svg)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-blue.svg)](https://www.typescriptlang.org/)
 [![React Native / Expo](https://img.shields.io/badge/Expo-SDK%2058-black.svg)](https://expo.dev/)
 [![Cloudflare D1](https://img.shields.io/badge/Cloudflare-D1%20%2F%20Workers-orange.svg)](https://developers.cloudflare.com/d1/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Aildata** is a high-performance, cloud-native database and spreadsheet management framework built for React Native Web and serverless edge deployment on **Cloudflare D1** and **Cloudflare Workers**. It provides real-time spreadsheet parsing (XLSX, ODS, CSV), deterministic relational schema normalization, 1-year automated data retention governance, and hardened Role-Based Access Control (RBAC).
+**Aildata** is a high-performance, cloud-native database and spreadsheet management framework built for React Native Web and serverless edge deployment on **Cloudflare D1**, **Cloudflare Workers**, and **Cloudflare Pages**. It provides real-time spreadsheet parsing (XLSX, ODS, CSV), deterministic relational schema normalization with Excel formula artifact sanitization, advanced multi-dimensional analytics, 1-year automated data retention governance, and hardened Role-Based Access Control (RBAC).
 
 ---
 
 ## 🌟 Key Features
 
-- **🌐 Cloud-Native Edge Architecture:** Fully consolidated to **Cloudflare D1** serverless SQLite at the edge. The application communicates exclusively with a Cloudflare Worker API gateway, ensuring high availability, sub-millisecond local reads, and low latency across all platforms.
-- **🔐 Hardened Email Authentication & First-Use Setup:**
-  - **First-Use Onboarding:** When deployed with an empty database (0 users), the Web UI automatically guides the initial user to create the root **Administrator** account.
-  - **Self-Registration Lockout:** Once the root admin is created, public self-registration is permanently disabled. No other user can create an account or escalate their privileges without express intervention by an existing Administrator.
+- **🌐 Cloud-Native Edge Architecture:** Fully consolidated to **Cloudflare D1** serverless SQLite at the edge. The application communicates exclusively with a Cloudflare Worker API gateway, with self-contained map/UI assets (zero runtime CDN dependencies) and defensive HTTP headers (`public/_headers`).
+- **🔐 Hardened Authentication & Session Security:**
+  - **First-Use Onboarding:** When deployed with an empty database (0 users), the Web UI guides the initial user to create the root **Administrator** account; public self-registration is permanently disabled afterward.
+  - **Fail-Closed DB-Validated Sessions:** 24-hour HMAC-SHA256 tokens signed with a required `>= 32`-character `JWT_SECRET`, verified on every request against live D1 `users.status`, `users.role`, and `users.token_version` for immediate revocation on suspension, demotion, password reset, or deletion.
+  - **Hashed Fragment Invites & Brute-Force Protection:** Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; login uses timing-safe PBKDF2-SHA256 (100k iterations) with UTC lockout tracking.
 - **🛡️ Strict Role-Based Access Control (RBAC):**
-  - **Admin:** Full access. Can invite team members via secure one-click activation links (users set their own passwords), select assigned roles (`viewer`, `analyst`, `admin`), execute 1-year retention purges, delete imported sheet categories, and clear database records.
-  - **Analyst:** Ingestion access. Can upload and batch-ingest spreadsheet files (`.xlsx`, `.ods`, `.csv`) and manually create records.
-  - **Viewer:** Read-only access. Can inspect normalized detainee profiles, search raw spreadsheets, and view analytics dashboards.
-- **📊 Deterministic Relational Normalization & Ingestion:**
-  - Client-side header scanner automatically detects header rows across rows `0..4` (eliminating issues with missing or banner headers).
-  - Pre-import validation preview displays matched relational columns and valid vs. skipped row counts before confirming upload.
-  - Worker ingestion pipeline atomically populates both the raw JSON snapshot (`dynamic_records`) and the normalized relational schema (`detainees` → `detentions` → `charges`, `legal_proceedings`, `correspondence`).
-- **📈 Server-Side Analytics & Master-Detail Drilldown:**
-  - Real-time aggregations calculated directly in SQLite at the edge (`/api/stats`), providing instant demographic breakdowns, top countries of origin, delivering agencies, and live entity counts.
-  - Detainee drill-down modal providing instant access to full custody timelines, charges, and legal proceedings.
+  - **Admin:** Full access via the **🛡️ Admin** tab — invite/manage users, view immutable audit logs with before/after diffs, execute 1-year retention purges, and run scoped staging/relational deletions.
+  - **Analyst:** Access to **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), inline editing in **📊 Spreadsheet Grid**, raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
+  - **Viewer:** Read-only access to **📈 Dashboard** (with point-in-time `asOf` cutoff and `Current (In Custody)` / `All` card toggles) and **📊 Spreadsheet Grid** (normalized detainee profiles & detail modal).
+- **📊 Deterministic Relational Normalization & Formula Sanitization:**
+  - Client-side header scanner (`xlsx@0.20.3`) detects headers across rows `0..4` and strips `=TODAY()` departure formulas as active custody.
+  - Worker pipeline populates raw staging (`dynamic_records`) alongside normalized relational tables (`detainees`, `facilities`, `agencies`, `habeas`, `detentions`, `charges`, `legal_proceedings`, `correspondence`), sanitizing Excel cross-sheet errors (`#REF!`, `#N/A`, `"Unclear: ..."`, `0`, `FALSE`), facility match suffixes (`A#match w/...`), A-number/prompt placeholders, and computing `days_in_gcj` and `day_wait` (`Departure Date − Decision Date`) dynamically in SQL.
+- **🔬 Advanced Analytics & Historical Census:**
+  - Analyst/Admin workbench offering cohort filters, allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, facility transfer flows, legal/charge/habeas outcomes, audit-logged drill-downs, and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
 - **🧹 Automated 1-Year Retention Lifecycle:**
-  - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` so longitudinal reporting is permanently preserved.
-  - Automated purge sweeps delete departed detention records older than 1 year (365 days), cascading to orphaned charges, legal notes, and detainees with no active detentions.
+  - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` and purges departed detentions older than 365 days, cascading to orphaned charges, legal proceedings, `habeas` notes, correspondence, and detainees.
 
 ---
 
@@ -46,7 +44,7 @@
 | System Initialized (1+ Users in D1)                                     |
 | -> Public self-registration is permanently disabled                     |
 | -> Login screen is restricted to Sign-In only                           |
-| -> Only authenticated Admins can provision accounts via the Dashboard  |
+| -> Only authenticated Admins can invite/provision accounts via Admin    |
 +-------------------------------------------------------------------------+
 ```
 
@@ -56,22 +54,33 @@
 
 ```text
 aildata/
+├── public/
+│   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
-│   ├── components/     # DetaineeDetailModal and shared UI components
-│   ├── database/       # Cloudflare D1 schema (d1_schema.sql) and migrations
-│   ├── services/       # Typed API client, storage abstraction, and 401 interceptor (dataService.ts)
-│   └── views/          # Core views: DashboardView, SpreadsheetView, ImportFileView, AuthView
+│   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
+│   ├── components/             # DetaineeDetailModal, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
+│   ├── services/               # Typed API client, storage abstraction, and 401 interceptor (dataService.ts)
+│   └── views/                  # DashboardView, AnalyticsView, SpreadsheetView, ImportFileView,
+│                               # AddRecordView, AdminView, AuthView
 ├── worker/
-│   ├── index.ts        # Cloudflare Worker API gateway (Auth, RBAC, REST endpoints, Cron Trigger)
+│   ├── index.ts                # Cloudflare Worker API gateway (Auth, RBAC, REST endpoints, Cron Trigger)
 │   └── src/
-│       ├── normalizer.ts # Header alias dictionary & relational batch builder
-│       └── retention.ts  # 1-year retention purge & aggregate rollup engine
-├── migrations/         # D1 SQL migration scripts (0002_indexes_and_lifecycle.sql)
-├── App.tsx             # Main application shell & role-aware navigation
-├── wrangler.toml       # Cloudflare Workers, D1 database binding, and Cron triggers
-├── GEMINI.md           # Operational guidelines & fast local verification workflows
-├── TECHNICAL_ARCHITECTURE.md # Comprehensive technical architectural specification
-└── DEPLOYMENT_GUIDE.md # Complete deployment playbook for Workers, D1, and Pages
+│       ├── normalizer.ts       # Header alias dictionary & Excel formula artifact sanitizers
+│       ├── lookupResolver.ts   # Allowlisted facilities, agencies, and habeas FK resolvers
+│       ├── deduplicator.ts     # Pre-flight duplicate analysis & curated ingestion commit engine
+│       ├── analytics.ts        # Multi-dimensional cohort pivot, LOS, facility flow, and drill-down engine
+│       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, and period comparison engine
+│       ├── auditLogger.ts      # Immutable audit_logs writer with IP & metadata capture
+│       └── retention.ts        # 1-year retention purge & aggregate_rollups snapshot engine
+├── migrations/                 # D1 SQL migrations (0002_ through 0011_*.sql)
+├── scripts/                    # deploy_prod.sh, test_ci.sh, test suites, and synthetic data generators
+├── App.tsx                     # Root application shell & role-aware tab navigation
+├── wrangler.toml               # Cloudflare Workers, D1 database binding, and Cron triggers
+├── .dev.vars.example           # Local Worker dev secrets template (JWT_SECRET, ALLOW_LOCALHOST_CORS)
+├── SECURITY_REVIEW.md          # Security architecture, audit controls, and Cloudflare hardening guide
+├── TECHNICAL_ARCHITECTURE.md   # Technical architectural & API specification
+└── DEPLOYMENT_GUIDE.md         # Deployment playbook for D1, Workers, Secrets, and Pages
 ```
 
 ---
@@ -80,27 +89,37 @@ aildata/
 
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
-| `GET /api/auth/setup-status` | Public | Returns whether the system requires initial admin setup |
-| `POST /api/auth/login` | Public | Authenticates credentials and returns JWT session token |
-| `POST /api/auth/register` | **Admin** (or First Use) | Provisions a root admin account during initial setup |
-| `POST /api/auth/invite` | **Admin** | Generates a 7-day secure one-click invitation link for a team member |
-| `GET /api/auth/invite/:token` | Public | Validates an invitation token and returns pre-filled email and role |
-| `POST /api/auth/activate` | Public | Allows invited users to choose their own password and activate account |
+| `GET /api/auth/setup-status` | Public | Returns `{ needsSetup: boolean }` based on user count |
+| `POST /api/auth/login` | Public | Authenticates credentials (timing-safe PBKDF2) and returns 24h DB-validated HMAC token |
+| `POST /api/auth/register` | **Admin** (or First Use) | Provisions root admin during initial setup or direct admin account creation (min 8-char password) |
+| `POST /api/auth/invite` | **Admin** | Generates a 7-day activation link (stored as SHA-256 hash; shared as `/#invite=...`) |
+| `GET /api/auth/invite/:token` | Public | Validates an invitation token (SHA-256 lookup) and returns pre-filled email and role |
+| `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars) and activate their account |
 | `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, and lock metrics |
-| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`) with last-admin guard |
-| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates user account with self/sole-admin safeguards |
-| `POST /api/admin/users/:id/unlock` | **Admin** | Unlocks brute-force rate-limited accounts |
-| `POST /api/admin/users/:id/reset-invite` | **Admin** | Generates new 7-day secure activation / password reset link |
-| `POST /api/admin/users/:id/password` | **Admin** | Direct manual password reset with per-user salt generation |
-| `DELETE /api/admin/users/:id` | **Admin** | Permanently deletes user account with self/sole-admin protections |
-| `GET /api/records` | Viewer | Returns raw staging dynamic records (supports `?category=`) |
+| `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
+| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`), bumps `token_version`, last-admin guard |
+| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates account, bumps `token_version`, self/sole-admin safeguards |
+| `POST /api/admin/users/:id/unlock` | **Admin** | Unlocks brute-force locked accounts (audit-logged `ACCOUNT_UNLOCKED`) |
+| `POST /api/admin/users/:id/reset-invite` | **Admin** | Issues a fresh hashed activation link and bumps `token_version` (`INVITE_RESET`) |
+| `POST /api/admin/users/:id/password` | **Admin** | Direct password reset (>= 8 chars) and `token_version` bump (`PASSWORD_RESET`) |
+| `DELETE /api/admin/users/:id` | **Admin** | Permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
 | `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
-| `GET /api/detainees` | Viewer | Returns normalized detainees joined with latest detention summary |
+| `GET /api/detainees` | Viewer | Returns paginated normalized detainees (`limit` `1..1000`) with latest stay, computed `days_in_gcj`/`day_wait`, and `loc_note` |
 | `GET /api/detainees/:id` | Viewer | Returns full master-detail relational profile |
-| `GET /api/stats` | Viewer | Returns server-side SQL analytics and live entity counts |
-| `POST /api/records/batch` | **Analyst** | Validates and atomically ingests rows into raw and relational tables |
-| `DELETE /api/records/category/:cat` | **Admin** | Deletes category records (supports `?scope=staging`, `?scope=relational`, `?scope=all`) |
-| `DELETE /api/records` | **Admin** | Clears database records (supports `?scope=staging`, `?scope=relational`, `?scope=all`) |
+| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD`) and live entity counts |
+| `GET /api/records` | **Analyst** | Returns paginated raw staging snapshots (`limit` `1..500`, optional `?category=`) |
+| `PATCH /api/detainees/:id` | **Analyst** | Updates detainee, stay-owned detention/charges, correspondence (`penpal`/`loc_note`), and stay-scoped legal/habeas fields |
+| `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (up to 50,000 rows / 100 MB) |
+| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification (up to 50,000 combined rows / 100 MB) |
+| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (up to 50,000 rows / 100 MB) |
+| `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
+| `GET /api/analytics/options` | **Analyst** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
+| `POST /api/analytics/summary` | **Analyst** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
+| `POST /api/analytics/drilldown` | **Analyst** | Paginated detainee drill-down for clicked analytics slices (`ANALYTICS_DRILLDOWN_ACCESSED`) |
+| `POST /api/analytics/timeseries` | **Analyst** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
+| `POST /api/analytics/compare` | **Analyst** | Side-by-side custom date window comparison with metric deltas |
+| `DELETE /api/records/category/:cat` | **Admin** | Scoped category deletion (`?scope=staging\|relational\|all`) |
+| `DELETE /api/records` | **Admin** | Scoped database reset (`?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Triggers 1-year retention rollup and ephemeral purge on demand |
 
 ---
@@ -110,13 +129,21 @@ aildata/
 ### Local Verification & Typechecking
 ```bash
 npx tsc --noEmit          # Fast TypeScript compilation check
-npm run build:web         # Production static bundle verification
+npm run build:web         # Production static web export verification
+./scripts/test_ci.sh      # Combined local CI check
 ```
 
-### Local Development Server
-```bash
-EXPO_PUBLIC_API_BASE_URL="https://your-worker.workers.dev" npm run web
-```
+### Local Development (Offline with Local D1)
+1. Copy `.dev.vars.example` to `.dev.vars` and set a random `>= 32`-char `JWT_SECRET` (plus `ALLOW_LOCALHOST_CORS=true`).
+2. Initialize local D1 schema:
+   ```bash
+   npx wrangler d1 execute aildata-db --local --file=./src/database/d1_schema.sql
+   ```
+3. Start the local Worker API (`http://localhost:8787`) and Expo Web (`http://localhost:8081`):
+   ```bash
+   npx wrangler dev worker/index.ts --local
+   EXPO_PUBLIC_API_BASE_URL="http://localhost:8787" npm run web
+   ```
 
 ---
 
@@ -124,18 +151,17 @@ EXPO_PUBLIC_API_BASE_URL="https://your-worker.workers.dev" npm run web
 
 For full deployment instructions, see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
 
-1. **Deploy Database Schema:**
+1. **Provision Worker `JWT_SECRET` (required, >= 32 chars):**
+   ```bash
+   openssl rand -hex 32 | npx wrangler secret put JWT_SECRET
+   ```
+2. **Deploy Database Schema (fresh DB) or Incremental Migrations:**
    ```bash
    npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
    ```
-2. **Deploy API Backend & Cron Trigger:**
+3. **Deploy Worker API & Cloudflare Pages Web Frontend:**
    ```bash
-   npx wrangler deploy
-   ```
-3. **Deploy Web Frontend to Cloudflare Pages:**
-   ```bash
-   npm run build:web
-   npx wrangler pages deploy dist --project-name=aildata-web
+   ./scripts/deploy_prod.sh
    ```
 
 ---

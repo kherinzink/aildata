@@ -1,3 +1,5 @@
+> **Status:** Historical / Completed Design Plan (superseded by migrations `0002`–`0011`, the relational redesign, and security hardening). For current architecture, schema, and RBAC details, see `TECHNICAL_ARCHITECTURE.md`, `SECURITY_REVIEW.md`, and `relational-layer-redesign.md`.
+
 This design plan unifies your React Native (Expo Web/Native) frontend, Cloudflare Worker API, and Cloudflare D1 relational/dynamic schema into a cohesive, production-ready architecture. It closes the current gaps between the flat `dynamic_records` import pipeline, the normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`), RBAC enforcement across the UI, and automated data lifecycle governance.
 
 ---

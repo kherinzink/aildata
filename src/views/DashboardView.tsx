@@ -1,27 +1,73 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { StyleSheet, Text, View, ScrollView, TouchableOpacity, TextInput, ActivityIndicator } from 'react-native';
-import { DynamicRecord, registerUser, getDashboardStats, DashboardStats } from '../services/dataService';
+import { DynamicRecord, getDashboardStats, DashboardStats } from '../services/dataService';
 import { BarChart, LineChart, DonutChart, HorizontalBarGauge } from '../components/Charts';
 import { WorldHeatMap } from '../components/WorldHeatMap';
-import { DatePickerInput, parseISODate } from '../components/DatePicker';
 
 interface DashboardViewProps {
-  records: DynamicRecord[];
+  records?: DynamicRecord[];
+  refreshKey?: number;
   storageMode: string;
   tables: string[];
   currentUser?: { email?: string | null; role?: string | null } | null;
   onDataChanged: () => void;
 }
 
-export function DashboardView({ records, storageMode, tables, currentUser, onDataChanged }: DashboardViewProps) {
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatMonthShort(ym: string): string {
+  const match = String(ym || '').trim().match(/^(\d{4})-(\d{2})$/);
+  if (!match) return ym;
+  const idx = parseInt(match[2], 10) - 1;
+  return SHORT_MONTHS[idx] || ym;
+}
+
+type CustodyScope = 'all' | 'current';
+
+function ScopeToggle({
+  value,
+  onChange
+}: {
+  value: CustodyScope;
+  onChange: (next: CustodyScope) => void;
+}) {
+  return (
+    <View style={styles.toggleGroup}>
+      <TouchableOpacity
+        style={[styles.toggleButton, value === 'current' && styles.toggleButtonActive]}
+        onPress={() => onChange('current')}
+      >
+        <Text style={[styles.toggleButtonText, value === 'current' && styles.toggleButtonTextActive]}>
+          Current (In Custody)
+        </Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        style={[styles.toggleButton, value === 'all' && styles.toggleButtonActive]}
+        onPress={() => onChange('all')}
+      >
+        <Text style={[styles.toggleButtonText, value === 'all' && styles.toggleButtonTextActive]}>
+          All
+        </Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+const EMPTY_RECORDS: DynamicRecord[] = [];
+
+export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storageMode, tables, currentUser, onDataChanged }: DashboardViewProps) {
   const isAdmin = (currentUser?.role || '').toLowerCase() === 'admin';
 
   // Server Stats State
   const [serverStats, setServerStats] = useState<DashboardStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
 
-  // Dynamic As-of Cutoff Date State
-  const [asOfDate, setAsOfDate] = useState<string>('');
+  // Per-card Scope Toggles (default to 'current' — Current (In Custody))
+  const [ageScope, setAgeScope] = useState<CustodyScope>('current');
+  const [originScope, setOriginScope] = useState<CustodyScope>('current');
+  const [heatMapScope, setHeatMapScope] = useState<CustodyScope>('current');
+  const [topAgenciesScope, setTopAgenciesScope] = useState<CustodyScope>('current');
+  const [sexScope, setSexScope] = useState<CustodyScope>('current');
 
   // Fetch Server-side /api/stats
   const loadStats = async () => {
@@ -38,14 +84,7 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
 
   useEffect(() => {
     loadStats();
-  }, [records]);
-
-  // Extract unique categories / imported sheets
-  const categories = useMemo(() => {
-    const cats = new Set<string>();
-    records.forEach(r => cats.add(r.category));
-    return Array.from(cats);
-  }, [records]);
+  }, [refreshKey, records]);
 
   // Fallback Client Calculations if Server Stats are unavailable
   const fallbackAnalytics = useMemo(() => {
@@ -56,7 +95,7 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
     let currentCount = 0;
     let releasedCount = 0;
     let currentWithPenpalCount = 0;
-    const cutoffDate = asOfDate ? (parseISODate(asOfDate) || new Date()) : new Date();
+    const cutoffDate = new Date();
 
     records.forEach(r => {
       try {
@@ -77,17 +116,34 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
           sexes[String(sex).trim()] = (sexes[String(sex).trim()] || 0) + 1;
         }
 
+        // Check book date against cutoffDate in offline fallback so future bookings aren't counted
+        let bookDateStr = '';
+        for (const [k, v] of Object.entries(data)) {
+          const lKey = k.replace(/\s+/g, ' ').trim().toLowerCase();
+          if ((lKey.includes('book date') || lKey === 'book_date' || lKey === 'book_date_gcj') && v !== null && v !== undefined && String(v).trim() !== '') {
+            bookDateStr = String(v);
+            break;
+          }
+        }
+        if (bookDateStr) {
+          const bookDate = new Date(bookDateStr);
+          if (!isNaN(bookDate.getTime()) && bookDate > cutoffDate) {
+            return;
+          }
+        }
+
         let depDateStr = '';
         for (const [k, v] of Object.entries(data)) {
-          const lKey = k.toLowerCase();
-          if ((lKey.includes('departure') || lKey.includes('release') || lKey.includes('dep date')) && v !== null && v !== undefined && String(v).trim() !== '') {
+          const lKey = k.replace(/\s+/g, ' ').trim().toLowerCase();
+          if ((lKey.includes('depart') || lKey.includes('release date') || lKey.includes('dep date')) && v !== null && v !== undefined && String(v).trim() !== '') {
             depDateStr = String(v);
             break;
           }
         }
 
         let isCurrent = false;
-        if (!depDateStr || depDateStr.trim() === '' || depDateStr.toLowerCase() === 'present' || depDateStr.toLowerCase() === 'today' || depDateStr.toLowerCase() === 'ongoing') {
+        const lowerDep = depDateStr.trim().toLowerCase();
+        if (!lowerDep || ['present', 'today', 'ongoing', 'in custody', 'active', 'current', 'n/a', 'none', '-'].includes(lowerDep)) {
           isCurrent = true;
           currentCount++;
         } else {
@@ -105,9 +161,13 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
 
         let hasPenpal = false;
         for (const [k, v] of Object.entries(data)) {
-          if (k.toLowerCase().includes('penpal') && v !== null && v !== undefined && String(v).trim() !== '') {
-            hasPenpal = true;
-            break;
+          const lKey = k.toLowerCase();
+          if (lKey.includes('penpal') && !lKey.includes('fmr') && !lKey.includes('former') && v !== null && v !== undefined) {
+            const val = String(v).trim().toLowerCase();
+            if (val !== '' && !['none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'].includes(val)) {
+              hasPenpal = true;
+              break;
+            }
           }
         }
 
@@ -125,23 +185,26 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
     const penpalPercentage = currentCount > 0 ? ((currentWithPenpalCount / currentCount) * 100).toFixed(1) : '0.0';
 
     return { topCountries, topAgencies, sexDistribution, currentCount, releasedCount, penpalPercentage };
-  }, [records, asOfDate]);
+  }, [records]);
 
-  // Unified Analytics Values (Server preferenced unless custom as-of cutoff date is selected)
-  const activeCount = asOfDate ? fallbackAnalytics.currentCount : (serverStats ? serverStats.currentCount : fallbackAnalytics.currentCount);
-  const releasedCount = asOfDate ? fallbackAnalytics.releasedCount : (serverStats ? serverStats.releasedCount : fallbackAnalytics.releasedCount);
+  // Unified Analytics Values (Server-calculated, client fallback only if offline)
+  const activeCount = serverStats ? serverStats.currentCount : fallbackAnalytics.currentCount;
+  const releasedCount = serverStats ? serverStats.releasedCount : fallbackAnalytics.releasedCount;
   const penpalPercent = serverStats 
     ? (serverStats.currentCount > 0 ? ((serverStats.withPenpalCount / serverStats.currentCount) * 100).toFixed(1) : '0.0')
     : fallbackAnalytics.penpalPercentage;
-  const topCountries = serverStats ? serverStats.topCountries : fallbackAnalytics.topCountries;
-  const topAgencies = serverStats ? serverStats.topAgencies : fallbackAnalytics.topAgencies;
-  const sexDistribution = serverStats ? serverStats.sexDistribution : fallbackAnalytics.sexDistribution;
+  const topAgencies = serverStats
+    ? (topAgenciesScope === 'current' ? (serverStats.topAgenciesCurrent ?? []) : serverStats.topAgencies)
+    : fallbackAnalytics.topAgencies;
+  const sexDistribution = serverStats
+    ? (sexScope === 'current' ? (serverStats.sexDistributionCurrent ?? []) : serverStats.sexDistribution)
+    : fallbackAnalytics.sexDistribution;
 
   // Chart data: Removals in last 6 months (by month)
   const removalsChartData = useMemo(() => {
     if (serverStats?.removalsByMonth && serverStats.removalsByMonth.length > 0) {
       return serverStats.removalsByMonth.map(r => ({
-        label: r.month,
+        label: formatMonthShort(r.month),
         value: r.count
       }));
     }
@@ -152,7 +215,7 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
   const intakeVelocityChartData = useMemo(() => {
     if (serverStats?.intakeVelocity && serverStats.intakeVelocity.length > 0) {
       return serverStats.intakeVelocity.map(r => ({
-        label: r.month,
+        label: formatMonthShort(r.month),
         value: r.avgPerDay
       }));
     }
@@ -161,21 +224,23 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
 
   // Chart data: Age group distribution
   const ageDistributionData = useMemo(() => {
-    if (serverStats?.ageDistribution && serverStats.ageDistribution.length > 0) {
-      return serverStats.ageDistribution.map(r => ({
+    const source = ageScope === 'current' ? serverStats?.ageDistributionCurrent : serverStats?.ageDistribution;
+    if (source && source.length > 0) {
+      return source.map(r => ({
         label: r.group,
         count: r.count,
         percentage: r.percentage
       }));
     }
     return [];
-  }, [serverStats]);
+  }, [serverStats, ageScope]);
 
   // Chart data: Origin (Country of Origin) Donut Chart
   const originChartData = useMemo(() => {
-    if (serverStats?.originDistribution && serverStats.originDistribution.length > 0) {
+    const source = originScope === 'current' ? serverStats?.originDistributionCurrent : serverStats?.originDistribution;
+    if (source && source.length > 0) {
       const colors = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'];
-      return serverStats.originDistribution.map((r, i) => ({
+      return source.map((r, i) => ({
         label: r.country,
         value: r.count,
         percentage: r.percentage,
@@ -183,19 +248,23 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
       }));
     }
     return [];
-  }, [serverStats]);
+  }, [serverStats, originScope]);
 
   // Chart data: World Heat Map
   const worldHeatMapData = useMemo(() => {
-    if (serverStats?.originDistribution && serverStats.originDistribution.length > 0) {
-      return serverStats.originDistribution.map(r => ({
+    const source = heatMapScope === 'current'
+      ? serverStats?.originMapCurrent
+      : (serverStats?.originMapAll || serverStats?.originDistribution);
+
+    if (source && source.length > 0) {
+      return source.map(r => ({
         country: r.country,
         count: r.count,
         percentage: r.percentage
       }));
     }
     return [];
-  }, [serverStats]);
+  }, [serverStats, heatMapScope]);
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -204,27 +273,6 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
         {statsLoading && <ActivityIndicator size="small" color="#2563eb" />}
       </View>
 
-      {/* Dynamic As-Of Cutoff Date Bar */}
-      <View style={styles.cutoffBar}>
-        <View style={styles.cutoffLeft}>
-          <Text style={styles.cutoffLabel}>📅 Analytics Cutoff Date:</Text>
-          <Text style={styles.cutoffDesc}>
-            {asOfDate ? `Viewing custody metrics calculated as of ${asOfDate}` : 'Viewing live custody status (current date)'}
-          </Text>
-        </View>
-        <View style={styles.cutoffRight}>
-          <DatePickerInput
-            value={asOfDate}
-            onChange={setAsOfDate}
-            placeholder="Live / Today"
-            compact
-            allowClear
-            title="Select Analytics Cutoff Date"
-            style={{ width: 170 }}
-          />
-        </View>
-      </View>
-      
       {/* Top Metric Cards */}
       <View style={styles.grid}>
         <View style={styles.card}>
@@ -297,12 +345,9 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
         </View>
       </View>
 
-      {/* Visual Relational Analytics & Trends (Charts) */}
+      {/* Visual Analytics & Trends (Charts) */}
       <View style={styles.sectionHeaderRow}>
-        <Text style={styles.mainSectionTitle}>📊 Relational Analytics & Demographic Charts</Text>
-        <Text style={styles.sectionSubtitle}>
-          Computed exclusively from normalized relational entities in Cloudflare D1.
-        </Text>
+        <Text style={styles.mainSectionTitle}>📊 Analytics & Demographic Charts</Text>
       </View>
 
       {/* Charts Row 1: Removals & Intake Velocity Trends */}
@@ -353,13 +398,13 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
         <View style={styles.halfSection}>
           <View style={styles.chartTitleRow}>
             <Text style={styles.sectionTitle}>🎂 Stats by Age Group</Text>
-            <View style={[styles.kpiPill, { backgroundColor: '#fef3c7', borderColor: '#fde68a' }]}>
-              <Text style={[styles.kpiPillText, { color: '#b45309' }]}>
-                {serverStats?.counts?.detainees ?? 0} Total
-              </Text>
-            </View>
+            <ScopeToggle value={ageScope} onChange={setAgeScope} />
           </View>
-          <Text style={styles.chartSubtitle}>Proportional age breakdown across normalized detainee profiles</Text>
+          <Text style={styles.chartSubtitle}>
+            {ageScope === 'current'
+              ? `Proportional age breakdown of detainees currently in custody (${serverStats?.currentCount ?? 0})`
+              : `Proportional age breakdown across all normalized detainees (${serverStats?.counts?.detainees ?? 0})`}
+          </Text>
           <HorizontalBarGauge data={ageDistributionData} />
         </View>
 
@@ -367,55 +412,49 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
         <View style={styles.halfSection}>
           <View style={styles.chartTitleRow}>
             <Text style={styles.sectionTitle}>🌍 Stats by Origin (Country of Origin)</Text>
-            <View style={[styles.kpiPill, { backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' }]}>
-              <Text style={[styles.kpiPillText, { color: '#15803d' }]}>Global COO</Text>
-            </View>
+            <ScopeToggle value={originScope} onChange={setOriginScope} />
           </View>
-          <Text style={styles.chartSubtitle}>Country distribution of normalized subjects in custody</Text>
+          <Text style={styles.chartSubtitle}>
+            {originScope === 'current'
+              ? 'Country distribution of detainees currently in custody'
+              : 'Country distribution across all normalized detainees'}
+          </Text>
           <DonutChart 
             data={originChartData} 
             size={180} 
-            centerTitle={String(serverStats?.counts?.detainees ?? 0)} 
-            centerSubtitle="DETAINEES" 
+            centerTitle={String(originScope === 'current' ? (serverStats?.currentCount ?? 0) : (serverStats?.counts?.detainees ?? 0))} 
+            centerSubtitle={originScope === 'current' ? 'IN CUSTODY' : 'DETAINEES'} 
           />
         </View>
       </View>
 
-      {/* Charts Row 3: World Heat Map & Top Countries */}
-      <View style={styles.rowGrid}>
-        {/* World Heat Map Section */}
-        <View style={styles.halfSection}>
-          <View style={styles.chartTitleRow}>
-            <Text style={styles.sectionTitle}>🗺️ Global Country Custody Heat Map</Text>
-            <View style={[styles.kpiPill, { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' }]}>
-              <Text style={[styles.kpiPillText, { color: '#1d4ed8' }]}>Choropleth View</Text>
-            </View>
-          </View>
-          <Text style={styles.chartSubtitle}>Geographic heat intensity distribution of normalized detainees</Text>
-          <WorldHeatMap data={worldHeatMapData} height={260} />
+      {/* Charts Row 3: Full-Width World Heat Map */}
+      <View style={styles.section}>
+        <View style={styles.chartTitleRow}>
+          <Text style={styles.sectionTitle}>🗺️ Global Country Custody Heat Map</Text>
+          <ScopeToggle value={heatMapScope} onChange={setHeatMapScope} />
         </View>
-
-        {/* Top Countries */}
-        <View style={styles.halfSection}>
-          <Text style={styles.sectionTitle}>🌍 Top Countries of Origin (COO)</Text>
-          {topCountries.length === 0 ? (
-            <Text style={styles.emptyText}>No country data available.</Text>
-          ) : (
-            topCountries.map(([country, count]) => (
-              <View key={country} style={styles.statRow}>
-                <Text style={styles.statLabel}>{country}</Text>
-                <Text style={styles.statCount}>{count}</Text>
-              </View>
-            ))
-          )}
-        </View>
+        <Text style={styles.chartSubtitle}>
+          {heatMapScope === 'current'
+            ? 'Geographic heat intensity distribution of detainees currently in custody'
+            : 'Geographic heat intensity distribution across all normalized detainees'}
+        </Text>
+        <WorldHeatMap
+          data={worldHeatMapData}
+          height={320}
+          scopeLabel={heatMapScope === 'current' ? 'in custody' : 'total'}
+          totalCount={heatMapScope === 'current' ? (serverStats?.currentCount ?? 0) : (serverStats?.counts?.detainees ?? 0)}
+        />
       </View>
 
       {/* Top Delivering Agencies & Sex Distribution */}
       <View style={styles.rowGrid}>
         {/* Top Delivering Agencies */}
         <View style={styles.halfSection}>
-          <Text style={styles.sectionTitle}>🏛️ Top Delivering Agencies</Text>
+          <View style={styles.chartTitleRow}>
+            <Text style={styles.sectionTitle}>🏛️ Top Delivering Agencies</Text>
+            <ScopeToggle value={topAgenciesScope} onChange={setTopAgenciesScope} />
+          </View>
           {topAgencies.length === 0 ? (
             <Text style={styles.emptyText}>No agency data available.</Text>
           ) : (
@@ -429,7 +468,10 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
         </View>
 
         <View style={styles.halfSection}>
-          <Text style={styles.sectionTitle}>👥 Sex Distribution</Text>
+          <View style={styles.chartTitleRow}>
+            <Text style={styles.sectionTitle}>👥 Sex Distribution</Text>
+            <ScopeToggle value={sexScope} onChange={setSexScope} />
+          </View>
           {sexDistribution.length === 0 ? (
             <Text style={styles.emptyText}>No demographic data available.</Text>
           ) : (
@@ -440,33 +482,6 @@ export function DashboardView({ records, storageMode, tables, currentUser, onDat
               </View>
             ))
           )}
-        </View>
-      </View>
-
-      {/* Raw Ingested Sheet Categories */}
-      <View style={styles.rowGrid}>
-        <View style={styles.halfSection}>
-          <Text style={styles.sectionTitle}>📁 Raw Ingested Sheet Categories</Text>
-          <Text style={[styles.sectionDesc, { fontSize: 12, marginBottom: 8 }]}>
-            Currently imported sheet categories:
-          </Text>
-          
-          <View style={styles.badgeContainer}>
-            {categories.length === 0 ? (
-              <Text style={styles.emptyText}>No imported sheets yet.</Text>
-            ) : (
-              categories.map(cat => (
-                <View 
-                  key={cat} 
-                  style={styles.categoryBadge}
-                >
-                  <Text style={styles.categoryText}>
-                    {cat} ({records.filter(r => r.category === cat).length})
-                  </Text>
-                </View>
-              ))
-            )}
-          </View>
         </View>
       </View>
     </ScrollView>
@@ -860,5 +875,30 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 14,
     fontWeight: '600',
+  },
+  toggleGroup: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 2,
+  },
+  toggleButton: {
+    paddingVertical: 4,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+  },
+  toggleButtonActive: {
+    backgroundColor: '#2563eb',
+  },
+  toggleButtonText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  toggleButtonTextActive: {
+    color: '#ffffff',
   },
 });

@@ -1,0 +1,2460 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  StyleSheet,
+  Text,
+  View,
+  ScrollView,
+  TouchableOpacity,
+  ActivityIndicator,
+  Modal,
+  Platform
+} from 'react-native';
+import {
+  AnalyticsFilter,
+  AnalyticsOptions,
+  AnalyticsSummary,
+  AnalyticsDrilldownSlice,
+  AnalyticsTimeSeriesResult,
+  AnalyticsCompareResult,
+  TimeSeriesGranularity,
+  PivotDimension,
+  DetaineeSummary,
+  getAnalyticsOptions,
+  queryAnalyticsSummary,
+  queryAnalyticsDrilldown,
+  queryAnalyticsTimeSeries,
+  queryAnalyticsCompare,
+  getDetaineeDetail
+} from '../services/dataService';
+import { DatePickerInput } from '../components/DatePicker';
+import { LineChart } from '../components/Charts';
+import { DetaineeDetailModal, DetaineeDetailRecord } from '../components/DetaineeDetailModal';
+
+interface AnalyticsViewProps {
+  onDataChanged?: () => void;
+}
+
+type ModuleTab = 'all' | 'pivot' | 'los' | 'flows' | 'legal' | 'timeseries';
+
+function isoDateDaysAgo(daysAgo: number): string {
+  return new Date(Date.now() - daysAgo * 86400000).toISOString().split('T')[0];
+}
+
+const DIMENSION_LABELS: { key: PivotDimension; label: string }[] = [
+  { key: 'country', label: 'Country of Origin' },
+  { key: 'agency', label: 'Delivering Agency' },
+  { key: 'came_from', label: 'Came From Facility' },
+  { key: 'sent_to', label: 'Sent To Facility' },
+  { key: 'judge_ordered', label: 'Judge Order' },
+  { key: 'charged_status', label: 'Charged vs. Uncharged' },
+  { key: 'age_group', label: 'Age Group' },
+  { key: 'sex', label: 'Sex' },
+  { key: 'custody_status', label: 'Custody Status' },
+  { key: 'los_bucket', label: 'Length of Stay Bucket' },
+  { key: 'penpal_status', label: 'Penpal Status' },
+  { key: 'habeas_status', label: 'Habeas Notes Status' }
+];
+
+const PIVOT_PRESETS: { label: string; rowDim: PivotDimension; colDim: PivotDimension }[] = [
+  { label: 'Country × Judge Order', rowDim: 'country', colDim: 'judge_ordered' },
+  { label: 'Agency × Charged', rowDim: 'agency', colDim: 'charged_status' },
+  { label: 'Origin × Destination', rowDim: 'came_from', colDim: 'sent_to' },
+  { label: 'Age Group × Stay Length', rowDim: 'age_group', colDim: 'los_bucket' }
+];
+
+function SelectDropdown({
+  label,
+  value,
+  options,
+  onChange,
+  placeholder = 'All'
+}: {
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (val: string) => void;
+  placeholder?: string;
+}) {
+  if (Platform.OS === 'web') {
+    return (
+      <View style={styles.filterField}>
+        <Text style={styles.filterFieldLabel}>{label}</Text>
+        <select
+          value={value}
+          onChange={(e: any) => onChange(e.target.value)}
+          style={{
+            height: 34,
+            borderRadius: 6,
+            border: '1px solid #cbd5e1',
+            backgroundColor: '#ffffff',
+            paddingLeft: 8,
+            paddingRight: 8,
+            fontSize: 12,
+            color: '#1e293b',
+            outline: 'none',
+            width: '100%'
+          }}
+        >
+          <option value="">{placeholder}</option>
+          {options.map(opt => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </View>
+    );
+  }
+
+  // Native fallback: cycle options on press
+  const currentLabel = options.find(o => o.value === value)?.label || placeholder;
+  const handleCycle = () => {
+    const allOpts = [{ value: '', label: placeholder }, ...options];
+    const idx = allOpts.findIndex(o => o.value === value);
+    const next = allOpts[(idx + 1) % allOpts.length];
+    onChange(next.value);
+  };
+
+  return (
+    <View style={styles.filterField}>
+      <Text style={styles.filterFieldLabel}>{label}</Text>
+      <TouchableOpacity style={styles.nativeSelectBtn} onPress={handleCycle}>
+        <Text style={styles.nativeSelectText} numberOfLines={1}>{currentLabel}</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
+export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
+  const [options, setOptions] = useState<AnalyticsOptions | null>(null);
+  const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Sub-tab focus & filter drawer
+  const [activeModule, setActiveModule] = useState<ModuleTab>('all');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
+
+  // Global Cohort Filter State (defaults to Current / In Custody)
+  const [filter, setFilter] = useState<AnalyticsFilter>({
+    custodyStatus: 'current',
+    chargedStatus: 'all',
+    penpalStatus: 'all',
+    habeasStatus: 'all'
+  });
+
+  // Module 1: Pivot Builder State
+  const [rowDim, setRowDim] = useState<PivotDimension>('country');
+  const [colDim, setColDim] = useState<PivotDimension>('judge_ordered');
+  const [pivotDisplayMode, setPivotDisplayMode] = useState<'count' | 'rowPct'>('count');
+
+  // Module 5: Historical Census & Net-Flow Time Series State
+  const [tsStartDate, setTsStartDate] = useState<string>(() => isoDateDaysAgo(365));
+  const [tsEndDate, setTsEndDate] = useState<string>(() => isoDateDaysAgo(0));
+  const [tsGranularity, setTsGranularity] = useState<TimeSeriesGranularity>('month');
+  const [timeSeries, setTimeSeries] = useState<AnalyticsTimeSeriesResult | null>(null);
+  const [tsLoading, setTsLoading] = useState<boolean>(false);
+
+  // Module 5B: Period-over-Period Comparison State
+  const [periodAStart, setPeriodAStart] = useState<string>(() => isoDateDaysAgo(179));
+  const [periodAEnd, setPeriodAEnd] = useState<string>(() => isoDateDaysAgo(90));
+  const [periodBStart, setPeriodBStart] = useState<string>(() => isoDateDaysAgo(89));
+  const [periodBEnd, setPeriodBEnd] = useState<string>(() => isoDateDaysAgo(0));
+  const [compareResult, setCompareResult] = useState<AnalyticsCompareResult | null>(null);
+  const [compareLoading, setCompareLoading] = useState<boolean>(false);
+
+  // Drill-Down Modal State
+  const [drilldownTitle, setDrilldownTitle] = useState<string>('');
+  const [drilldownSlice, setDrilldownSlice] = useState<AnalyticsDrilldownSlice | null>(null);
+  const [drilldownFilterOverride, setDrilldownFilterOverride] = useState<AnalyticsFilter | null>(null);
+  const [drilldownRows, setDrilldownRows] = useState<DetaineeSummary[]>([]);
+  const [drilldownTotal, setDrilldownTotal] = useState<number>(0);
+  const [drilldownPage, setDrilldownPage] = useState<number>(1);
+  const [drilldownLoading, setDrilldownLoading] = useState<boolean>(false);
+  const DRILLDOWN_PAGE_SIZE = 25;
+
+  // Nested Detainee Detail Modal
+  const [selectedDetainee, setSelectedDetainee] = useState<DetaineeDetailRecord | null>(null);
+  const [detailModalVisible, setDetailModalVisible] = useState<boolean>(false);
+
+  // Load filter dropdown options on mount
+  useEffect(() => {
+    getAnalyticsOptions()
+      .then(setOptions)
+      .catch(() => {
+        // Non-blocking
+      });
+  }, []);
+
+  // Re-query analytics summary whenever filter or pivot dimensions change
+  const loadSummary = async () => {
+    try {
+      setLoading(true);
+      setErrorMsg(null);
+      const data = await queryAnalyticsSummary(filter, rowDim, colDim);
+      setSummary(data);
+    } catch (e: any) {
+      setErrorMsg(e.message || 'Failed to load analytics data');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSummary();
+  }, [filter, rowDim, colDim]);
+
+  // Load Module 5 time series whenever range, granularity, or cohort sub-filters change
+  const loadTimeSeries = async () => {
+    try {
+      setTsLoading(true);
+      const data = await queryAnalyticsTimeSeries(filter, tsStartDate, tsEndDate, tsGranularity);
+      setTimeSeries(data);
+    } catch {
+      // Keep previous time series on error
+    } finally {
+      setTsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadTimeSeries();
+  }, [filter, tsStartDate, tsEndDate, tsGranularity]);
+
+  // Load Period-over-Period Comparison
+  const loadComparison = async () => {
+    try {
+      setCompareLoading(true);
+      const data = await queryAnalyticsCompare(
+        filter,
+        { start: periodAStart, end: periodAEnd },
+        { start: periodBStart, end: periodBEnd }
+      );
+      setCompareResult(data);
+    } catch {
+      // Non-blocking
+    } finally {
+      setCompareLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadComparison();
+  }, [filter]);
+
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (filter.asOfDate) count++;
+    if (filter.bookDateFrom) count++;
+    if (filter.bookDateTo) count++;
+    if (filter.country) count++;
+    if (filter.agency) count++;
+    if (filter.cameFrom) count++;
+    if (filter.sentTo) count++;
+    if (filter.judgeOrdered) count++;
+    if (filter.chargedStatus && filter.chargedStatus !== 'all') count++;
+    if (filter.sex) count++;
+    if (filter.ageGroup) count++;
+    if (filter.penpalStatus && filter.penpalStatus !== 'all') count++;
+    if (filter.habeasStatus && filter.habeasStatus !== 'all') count++;
+    return count;
+  }, [filter]);
+
+  const handleResetFilters = () => {
+    setFilter({
+      custodyStatus: 'current',
+      chargedStatus: 'all',
+      penpalStatus: 'all',
+      habeasStatus: 'all'
+    });
+  };
+
+  const openDrilldown = async (
+    title: string,
+    slice: AnalyticsDrilldownSlice,
+    page = 1,
+    filterOverride?: AnalyticsFilter | null
+  ) => {
+    const effectiveFilter = filterOverride !== undefined ? (filterOverride || filter) : filter;
+    setDrilldownTitle(title);
+    setDrilldownSlice(slice);
+    setDrilldownFilterOverride(filterOverride ?? null);
+    setDrilldownPage(page);
+    setDrilldownLoading(true);
+    try {
+      const res = await queryAnalyticsDrilldown(
+        effectiveFilter,
+        slice,
+        DRILLDOWN_PAGE_SIZE,
+        (page - 1) * DRILLDOWN_PAGE_SIZE
+      );
+      setDrilldownRows(res.results || []);
+      setDrilldownTotal(res.total || 0);
+    } catch (e: any) {
+      setDrilldownRows([]);
+      setDrilldownTotal(0);
+    } finally {
+      setDrilldownLoading(false);
+    }
+  };
+
+  const handleOpenDetainee = (d: DetaineeSummary) => {
+    const initial: DetaineeDetailRecord = {
+      id: d.id,
+      name: d.name,
+      jacket_number: d.jacket_number,
+      ice_case_number: d.ice_case_number,
+      age: d.age,
+      race: d.race,
+      sex: d.sex,
+      country: d.country,
+      book_date_gcj: d.book_date_gcj,
+      departure_date: d.departure_date,
+      days_in_gcj: d.days_in_gcj != null ? String(d.days_in_gcj) : undefined,
+      days_prior_facility: d.days_prior_facility != null ? String(d.days_prior_facility) : undefined,
+      cell: d.cell,
+      came_from: d.came_from,
+      sent_to_note: d.sent_to_note || d.sent_to,
+      delivering_agency: d.delivering_agency,
+      charges: d.charges_summary ? d.charges_summary.split(';').map(c => c.trim()).filter(Boolean) : [],
+      judge_ordered: d.judge_ordered,
+      decision_date: d.decision_date,
+      day_wait: d.day_wait != null ? String(d.day_wait) : undefined,
+      notes: d.habeas_notes,
+      penpal: d.penpal
+    };
+    setSelectedDetainee(initial);
+    setDetailModalVisible(true);
+
+    if (d.id) {
+      getDetaineeDetail(d.id)
+        .then(full => {
+          const stay = full.detentions?.[0];
+          const legal = full.legalProceedings?.[0];
+          const corr = full.correspondence?.[0];
+          setSelectedDetainee(prev => {
+            if (!prev || prev.id !== d.id) return prev;
+            return {
+              ...prev,
+              came_from: stay?.came_from ?? prev.came_from,
+              sent_to_note: stay?.sent_to_note ?? stay?.sent_to ?? prev.sent_to_note,
+              delivering_agency: stay?.delivering_agency ?? prev.delivering_agency,
+              charges: full.charges?.length ? full.charges.map((c: any) => c.charge_description).filter(Boolean) : prev.charges,
+              judge_ordered: legal?.judge_ordered ?? prev.judge_ordered,
+              decision_date: legal?.decision_date ?? prev.decision_date,
+              notes: legal?.notes ?? prev.notes,
+              penpal: corr?.penpal ?? prev.penpal,
+              loc_note: corr?.loc_note ?? prev.loc_note
+            };
+          });
+        })
+        .catch(() => {});
+    }
+  };
+
+  // Max pivot cell count for cell heat shading
+  const maxPivotCell = useMemo(() => {
+    if (!summary?.pivot) return 1;
+    let maxVal = 1;
+    for (const r of summary.pivot.rowLabels) {
+      for (const c of summary.pivot.colLabels) {
+        const v = summary.pivot.cells[r]?.[c] || 0;
+        if (v > maxVal) maxVal = v;
+      }
+    }
+    return maxVal;
+  }, [summary]);
+
+  const showPivot = activeModule === 'all' || activeModule === 'pivot';
+  const showLos = activeModule === 'all' || activeModule === 'los';
+  const showFlows = activeModule === 'all' || activeModule === 'flows';
+  const showLegal = activeModule === 'all' || activeModule === 'legal';
+  const showTimeSeries = activeModule === 'all' || activeModule === 'timeseries';
+
+  const censusChartPoints = useMemo(() => {
+    if (!timeSeries?.series) return [];
+    const pts = timeSeries.series;
+    // Downsample x-axis labels if > 14 points so SVG stays crisp and readable
+    const step = pts.length > 14 ? Math.ceil(pts.length / 12) : 1;
+    return pts.map((p, idx) => ({
+      label: idx % step === 0 || idx === pts.length - 1 ? p.label : '',
+      value: p.activeCensus
+    }));
+  }, [timeSeries]);
+
+  const maxFlowBar = useMemo(() => {
+    if (!timeSeries?.series) return 1;
+    return Math.max(...timeSeries.series.map(p => Math.max(p.bookings, p.departures)), 1);
+  }, [timeSeries]);
+
+  const historicalAllFilter = useMemo<AnalyticsFilter>(() => ({
+    ...filter,
+    custodyStatus: 'all',
+    asOfDate: undefined,
+    bookDateFrom: undefined,
+    bookDateTo: undefined
+  }), [filter]);
+
+  const drilldownTotalPages = Math.max(1, Math.ceil(drilldownTotal / DRILLDOWN_PAGE_SIZE));
+
+  return (
+    <ScrollView contentContainerStyle={styles.container}>
+      {/* Title Row */}
+      <View style={styles.headerRow}>
+        <View>
+          <Text style={styles.title}>🔬 Advanced Analytics Workbench</Text>
+          <Text style={styles.subtitle}>
+            Analyst & Admin cohort slicing, cross-tabulations, stay durations, transfer flows, and legal outcomes. Click any metric to drill down.
+          </Text>
+        </View>
+        {loading && <ActivityIndicator size="small" color="#2563eb" />}
+      </View>
+
+      {/* Global Cohort Filter Bar */}
+      <View style={styles.filterCard}>
+        <View style={styles.filterTopRow}>
+          {/* Custody Status Toggle */}
+          <View style={styles.segmentedControl}>
+            {([
+              { key: 'current', label: 'Current (In Custody)' },
+              { key: 'departed', label: 'Departed' },
+              { key: 'all', label: 'All Stays' }
+            ] as const).map(item => (
+              <TouchableOpacity
+                key={item.key}
+                style={[styles.segBtn, filter.custodyStatus === item.key && styles.segBtnActive]}
+                onPress={() => setFilter(prev => ({ ...prev, custodyStatus: item.key }))}
+              >
+                <Text style={[styles.segBtnText, filter.custodyStatus === item.key && styles.segBtnTextActive]}>
+                  {item.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Date Controls */}
+          <View style={styles.dateRow}>
+            <View style={styles.compactDateField}>
+              <Text style={styles.filterFieldLabel}>As-Of Date</Text>
+              <DatePickerInput
+                value={filter.asOfDate || ''}
+                onChange={val => setFilter(prev => ({ ...prev, asOfDate: val || undefined }))}
+                placeholder="Live / Today"
+                compact
+                allowClear
+                title="Analytics As-Of Date"
+                style={{ width: 145 }}
+              />
+            </View>
+            <View style={styles.compactDateField}>
+              <Text style={styles.filterFieldLabel}>Booked From</Text>
+              <DatePickerInput
+                value={filter.bookDateFrom || ''}
+                onChange={val => setFilter(prev => ({ ...prev, bookDateFrom: val || undefined }))}
+                placeholder="Any start"
+                compact
+                allowClear
+                title="Booking Date From"
+                style={{ width: 135 }}
+              />
+            </View>
+            <View style={styles.compactDateField}>
+              <Text style={styles.filterFieldLabel}>Booked To</Text>
+              <DatePickerInput
+                value={filter.bookDateTo || ''}
+                onChange={val => setFilter(prev => ({ ...prev, bookDateTo: val || undefined }))}
+                placeholder="Any end"
+                compact
+                allowClear
+                title="Booking Date To"
+                style={{ width: 135 }}
+              />
+            </View>
+          </View>
+
+          {/* Filter Drawer & Reset Actions */}
+          <View style={styles.filterActions}>
+            <TouchableOpacity
+              style={[styles.secondaryBtn, showAdvancedFilters && styles.secondaryBtnActive]}
+              onPress={() => setShowAdvancedFilters(!showAdvancedFilters)}
+            >
+              <Text style={[styles.secondaryBtnText, showAdvancedFilters && styles.secondaryBtnTextActive]}>
+                {showAdvancedFilters ? '▲ Hide Filters' : '▼ More Filters'}
+                {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+              </Text>
+            </TouchableOpacity>
+            {(activeFilterCount > 0 || filter.custodyStatus !== 'current') && (
+              <TouchableOpacity style={styles.resetBtn} onPress={handleResetFilters}>
+                <Text style={styles.resetBtnText}>↺ Reset</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+
+        {/* Expandable Cohort Filter Grid */}
+        {showAdvancedFilters && (
+          <View style={styles.advancedFilterGrid}>
+            <SelectDropdown
+              label="Country"
+              value={filter.country || ''}
+              options={(options?.countries || []).map(v => ({ value: v, label: v }))}
+              onChange={val => setFilter(prev => ({ ...prev, country: val || undefined }))}
+            />
+            <SelectDropdown
+              label="Delivering Agency"
+              value={filter.agency || ''}
+              options={(options?.agencies || []).map(v => ({ value: v, label: v }))}
+              onChange={val => setFilter(prev => ({ ...prev, agency: val || undefined }))}
+            />
+            <SelectDropdown
+              label="Came From Facility"
+              value={filter.cameFrom || ''}
+              options={(options?.cameFromFacilities || []).map(v => ({ value: v, label: v }))}
+              onChange={val => setFilter(prev => ({ ...prev, cameFrom: val || undefined }))}
+            />
+            <SelectDropdown
+              label="Sent To Facility"
+              value={filter.sentTo || ''}
+              options={(options?.sentToFacilities || []).map(v => ({ value: v, label: v }))}
+              onChange={val => setFilter(prev => ({ ...prev, sentTo: val || undefined }))}
+            />
+            <SelectDropdown
+              label="Judge Order"
+              value={filter.judgeOrdered || ''}
+              options={[
+                ...(options?.judgeOrders || []).map(v => ({ value: v, label: v })),
+                { value: 'No Order Recorded', label: 'No Order Recorded' }
+              ]}
+              onChange={val => setFilter(prev => ({ ...prev, judgeOrdered: val || undefined }))}
+            />
+            <SelectDropdown
+              label="Charged Status"
+              value={filter.chargedStatus === 'all' ? '' : (filter.chargedStatus || '')}
+              options={[
+                { value: 'charged', label: 'Charged (Has Charges)' },
+                { value: 'uncharged', label: 'Uncharged (No Charges)' }
+              ]}
+              onChange={val => setFilter(prev => ({ ...prev, chargedStatus: (val as any) || 'all' }))}
+            />
+            <SelectDropdown
+              label="Age Group"
+              value={filter.ageGroup || ''}
+              options={(options?.ageGroups || ['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']).map(v => ({ value: v, label: v }))}
+              onChange={val => setFilter(prev => ({ ...prev, ageGroup: val || undefined }))}
+            />
+            <SelectDropdown
+              label="Sex"
+              value={filter.sex || ''}
+              options={(options?.sexes || []).map(v => ({ value: v, label: v }))}
+              onChange={val => setFilter(prev => ({ ...prev, sex: val || undefined }))}
+            />
+            <SelectDropdown
+              label="Penpal"
+              value={filter.penpalStatus === 'all' ? '' : (filter.penpalStatus || '')}
+              options={[
+                { value: 'yes', label: 'Has Penpal' },
+                { value: 'no', label: 'No Penpal' }
+              ]}
+              onChange={val => setFilter(prev => ({ ...prev, penpalStatus: (val as any) || 'all' }))}
+            />
+            <SelectDropdown
+              label="Habeas Notes"
+              value={filter.habeasStatus === 'all' ? '' : (filter.habeasStatus || '')}
+              options={[
+                { value: 'yes', label: 'Has Habeas Notes' },
+                { value: 'no', label: 'No Habeas Notes' }
+              ]}
+              onChange={val => setFilter(prev => ({ ...prev, habeasStatus: (val as any) || 'all' }))}
+            />
+          </View>
+        )}
+      </View>
+
+      {errorMsg && (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorBannerText}>⚠️ {errorMsg}</Text>
+        </View>
+      )}
+
+      {/* Matching Cohort Summary Strip */}
+      {summary && (
+        <View style={styles.kpiStrip}>
+          <TouchableOpacity
+            style={styles.kpiCard}
+            onPress={() => openDrilldown('Matching Cohort (All Filtered Stays)', {})}
+          >
+            <Text style={styles.kpiLabel}>Matching Stays</Text>
+            <Text style={styles.kpiValue}>{summary.cohort.detentionCount.toLocaleString()}</Text>
+            <Text style={styles.kpiSub}>{summary.cohort.detaineeCount.toLocaleString()} distinct detainees</Text>
+          </TouchableOpacity>
+          <View style={styles.kpiCard}>
+            <Text style={styles.kpiLabel}>Median Stay (GCJ)</Text>
+            <Text style={[styles.kpiValue, { color: '#1d4ed8' }]}>
+              {summary.lengthOfStay.daysInGcj.count > 0 ? `${summary.lengthOfStay.daysInGcj.median}d` : '—'}
+            </Text>
+            <Text style={styles.kpiSub}>Mean {summary.lengthOfStay.daysInGcj.mean}d • P90 {summary.lengthOfStay.daysInGcj.p90}d</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.kpiCard}
+            onPress={() => openDrilldown('Uncharged Detainees in Cohort', { chargedStatus: 'uncharged' })}
+          >
+            <Text style={styles.kpiLabel}>Uncharged Share</Text>
+            <Text style={[styles.kpiValue, { color: '#b45309' }]}>
+              {summary.legalAndCharges.chargedSplit.unchargedPct}%
+            </Text>
+            <Text style={styles.kpiSub}>
+              {summary.cohort.unchargedCount.toLocaleString()} uncharged / {summary.cohort.chargedCount.toLocaleString()} charged
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.kpiCard}
+            onPress={() => openDrilldown('Cases with Habeas Notes', { habeasStatus: 'yes' })}
+          >
+            <Text style={styles.kpiLabel}>With Habeas Notes</Text>
+            <Text style={[styles.kpiValue, { color: '#7c3aed' }]}>
+              {summary.cohort.habeasCount.toLocaleString()}
+            </Text>
+            <Text style={styles.kpiSub}>
+              {summary.legalAndCharges.habeasImpact.withHabeas.percentage}% of cohort • Med {summary.legalAndCharges.habeasImpact.withHabeas.medianStayDays}d
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Module Focus Tabs */}
+      <View style={styles.moduleTabRow}>
+        {([
+          { key: 'all', label: 'All Modules' },
+          { key: 'pivot', label: '1. Cross-Tab Pivot' },
+          { key: 'los', label: '2. Length of Stay' },
+          { key: 'flows', label: '3. Facility Flows' },
+          { key: 'legal', label: '4. Legal & Charges' },
+          { key: 'timeseries', label: '5. Historical Census' }
+        ] as const).map(tab => (
+          <TouchableOpacity
+            key={tab.key}
+            style={[styles.modulePill, activeModule === tab.key && styles.modulePillActive]}
+            onPress={() => setActiveModule(tab.key)}
+          >
+            <Text style={[styles.modulePillText, activeModule === tab.key && styles.modulePillTextActive]}>
+              {tab.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {!summary && loading ? (
+        <View style={styles.loadingCard}>
+          <ActivityIndicator size="large" color="#2563eb" />
+          <Text style={styles.loadingText}>Computing relational cohort analytics...</Text>
+        </View>
+      ) : summary && (
+        <>
+          {/* ============================================================== */}
+          {/* MODULE 1: MULTI-FACETED CROSS-TAB (PIVOT) BUILDER               */}
+          {/* ============================================================== */}
+          {showPivot && (
+            <View style={styles.sectionCard}>
+              <View style={styles.sectionHeader}>
+                <View>
+                  <Text style={styles.sectionTitle}>1. Cross-Tabulation (Pivot Matrix)</Text>
+                  <Text style={styles.sectionSub}>
+                    Compare any two relational dimensions (Top 12 rows × Top 8 columns). Click any non-zero cell to inspect matching detainees.
+                  </Text>
+                </View>
+                <View style={styles.segmentedControl}>
+                  <TouchableOpacity
+                    style={[styles.segBtn, pivotDisplayMode === 'count' && styles.segBtnActive]}
+                    onPress={() => setPivotDisplayMode('count')}
+                  >
+                    <Text style={[styles.segBtnText, pivotDisplayMode === 'count' && styles.segBtnTextActive]}>Counts</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.segBtn, pivotDisplayMode === 'rowPct' && styles.segBtnActive]}
+                    onPress={() => setPivotDisplayMode('rowPct')}
+                  >
+                    <Text style={[styles.segBtnText, pivotDisplayMode === 'rowPct' && styles.segBtnTextActive]}>Row %</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Pivot Controls & Quick Presets */}
+              <View style={styles.pivotControlsRow}>
+                <View style={{ width: 200 }}>
+                  <SelectDropdown
+                    label="Rows"
+                    value={rowDim}
+                    options={DIMENSION_LABELS.map(d => ({ value: d.key, label: d.label }))}
+                    onChange={val => val && setRowDim(val as PivotDimension)}
+                    placeholder="Select Row"
+                  />
+                </View>
+                <View style={{ width: 200 }}>
+                  <SelectDropdown
+                    label="Columns"
+                    value={colDim}
+                    options={DIMENSION_LABELS.map(d => ({ value: d.key, label: d.label }))}
+                    onChange={val => val && setColDim(val as PivotDimension)}
+                    placeholder="Select Column"
+                  />
+                </View>
+                <View style={styles.presetRow}>
+                  {PIVOT_PRESETS.map(p => (
+                    <TouchableOpacity
+                      key={p.label}
+                      style={[
+                        styles.presetChip,
+                        rowDim === p.rowDim && colDim === p.colDim && styles.presetChipActive
+                      ]}
+                      onPress={() => {
+                        setRowDim(p.rowDim);
+                        setColDim(p.colDim);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.presetChipText,
+                          rowDim === p.rowDim && colDim === p.colDim && styles.presetChipTextActive
+                        ]}
+                      >
+                        {p.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              {/* Pivot Table */}
+              {summary.pivot.rowLabels.length === 0 ? (
+                <Text style={styles.emptyText}>No matching records for the current cohort filters.</Text>
+              ) : (
+                <ScrollView horizontal showsHorizontalScrollIndicator>
+                  <View style={styles.pivotTable}>
+                    {/* Header Row */}
+                    <View style={[styles.pivotRow, styles.pivotHeaderRow]}>
+                      <View style={[styles.pivotRowLabelCell, styles.pivotHeaderCell]}>
+                        <Text style={styles.pivotHeaderText}>
+                          {DIMENSION_LABELS.find(d => d.key === rowDim)?.label} \ {DIMENSION_LABELS.find(d => d.key === colDim)?.label}
+                        </Text>
+                      </View>
+                      {summary.pivot.colLabels.map(colLabel => (
+                        <View key={colLabel} style={[styles.pivotDataCell, styles.pivotHeaderCell]}>
+                          <Text style={styles.pivotHeaderText} numberOfLines={2}>{colLabel}</Text>
+                        </View>
+                      ))}
+                      <View style={[styles.pivotDataCell, styles.pivotHeaderCell, styles.pivotTotalHeader]}>
+                        <Text style={styles.pivotHeaderText}>Total</Text>
+                      </View>
+                    </View>
+
+                    {/* Body Rows */}
+                    {summary.pivot.rowLabels.map(rLabel => {
+                      const rTotal = summary.pivot.rowTotals[rLabel] || 0;
+                      return (
+                        <View key={rLabel} style={styles.pivotRow}>
+                          <TouchableOpacity
+                            style={styles.pivotRowLabelCell}
+                            onPress={() => openDrilldown(`${rLabel} (All)`, { rowDim, rowVal: rLabel })}
+                          >
+                            <Text style={styles.pivotRowLabelText} numberOfLines={2}>{rLabel}</Text>
+                          </TouchableOpacity>
+                          {summary.pivot.colLabels.map(cLabel => {
+                            const val = summary.pivot.cells[rLabel]?.[cLabel] || 0;
+                            const pct = rTotal > 0 ? ((val / rTotal) * 100).toFixed(1) : '0.0';
+                            const intensity = val > 0 ? Math.min(0.85, 0.1 + (val / maxPivotCell) * 0.75) : 0;
+                            const bg = val > 0 ? `rgba(220, 38, 38, ${intensity.toFixed(2)})` : '#ffffff';
+                            const textColor = intensity > 0.45 ? '#ffffff' : (val > 0 ? '#7f1d1d' : '#94a3b8');
+                            return (
+                              <TouchableOpacity
+                                key={cLabel}
+                                disabled={val === 0}
+                                style={[styles.pivotDataCell, { backgroundColor: bg }]}
+                                onPress={() =>
+                                  openDrilldown(`${rLabel} × ${cLabel}`, {
+                                    rowDim,
+                                    rowVal: rLabel,
+                                    colDim,
+                                    colVal: cLabel
+                                  })
+                                }
+                              >
+                                <Text style={[styles.pivotCellValue, { color: textColor }]}>
+                                  {val === 0 ? '—' : (pivotDisplayMode === 'rowPct' ? `${pct}%` : val.toLocaleString())}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                          <View style={[styles.pivotDataCell, styles.pivotTotalCell]}>
+                            <Text style={styles.pivotTotalText}>{rTotal.toLocaleString()}</Text>
+                          </View>
+                        </View>
+                      );
+                    })}
+
+                    {/* Footer Totals Row */}
+                    <View style={[styles.pivotRow, styles.pivotFooterRow]}>
+                      <View style={styles.pivotRowLabelCell}>
+                        <Text style={styles.pivotTotalText}>Displayed Total</Text>
+                      </View>
+                      {summary.pivot.colLabels.map(cLabel => (
+                        <TouchableOpacity
+                          key={cLabel}
+                          style={[styles.pivotDataCell, styles.pivotTotalCell]}
+                          onPress={() => openDrilldown(`${cLabel} (All)`, { colDim, colVal: cLabel })}
+                        >
+                          <Text style={styles.pivotTotalText}>
+                            {(summary.pivot.colTotals[cLabel] || 0).toLocaleString()}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                      <View style={[styles.pivotDataCell, styles.pivotGrandTotalCell]}>
+                        <Text style={styles.pivotGrandTotalText}>
+                          {summary.pivot.grandTotal.toLocaleString()}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                </ScrollView>
+              )}
+            </View>
+          )}
+
+          {/* ============================================================== */}
+          {/* MODULE 2: LENGTH OF STAY (LOS) & WAIT-TIME ANALYTICS            */}
+          {/* ============================================================== */}
+          {showLos && (
+            <View style={styles.sectionCard}>
+              <Text style={styles.sectionTitle}>2. Length of Stay (LOS) & Decision Wait Analytics</Text>
+              <Text style={styles.sectionSub}>
+                Exact percentile distributions (as of {summary.asOfDate}). Click any stay bucket or subgroup row to drill down.
+              </Text>
+
+              {/* 4 Percentile Summary Cards */}
+              <View style={styles.percentileGrid}>
+                {[
+                  { title: 'Days in GCJ', stats: summary.lengthOfStay.daysInGcj, accent: '#dc2626' },
+                  { title: 'Days Prior Facility', stats: summary.lengthOfStay.daysPriorFacility, accent: '#d97706' },
+                  { title: 'Total Combined Stay', stats: summary.lengthOfStay.totalCombinedDays, accent: '#2563eb' },
+                  { title: 'Post-Decision Wait (to Depart)', stats: summary.lengthOfStay.decisionWaitDays, accent: '#7c3aed' }
+                ].map(item => (
+                  <View key={item.title} style={[styles.percentileCard, { borderTopColor: item.accent }]}>
+                    <Text style={styles.percentileTitle}>{item.title}</Text>
+                    <Text style={styles.percentileMain}>
+                      {item.stats.count > 0 ? `${item.stats.median}d` : '—'}
+                      <Text style={styles.percentileMainSub}> median</Text>
+                    </Text>
+                    <View style={styles.percentileMetaRow}>
+                      <Text style={styles.percentileMeta}>Mean: {item.stats.mean}d</Text>
+                      <Text style={styles.percentileMeta}>P75: {item.stats.p75}d</Text>
+                      <Text style={styles.percentileMeta}>P90: {item.stats.p90}d</Text>
+                      <Text style={styles.percentileMeta}>Max: {item.stats.max}d</Text>
+                    </View>
+                    <Text style={styles.percentileCount}>n = {item.stats.count.toLocaleString()} stays</Text>
+                  </View>
+                ))}
+              </View>
+
+              {/* Stay Buckets & Subgroup Comparisons */}
+              <View style={styles.twoColGrid}>
+                {/* Stay Duration Buckets */}
+                <View style={styles.subCard}>
+                  <Text style={styles.subCardTitle}>Stay Duration Distribution (GCJ)</Text>
+                  {summary.lengthOfStay.buckets.map(b => {
+                    const maxPct = Math.max(...summary.lengthOfStay.buckets.map(x => x.percentage), 1);
+                    const barWidthPct = Math.max(2, (b.percentage / maxPct) * 100);
+                    return (
+                      <TouchableOpacity
+                        key={b.label}
+                        disabled={b.count === 0}
+                        style={styles.barRow}
+                        onPress={() => openDrilldown(`Stay Duration: ${b.label}`, { losBucket: b.label })}
+                      >
+                        <View style={styles.barRowTop}>
+                          <Text style={styles.barRowLabel}>{b.label}</Text>
+                          <Text style={styles.barRowValue}>
+                            {b.count.toLocaleString()} ({b.percentage}%)
+                          </Text>
+                        </View>
+                        <View style={styles.barTrack}>
+                          <View
+                            style={[
+                              styles.barFill,
+                              {
+                                width: `${barWidthPct}%` as any,
+                                backgroundColor: b.label === '180d+' ? '#991b1b' : b.label === '91–180d' ? '#dc2626' : '#2563eb'
+                              }
+                            ]}
+                          />
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {/* LOS by Judge Order & Charged Status */}
+                <View style={styles.subCard}>
+                  <Text style={styles.subCardTitle}>GCJ Stay Length by Legal Outcome & Charge Status</Text>
+                  <View style={styles.miniTableHeader}>
+                    <Text style={[styles.miniColWide, styles.miniHeaderText]}>Subgroup</Text>
+                    <Text style={[styles.miniColNum, styles.miniHeaderText]}>Count</Text>
+                    <Text style={[styles.miniColNum, styles.miniHeaderText]}>Median</Text>
+                    <Text style={[styles.miniColNum, styles.miniHeaderText]}>Mean</Text>
+                  </View>
+                  {summary.lengthOfStay.byChargedStatus.map(row => (
+                    <TouchableOpacity
+                      key={`chg_${row.label}`}
+                      disabled={row.count === 0}
+                      style={[styles.miniTableRow, { backgroundColor: '#f8fafc' }]}
+                      onPress={() =>
+                        openDrilldown(`Length of Stay: ${row.label}`, {
+                          chargedStatus: row.label === 'Charged' ? 'charged' : 'uncharged'
+                        })
+                      }
+                    >
+                      <Text style={[styles.miniColWide, styles.miniRowBold]}>{row.label}</Text>
+                      <Text style={styles.miniColNum}>{row.count.toLocaleString()}</Text>
+                      <Text style={styles.miniColNum}>{row.medianDays}d</Text>
+                      <Text style={styles.miniColNum}>{row.meanDays}d</Text>
+                    </TouchableOpacity>
+                  ))}
+                  <View style={styles.miniDivider} />
+                  {summary.lengthOfStay.byJudgeOrder.map(row => (
+                    <TouchableOpacity
+                      key={`jg_${row.label}`}
+                      disabled={row.count === 0}
+                      style={styles.miniTableRow}
+                      onPress={() => openDrilldown(`Judge Order: ${row.label}`, { judgeOrdered: row.label })}
+                    >
+                      <Text style={[styles.miniColWide, styles.miniRowText]} numberOfLines={1}>{row.label}</Text>
+                      <Text style={styles.miniColNum}>{row.count.toLocaleString()}</Text>
+                      <Text style={styles.miniColNum}>{row.medianDays}d</Text>
+                      <Text style={styles.miniColNum}>{row.meanDays}d</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+            </View>
+          )}
+
+          {/* ============================================================== */}
+          {/* MODULE 3: FACILITY TRANSFER FLOWS (CAME FROM -> GCJ -> SENT TO) */}
+          {/* ============================================================== */}
+          {showFlows && (
+            <View style={styles.sectionCard}>
+              <Text style={styles.sectionTitle}>3. Facility Transfer Flows (Came From → GCJ → Sent To)</Text>
+              <Text style={styles.sectionSub}>
+                Normalized facility pipelines from `facilities` lookup records. Click any facility or flow pair to drill down.
+              </Text>
+
+              <View style={styles.threeColGrid}>
+                {/* Origin Facilities */}
+                <View style={styles.subCard}>
+                  <Text style={styles.subCardTitle}>⬅️ Top Origin Facilities (Came From)</Text>
+                  {summary.facilityFlows.topOrigins.length === 0 ? (
+                    <Text style={styles.emptyText}>No origin facilities recorded in this cohort.</Text>
+                  ) : (
+                    summary.facilityFlows.topOrigins.map(item => (
+                      <TouchableOpacity
+                        key={item.facility}
+                        style={styles.listRow}
+                        onPress={() => openDrilldown(`Came From: ${item.facility}`, { cameFrom: item.facility })}
+                      >
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={styles.listRowTitle} numberOfLines={1}>{item.facility}</Text>
+                          {item.avgDaysPrior !== null && (
+                            <Text style={styles.listRowSub}>Avg prior stay: {item.avgDaysPrior}d</Text>
+                          )}
+                        </View>
+                        <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
+                      </TouchableOpacity>
+                    ))
+                  )}
+                </View>
+
+                {/* Destination Facilities */}
+                <View style={styles.subCard}>
+                  <Text style={styles.subCardTitle}>➡️ Top Destinations (Sent To)</Text>
+                  {summary.facilityFlows.topDestinations.length === 0 ? (
+                    <Text style={styles.emptyText}>No destination facilities recorded in this cohort.</Text>
+                  ) : (
+                    summary.facilityFlows.topDestinations.map(item => (
+                      <TouchableOpacity
+                        key={item.facility}
+                        style={styles.listRow}
+                        onPress={() => openDrilldown(`Sent To: ${item.facility}`, { sentTo: item.facility })}
+                      >
+                        <Text style={[styles.listRowTitle, { flex: 1, paddingRight: 8 }]} numberOfLines={1}>
+                          {item.facility}
+                        </Text>
+                        <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
+                      </TouchableOpacity>
+                    ))
+                  )}
+                </View>
+
+                {/* Origin -> Destination Flow Pairs */}
+                <View style={styles.subCard}>
+                  <Text style={styles.subCardTitle}>🔀 Top Origin → Destination Pairs</Text>
+                  {summary.facilityFlows.topPairs.length === 0 ? (
+                    <Text style={styles.emptyText}>No paired origin → destination transfers in this cohort.</Text>
+                  ) : (
+                    summary.facilityFlows.topPairs.map(pair => (
+                      <TouchableOpacity
+                        key={`${pair.from}->${pair.to}`}
+                        style={styles.listRow}
+                        onPress={() =>
+                          openDrilldown(`Transfer: ${pair.from} → ${pair.to}`, {
+                            cameFrom: pair.from,
+                            sentTo: pair.to
+                          })
+                        }
+                      >
+                        <Text style={[styles.listRowTitle, { flex: 1, paddingRight: 8 }]} numberOfLines={2}>
+                          {pair.from} <Text style={{ color: '#2563eb' }}>→</Text> {pair.to}
+                        </Text>
+                        <Text style={styles.listRowBadge}>{pair.count.toLocaleString()}</Text>
+                      </TouchableOpacity>
+                    ))
+                  )}
+                </View>
+              </View>
+            </View>
+          )}
+
+          {/* ============================================================== */}
+          {/* MODULE 4: LEGAL OUTCOMES, CHARGES & HABEAS BREAKDOWN            */}
+          {/* ============================================================== */}
+          {showLegal && (
+            <View style={styles.sectionCard}>
+              <Text style={styles.sectionTitle}>4. Legal Outcomes, Charges & Habeas Breakdown</Text>
+              <Text style={styles.sectionSub}>
+                Charge rates by agency, top recorded offenses, judge order outcomes, and habeas corpus stay comparisons.
+              </Text>
+
+              <View style={styles.twoColGrid}>
+                {/* Charged vs Uncharged by Delivering Agency */}
+                <View style={styles.subCard}>
+                  <Text style={styles.subCardTitle}>⚖️ Charged vs. Uncharged by Agency</Text>
+                  <View style={styles.splitLegendRow}>
+                    <View style={styles.legendDotRow}>
+                      <View style={[styles.legendDot, { backgroundColor: '#dc2626' }]} />
+                      <Text style={styles.legendLabel}>
+                        Charged ({summary.legalAndCharges.chargedSplit.chargedPct}%)
+                      </Text>
+                    </View>
+                    <View style={styles.legendDotRow}>
+                      <View style={[styles.legendDot, { backgroundColor: '#f59e0b' }]} />
+                      <Text style={styles.legendLabel}>
+                        Uncharged ({summary.legalAndCharges.chargedSplit.unchargedPct}%)
+                      </Text>
+                    </View>
+                  </View>
+
+                  {summary.legalAndCharges.chargedByAgency.length === 0 ? (
+                    <Text style={styles.emptyText}>No agency records in this cohort.</Text>
+                  ) : (
+                    summary.legalAndCharges.chargedByAgency.map(ag => {
+                      const chargedPct = ag.total > 0 ? (ag.charged / ag.total) * 100 : 0;
+                      const unchargedPct = ag.total > 0 ? (ag.uncharged / ag.total) * 100 : 0;
+                      return (
+                        <TouchableOpacity
+                          key={ag.agency}
+                          style={styles.barRow}
+                          onPress={() => openDrilldown(`Agency: ${ag.agency}`, { agency: ag.agency })}
+                        >
+                          <View style={styles.barRowTop}>
+                            <Text style={[styles.barRowLabel, { flex: 1 }]} numberOfLines={1}>{ag.agency}</Text>
+                            <Text style={styles.barRowValue}>
+                              {ag.charged} chg / {ag.uncharged} unchg ({ag.unchargedPct}% unchg)
+                            </Text>
+                          </View>
+                          <View style={styles.stackedTrack}>
+                            {chargedPct > 0 && (
+                              <View style={{ width: `${chargedPct}%` as any, backgroundColor: '#dc2626', height: '100%' }} />
+                            )}
+                            {unchargedPct > 0 && (
+                              <View style={{ width: `${unchargedPct}%` as any, backgroundColor: '#f59e0b', height: '100%' }} />
+                            )}
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })
+                  )}
+                </View>
+
+                {/* Judge Order Outcomes & Habeas Impact */}
+                <View style={styles.subCard}>
+                  <Text style={styles.subCardTitle}>🏛️ Judge Order Outcomes</Text>
+                  <View style={styles.miniTableHeader}>
+                    <Text style={[styles.miniColWide, styles.miniHeaderText]}>Order</Text>
+                    <Text style={[styles.miniColNum, styles.miniHeaderText]}>Count</Text>
+                    <Text style={[styles.miniColNum, styles.miniHeaderText]}>Avg Stay</Text>
+                    <Text style={[styles.miniColNum, styles.miniHeaderText]}>Avg Wait</Text>
+                  </View>
+                  {summary.legalAndCharges.judgeOutcomes.map(item => (
+                    <TouchableOpacity
+                      key={item.outcome}
+                      style={styles.miniTableRow}
+                      onPress={() => openDrilldown(`Judge Order: ${item.outcome}`, { judgeOrdered: item.outcome })}
+                    >
+                      <Text style={[styles.miniColWide, styles.miniRowText]} numberOfLines={1}>
+                        {item.outcome} ({item.percentage}%)
+                      </Text>
+                      <Text style={styles.miniColNum}>{item.count.toLocaleString()}</Text>
+                      <Text style={styles.miniColNum}>{item.avgStayDays !== null ? `${item.avgStayDays}d` : '—'}</Text>
+                      <Text style={styles.miniColNum}>{item.avgWaitDays !== null ? `${item.avgWaitDays}d` : '—'}</Text>
+                    </TouchableOpacity>
+                  ))}
+
+                  <View style={styles.miniDivider} />
+                  <Text style={[styles.subCardTitle, { marginTop: 6 }]}>📜 Habeas Notes Comparison</Text>
+                  <View style={styles.habeasCompareRow}>
+                    <TouchableOpacity
+                      style={[styles.habeasBox, { borderColor: '#c4b5fd', backgroundColor: '#f5f3ff' }]}
+                      onPress={() => openDrilldown('With Habeas Notes', { habeasStatus: 'yes' })}
+                    >
+                      <Text style={[styles.habeasBoxTitle, { color: '#6d28d9' }]}>With Habeas Notes</Text>
+                      <Text style={styles.habeasBoxBig}>
+                        {summary.legalAndCharges.habeasImpact.withHabeas.count.toLocaleString()}
+                        <Text style={styles.habeasBoxPct}> ({summary.legalAndCharges.habeasImpact.withHabeas.percentage}%)</Text>
+                      </Text>
+                      <Text style={styles.habeasBoxMeta}>
+                        Med stay: {summary.legalAndCharges.habeasImpact.withHabeas.medianStayDays}d • Mean: {summary.legalAndCharges.habeasImpact.withHabeas.meanStayDays}d
+                      </Text>
+                      <Text style={styles.habeasBoxMeta}>
+                        Still in custody: {summary.legalAndCharges.habeasImpact.withHabeas.activePct}%
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[styles.habeasBox, { borderColor: '#cbd5e1', backgroundColor: '#f8fafc' }]}
+                      onPress={() => openDrilldown('Without Habeas Notes', { habeasStatus: 'no' })}
+                    >
+                      <Text style={[styles.habeasBoxTitle, { color: '#334155' }]}>Without Habeas Notes</Text>
+                      <Text style={styles.habeasBoxBig}>
+                        {summary.legalAndCharges.habeasImpact.withoutHabeas.count.toLocaleString()}
+                        <Text style={styles.habeasBoxPct}> ({summary.legalAndCharges.habeasImpact.withoutHabeas.percentage}%)</Text>
+                      </Text>
+                      <Text style={styles.habeasBoxMeta}>
+                        Med stay: {summary.legalAndCharges.habeasImpact.withoutHabeas.medianStayDays}d • Mean: {summary.legalAndCharges.habeasImpact.withoutHabeas.meanStayDays}d
+                      </Text>
+                      <Text style={styles.habeasBoxMeta}>
+                        Still in custody: {summary.legalAndCharges.habeasImpact.withoutHabeas.activePct}%
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+
+              {/* Top 12 Recorded Charges */}
+              <View style={[styles.subCard, { marginTop: 14 }]}>
+                <Text style={styles.subCardTitle}>📋 Top Recorded Charges (Click to Drill Down)</Text>
+                {summary.legalAndCharges.topCharges.length === 0 ? (
+                  <Text style={styles.emptyText}>No formal charges recorded in this cohort.</Text>
+                ) : (
+                  <View style={styles.chargesGrid}>
+                    {summary.legalAndCharges.topCharges.map(item => (
+                      <TouchableOpacity
+                        key={item.charge}
+                        style={styles.chargeRowCard}
+                        onPress={() => openDrilldown(`Charge: ${item.charge}`, { charge: item.charge })}
+                      >
+                        <Text style={styles.chargeRowText} numberOfLines={2}>{item.charge}</Text>
+                        <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* ============================================================== */}
+          {/* MODULE 5: HISTORICAL CENSUS, NET-FLOW & PERIOD COMPARISON       */}
+          {/* ============================================================== */}
+          {showTimeSeries && (
+            <View style={styles.sectionCard}>
+              <View style={styles.sectionHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.sectionTitle}>5. Historical Census, Net-Flow & Period Comparison</Text>
+                  <Text style={styles.sectionSub}>
+                    Active custody headcount over time (stitched with aggregate_rollups for purged historical windows), bookings vs. departures net flow, repeat bookings, and period comparisons.
+                  </Text>
+                </View>
+                {tsLoading && <ActivityIndicator size="small" color="#2563eb" />}
+              </View>
+
+              {/* Time-Series Controls */}
+              <View style={styles.tsControlBar}>
+                <View style={styles.segmentedControl}>
+                  {(['day', 'week', 'month'] as const).map(g => (
+                    <TouchableOpacity
+                      key={g}
+                      style={[styles.segBtn, tsGranularity === g && styles.segBtnActive]}
+                      onPress={() => setTsGranularity(g)}
+                    >
+                      <Text style={[styles.segBtnText, tsGranularity === g && styles.segBtnTextActive]}>
+                        {g.charAt(0).toUpperCase() + g.slice(1)}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <View style={styles.dateRow}>
+                  <View style={styles.compactDateField}>
+                    <Text style={styles.filterFieldLabel}>Start Date</Text>
+                    <DatePickerInput
+                      value={tsStartDate}
+                      onChange={val => val && setTsStartDate(val)}
+                      placeholder="Start"
+                      compact
+                      title="Time Series Start Date"
+                      style={{ width: 135 }}
+                    />
+                  </View>
+                  <View style={styles.compactDateField}>
+                    <Text style={styles.filterFieldLabel}>End Date</Text>
+                    <DatePickerInput
+                      value={tsEndDate}
+                      onChange={val => val && setTsEndDate(val)}
+                      placeholder="End"
+                      compact
+                      title="Time Series End Date"
+                      style={{ width: 135 }}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.presetRow}>
+                  {[
+                    { label: '3M', days: 90, gran: 'week' as TimeSeriesGranularity },
+                    { label: '6M', days: 180, gran: 'month' as TimeSeriesGranularity },
+                    { label: '1Y', days: 365, gran: 'month' as TimeSeriesGranularity },
+                    { label: '2Y', days: 730, gran: 'month' as TimeSeriesGranularity },
+                    { label: '3Y', days: 1095, gran: 'month' as TimeSeriesGranularity }
+                  ].map(p => (
+                    <TouchableOpacity
+                      key={p.label}
+                      style={styles.presetChip}
+                      onPress={() => {
+                        setTsEndDate(isoDateDaysAgo(0));
+                        setTsStartDate(isoDateDaysAgo(p.days));
+                        setTsGranularity(p.gran);
+                      }}
+                    >
+                      <Text style={styles.presetChipText}>{p.label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              {timeSeries && (
+                <>
+                  {/* Time-Series Headline KPIs */}
+                  <View style={styles.percentileGrid}>
+                    <View style={[styles.percentileCard, { borderTopColor: '#dc2626' }]}>
+                      <Text style={styles.percentileTitle}>Peak Active Census</Text>
+                      <Text style={styles.percentileMain}>{timeSeries.summary.peakCensus.toLocaleString()}</Text>
+                      <Text style={styles.percentileCount}>Peak in {timeSeries.summary.peakBucketLabel} • Avg {timeSeries.summary.avgCensus}</Text>
+                    </View>
+                    <View style={[styles.percentileCard, { borderTopColor: '#2563eb' }]}>
+                      <Text style={styles.percentileTitle}>Total Bookings (+In)</Text>
+                      <Text style={styles.percentileMain}>{timeSeries.summary.totalBookings.toLocaleString()}</Text>
+                      <Text style={styles.percentileCount}>{timeSeries.startDate} → {timeSeries.endDate}</Text>
+                    </View>
+                    <View style={[styles.percentileCard, { borderTopColor: '#059669' }]}>
+                      <Text style={styles.percentileTitle}>Total Departures (-Out)</Text>
+                      <Text style={styles.percentileMain}>{timeSeries.summary.totalDepartures.toLocaleString()}</Text>
+                      <Text style={styles.percentileCount}>
+                        Net Flow: {timeSeries.summary.totalNetFlow >= 0 ? `+${timeSeries.summary.totalNetFlow}` : timeSeries.summary.totalNetFlow}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      style={[styles.percentileCard, { borderTopColor: '#7c3aed' }]}
+                      onPress={() =>
+                        openDrilldown(
+                          `Repeat-Booked Detainees (${timeSeries.startDate} → ${timeSeries.endDate})`,
+                          { bookRangeStart: timeSeries.startDate, bookRangeEnd: timeSeries.endDate, repeatOnly: true },
+                          1,
+                          historicalAllFilter
+                        )
+                      }
+                    >
+                      <Text style={styles.percentileTitle}>Repeat Bookings (Returnees)</Text>
+                      <Text style={styles.percentileMain}>
+                        {timeSeries.summary.repeatBookingRatePct}%
+                        <Text style={styles.percentileMainSub}> ({timeSeries.summary.repeatBookingsCount})</Text>
+                      </Text>
+                      <Text style={styles.percentileCount}>
+                        {timeSeries.summary.distinctReturnees} returnees
+                        {timeSeries.summary.medianDaysBetweenStays !== null
+                          ? ` • Med ${timeSeries.summary.medianDaysBetweenStays}d gap`
+                          : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Active Custody Census Line Chart */}
+                  <View style={[styles.subCard, { marginBottom: 14 }]}>
+                    <View style={styles.sectionHeader}>
+                      <Text style={styles.subCardTitle}>📈 Active Custody Census Over Time</Text>
+                      {timeSeries.sourceBreakdown.rollupBuckets > 0 && (
+                        <Text style={styles.rollupNotice}>
+                          Includes {timeSeries.sourceBreakdown.rollupBuckets} historical rollup snapshot bucket(s)
+                        </Text>
+                      )}
+                    </View>
+                    <LineChart data={censusChartPoints} strokeColor="#dc2626" height={200} valueSuffix="" />
+                  </View>
+
+                  {/* Bookings vs. Departures Net-Flow Table */}
+                  <View style={[styles.subCard, { marginBottom: 14 }]}>
+                    <View style={styles.sectionHeader}>
+                      <Text style={styles.subCardTitle}>🔄 Bookings vs. Departures (Net Flow by {tsGranularity})</Text>
+                      <View style={styles.splitLegendRow}>
+                        <View style={styles.legendDotRow}>
+                          <View style={[styles.legendDot, { backgroundColor: '#2563eb' }]} />
+                          <Text style={styles.legendLabel}>Bookings (+In)</Text>
+                        </View>
+                        <View style={styles.legendDotRow}>
+                          <View style={[styles.legendDot, { backgroundColor: '#dc2626' }]} />
+                          <Text style={styles.legendLabel}>Departures (-Out)</Text>
+                        </View>
+                      </View>
+                    </View>
+                    <View style={styles.miniTableHeader}>
+                      <Text style={[styles.tsColPeriod, styles.miniHeaderText]}>Period</Text>
+                      <Text style={[styles.tsColBars, styles.miniHeaderText]}>Volume (In vs Out)</Text>
+                      <Text style={[styles.tsColNum, styles.miniHeaderText]}>In</Text>
+                      <Text style={[styles.tsColNum, styles.miniHeaderText]}>Out</Text>
+                      <Text style={[styles.tsColNum, styles.miniHeaderText]}>Net</Text>
+                      <Text style={[styles.tsColNum, styles.miniHeaderText]}>Census</Text>
+                    </View>
+                    <ScrollView style={{ maxHeight: 280 }} nestedScrollEnabled>
+                      {[...timeSeries.series].reverse().map(pt => (
+                        <View key={pt.bucketKey} style={styles.miniTableRow}>
+                          <Text style={[styles.tsColPeriod, styles.miniRowBold]}>
+                            {pt.label}{pt.source === 'rollup' ? ' *' : ''}
+                          </Text>
+                          <View style={styles.tsColBars}>
+                            <View style={styles.dualBarTrack}>
+                              <View
+                                style={{
+                                  width: `${Math.max(pt.bookings > 0 ? 3 : 0, (pt.bookings / maxFlowBar) * 100)}%` as any,
+                                  height: 6,
+                                  backgroundColor: '#2563eb',
+                                  borderRadius: 3
+                                }}
+                              />
+                            </View>
+                            <View style={[styles.dualBarTrack, { marginTop: 3 }]}>
+                              <View
+                                style={{
+                                  width: `${Math.max(pt.departures > 0 ? 3 : 0, (pt.departures / maxFlowBar) * 100)}%` as any,
+                                  height: 6,
+                                  backgroundColor: '#dc2626',
+                                  borderRadius: 3
+                                }}
+                              />
+                            </View>
+                          </View>
+                          <TouchableOpacity
+                            style={styles.tsColNumBtn}
+                            disabled={pt.bookings === 0 || pt.source === 'rollup'}
+                            onPress={() =>
+                              openDrilldown(
+                                `Bookings in ${pt.label} (${pt.bucketStart} → ${pt.bucketEnd})`,
+                                { bookRangeStart: pt.bucketStart, bookRangeEnd: pt.bucketEnd },
+                                1,
+                                historicalAllFilter
+                              )
+                            }
+                          >
+                            <Text style={[styles.tsColNumText, pt.bookings > 0 && pt.source === 'live' && styles.tsLinkNum]}>
+                              +{pt.bookings}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.tsColNumBtn}
+                            disabled={pt.departures === 0 || pt.source === 'rollup'}
+                            onPress={() =>
+                              openDrilldown(
+                                `Departures in ${pt.label} (${pt.bucketStart} → ${pt.bucketEnd})`,
+                                { departRangeStart: pt.bucketStart, departRangeEnd: pt.bucketEnd },
+                                1,
+                                historicalAllFilter
+                              )
+                            }
+                          >
+                            <Text style={[styles.tsColNumText, pt.departures > 0 && pt.source === 'live' && styles.tsLinkNumRed]}>
+                              -{pt.departures}
+                            </Text>
+                          </TouchableOpacity>
+                          <Text
+                            style={[
+                              styles.tsColNum,
+                              { color: pt.netFlow > 0 ? '#b91c1c' : pt.netFlow < 0 ? '#15803d' : '#64748b' }
+                            ]}
+                          >
+                            {pt.netFlow > 0 ? `+${pt.netFlow}` : pt.netFlow}
+                          </Text>
+                          <Text style={styles.tsColNum}>{pt.activeCensus.toLocaleString()}</Text>
+                        </View>
+                      ))}
+                    </ScrollView>
+                  </View>
+                </>
+              )}
+
+              {/* Period-over-Period Comparison Card */}
+              <View style={styles.subCard}>
+                <View style={styles.sectionHeader}>
+                  <View>
+                    <Text style={styles.subCardTitle}>⚖️ Period-over-Period Comparison</Text>
+                    <Text style={styles.listRowSub}>Compare two custom date windows side-by-side under the active cohort filters.</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.compareBtn}
+                    onPress={loadComparison}
+                    disabled={compareLoading}
+                  >
+                    <Text style={styles.compareBtnText}>{compareLoading ? 'Comparing...' : 'Run Comparison'}</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.compareControlsRow}>
+                  <View style={styles.periodBox}>
+                    <Text style={styles.periodBoxTitle}>Period A (Baseline)</Text>
+                    <View style={styles.dateRow}>
+                      <DatePickerInput value={periodAStart} onChange={v => v && setPeriodAStart(v)} compact title="Period A Start" style={{ width: 130 }} />
+                      <Text style={{ alignSelf: 'center', color: '#64748b' }}>→</Text>
+                      <DatePickerInput value={periodAEnd} onChange={v => v && setPeriodAEnd(v)} compact title="Period A End" style={{ width: 130 }} />
+                    </View>
+                  </View>
+                  <View style={styles.periodBox}>
+                    <Text style={[styles.periodBoxTitle, { color: '#1d4ed8' }]}>Period B (Comparison)</Text>
+                    <View style={styles.dateRow}>
+                      <DatePickerInput value={periodBStart} onChange={v => v && setPeriodBStart(v)} compact title="Period B Start" style={{ width: 130 }} />
+                      <Text style={{ alignSelf: 'center', color: '#64748b' }}>→</Text>
+                      <DatePickerInput value={periodBEnd} onChange={v => v && setPeriodBEnd(v)} compact title="Period B End" style={{ width: 130 }} />
+                    </View>
+                  </View>
+                </View>
+
+                {compareResult && (
+                  <View style={{ marginTop: 12 }}>
+                    <View style={styles.miniTableHeader}>
+                      <Text style={[styles.miniColWide, styles.miniHeaderText]}>Metric</Text>
+                      <Text style={[styles.miniColNum, styles.miniHeaderText]}>Period A</Text>
+                      <Text style={[styles.miniColNum, styles.miniHeaderText]}>Period B</Text>
+                      <Text style={[styles.miniColNum, styles.miniHeaderText]}>Delta (B − A)</Text>
+                    </View>
+                    {[
+                      {
+                        label: 'Total Bookings',
+                        a: compareResult.periodA.totalBookings.toLocaleString(),
+                        b: compareResult.periodB.totalBookings.toLocaleString(),
+                        delta: `${compareResult.deltas.bookingsDiff >= 0 ? '+' : ''}${compareResult.deltas.bookingsDiff}${compareResult.deltas.bookingsPct !== null ? ` (${compareResult.deltas.bookingsPct >= 0 ? '+' : ''}${compareResult.deltas.bookingsPct}%)` : ''}`,
+                        raw: compareResult.deltas.bookingsDiff
+                      },
+                      {
+                        label: 'Total Departures',
+                        a: compareResult.periodA.totalDepartures.toLocaleString(),
+                        b: compareResult.periodB.totalDepartures.toLocaleString(),
+                        delta: `${compareResult.deltas.departuresDiff >= 0 ? '+' : ''}${compareResult.deltas.departuresDiff}${compareResult.deltas.departuresPct !== null ? ` (${compareResult.deltas.departuresPct >= 0 ? '+' : ''}${compareResult.deltas.departuresPct}%)` : ''}`,
+                        raw: compareResult.deltas.departuresDiff
+                      },
+                      {
+                        label: 'Net Flow (In − Out)',
+                        a: `${compareResult.periodA.netFlow >= 0 ? '+' : ''}${compareResult.periodA.netFlow}`,
+                        b: `${compareResult.periodB.netFlow >= 0 ? '+' : ''}${compareResult.periodB.netFlow}`,
+                        delta: `${compareResult.deltas.netFlowDiff >= 0 ? '+' : ''}${compareResult.deltas.netFlowDiff}`,
+                        raw: compareResult.deltas.netFlowDiff
+                      },
+                      {
+                        label: 'Avg Daily Census',
+                        a: String(compareResult.periodA.avgCensus),
+                        b: String(compareResult.periodB.avgCensus),
+                        delta: `${compareResult.deltas.avgCensusDiff >= 0 ? '+' : ''}${compareResult.deltas.avgCensusDiff}${compareResult.deltas.avgCensusPct !== null ? ` (${compareResult.deltas.avgCensusPct >= 0 ? '+' : ''}${compareResult.deltas.avgCensusPct}%)` : ''}`,
+                        raw: compareResult.deltas.avgCensusDiff
+                      },
+                      {
+                        label: 'Peak Daily Census',
+                        a: compareResult.periodA.peakCensus.toLocaleString(),
+                        b: compareResult.periodB.peakCensus.toLocaleString(),
+                        delta: `${compareResult.deltas.peakCensusDiff >= 0 ? '+' : ''}${compareResult.deltas.peakCensusDiff}`,
+                        raw: compareResult.deltas.peakCensusDiff
+                      },
+                      {
+                        label: 'Median Stay (Booked in Period)',
+                        a: `${compareResult.periodA.medianStayDays}d`,
+                        b: `${compareResult.periodB.medianStayDays}d`,
+                        delta: `${compareResult.deltas.medianStayDiff >= 0 ? '+' : ''}${compareResult.deltas.medianStayDiff}d`,
+                        raw: compareResult.deltas.medianStayDiff
+                      },
+                      {
+                        label: 'Uncharged Share',
+                        a: `${compareResult.periodA.unchargedPct}%`,
+                        b: `${compareResult.periodB.unchargedPct}%`,
+                        delta: `${compareResult.deltas.unchargedPctDiff >= 0 ? '+' : ''}${compareResult.deltas.unchargedPctDiff} pts`,
+                        raw: compareResult.deltas.unchargedPctDiff
+                      },
+                      {
+                        label: 'Top Country',
+                        a: compareResult.periodA.topCountry,
+                        b: compareResult.periodB.topCountry,
+                        delta: '—',
+                        raw: 0
+                      },
+                      {
+                        label: 'Top Delivering Agency',
+                        a: compareResult.periodA.topAgency,
+                        b: compareResult.periodB.topAgency,
+                        delta: '—',
+                        raw: 0
+                      }
+                    ].map(row => (
+                      <View key={row.label} style={styles.miniTableRow}>
+                        <Text style={[styles.miniColWide, styles.miniRowBold]}>{row.label}</Text>
+                        <Text style={styles.miniColNum} numberOfLines={1}>{row.a}</Text>
+                        <Text style={styles.miniColNum} numberOfLines={1}>{row.b}</Text>
+                        <Text
+                          style={[
+                            styles.miniColNum,
+                            { color: row.raw > 0 ? '#b91c1c' : row.raw < 0 ? '#15803d' : '#64748b' }
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {row.delta}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            </View>
+          )}
+        </>
+      )}
+
+      {/* Cohort Drill-Down Modal */}
+      <Modal
+        visible={drilldownSlice !== null}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setDrilldownSlice(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={styles.modalTitle} numberOfLines={2}>🔍 {drilldownTitle}</Text>
+                <Text style={styles.modalSub}>
+                  {drilldownTotal.toLocaleString()} matching stay{drilldownTotal === 1 ? '' : 's'} (as of {summary?.asOfDate || 'today'}) — click a row to inspect full profile
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.closeBtn} onPress={() => setDrilldownSlice(null)}>
+                <Text style={styles.closeBtnText}>✕ Close</Text>
+              </TouchableOpacity>
+            </View>
+
+            {drilldownLoading ? (
+              <View style={styles.modalLoading}>
+                <ActivityIndicator size="large" color="#2563eb" />
+              </View>
+            ) : drilldownRows.length === 0 ? (
+              <View style={styles.modalLoading}>
+                <Text style={styles.emptyText}>No matching records found.</Text>
+              </View>
+            ) : (
+              <ScrollView style={styles.modalBody}>
+                <View style={styles.ddHeaderRow}>
+                  <Text style={[styles.ddColName, styles.ddHeaderText]}>Name</Text>
+                  <Text style={[styles.ddColSm, styles.ddHeaderText]}>Jacket #</Text>
+                  <Text style={[styles.ddColMd, styles.ddHeaderText]}>Country</Text>
+                  <Text style={[styles.ddColSm, styles.ddHeaderText]}>Booked</Text>
+                  <Text style={[styles.ddColSm, styles.ddHeaderText]}>Departed</Text>
+                  <Text style={[styles.ddColXs, styles.ddHeaderText]}>Days</Text>
+                  <Text style={[styles.ddColMd, styles.ddHeaderText]}>Came From</Text>
+                  <Text style={[styles.ddColMd, styles.ddHeaderText]}>Judge Order</Text>
+                </View>
+                {drilldownRows.map(r => (
+                  <TouchableOpacity
+                    key={`${r.id}_${r.detention_id}`}
+                    style={styles.ddRow}
+                    onPress={() => handleOpenDetainee(r)}
+                  >
+                    <Text style={[styles.ddColName, styles.ddLinkText]} numberOfLines={1}>
+                      {r.name || 'UNKNOWN'}
+                    </Text>
+                    <Text style={styles.ddColSm} numberOfLines={1}>{r.jacket_number || '—'}</Text>
+                    <Text style={styles.ddColMd} numberOfLines={1}>{r.country || 'Unknown'}</Text>
+                    <Text style={styles.ddColSm} numberOfLines={1}>{r.book_date_gcj || '—'}</Text>
+                    <Text style={styles.ddColSm} numberOfLines={1}>{r.departure_date || 'In Custody'}</Text>
+                    <Text style={styles.ddColXs} numberOfLines={1}>{r.days_in_gcj != null ? `${r.days_in_gcj}d` : '—'}</Text>
+                    <Text style={styles.ddColMd} numberOfLines={1}>{r.came_from || '—'}</Text>
+                    <Text style={styles.ddColMd} numberOfLines={1}>{r.judge_ordered || '—'}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+
+            <View style={styles.modalFooter}>
+              <TouchableOpacity
+                style={[styles.pageBtn, drilldownPage <= 1 && styles.pageBtnDisabled]}
+                disabled={drilldownPage <= 1 || drilldownLoading}
+                onPress={() => drilldownSlice && openDrilldown(drilldownTitle, drilldownSlice, drilldownPage - 1, drilldownFilterOverride)}
+              >
+                <Text style={styles.pageBtnText}>‹ Prev</Text>
+              </TouchableOpacity>
+              <Text style={styles.pageInfo}>
+                Page {drilldownPage} of {drilldownTotalPages}
+              </Text>
+              <TouchableOpacity
+                style={[styles.pageBtn, drilldownPage >= drilldownTotalPages && styles.pageBtnDisabled]}
+                disabled={drilldownPage >= drilldownTotalPages || drilldownLoading}
+                onPress={() => drilldownSlice && openDrilldown(drilldownTitle, drilldownSlice, drilldownPage + 1, drilldownFilterOverride)}
+              >
+                <Text style={styles.pageBtnText}>Next ›</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Nested Full Detainee Profile Modal */}
+      <DetaineeDetailModal
+        visible={detailModalVisible}
+        onClose={() => setDetailModalVisible(false)}
+        detainee={selectedDetainee}
+        onDetaineeUpdated={() => {
+          loadSummary();
+          onDataChanged?.();
+        }}
+      />
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    padding: 20,
+    backgroundColor: '#f8fafc',
+    flexGrow: 1,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 14,
+  },
+  title: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  subtitle: {
+    fontSize: 13,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  filterCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    marginBottom: 14,
+  },
+  filterTopRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-end',
+    gap: 12,
+  },
+  segmentedControl: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 2,
+  },
+  segBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+  },
+  segBtnActive: {
+    backgroundColor: '#2563eb',
+  },
+  segBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  segBtnTextActive: {
+    color: '#ffffff',
+  },
+  dateRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    alignItems: 'flex-end',
+  },
+  compactDateField: {
+    gap: 3,
+  },
+  filterActions: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+    marginLeft: 'auto',
+  },
+  secondaryBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  secondaryBtnActive: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#93c5fd',
+  },
+  secondaryBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  secondaryBtnTextActive: {
+    color: '#1d4ed8',
+  },
+  resetBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+  },
+  resetBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#b91c1c',
+  },
+  advancedFilterGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+  },
+  filterField: {
+    width: 175,
+    flexGrow: 1,
+    maxWidth: 230,
+  },
+  filterFieldLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+    marginBottom: 4,
+    textTransform: 'uppercase',
+  },
+  nativeSelectBtn: {
+    height: 34,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#ffffff',
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+  },
+  nativeSelectText: {
+    fontSize: 12,
+    color: '#1e293b',
+  },
+  errorBanner: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fecaca',
+    borderWidth: 1,
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 14,
+  },
+  errorBannerText: {
+    color: '#b91c1c',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  kpiStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 14,
+  },
+  kpiCard: {
+    flex: 1,
+    minWidth: 180,
+    backgroundColor: '#ffffff',
+    borderRadius: 10,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  kpiLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+    textTransform: 'uppercase',
+  },
+  kpiValue: {
+    fontSize: 24,
+    fontWeight: '800',
+    color: '#0f172a',
+    marginTop: 4,
+  },
+  kpiSub: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  moduleTabRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 16,
+  },
+  modulePill: {
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  modulePillActive: {
+    backgroundColor: '#0f172a',
+    borderColor: '#0f172a',
+  },
+  modulePillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  modulePillTextActive: {
+    color: '#ffffff',
+  },
+  loadingCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    padding: 40,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  loadingText: {
+    marginTop: 10,
+    fontSize: 13,
+    color: '#64748b',
+  },
+  sectionCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    marginBottom: 16,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  sectionSub: {
+    fontSize: 12,
+    color: '#64748b',
+    marginTop: 2,
+    marginBottom: 10,
+  },
+  pivotControlsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-end',
+    gap: 12,
+    marginBottom: 14,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    alignItems: 'center',
+  },
+  presetChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  presetChipActive: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fca5a5',
+  },
+  presetChipText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  presetChipTextActive: {
+    color: '#991b1b',
+  },
+  pivotTable: {
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  pivotRow: {
+    flexDirection: 'row',
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+  },
+  pivotHeaderRow: {
+    backgroundColor: '#0f172a',
+  },
+  pivotFooterRow: {
+    backgroundColor: '#f1f5f9',
+    borderBottomWidth: 0,
+  },
+  pivotRowLabelCell: {
+    width: 175,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    justifyContent: 'center',
+    borderRightWidth: 1,
+    borderRightColor: '#cbd5e1',
+  },
+  pivotDataCell: {
+    width: 96,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRightWidth: 1,
+    borderRightColor: '#e2e8f0',
+  },
+  pivotHeaderCell: {
+    borderRightColor: '#334155',
+  },
+  pivotTotalHeader: {
+    backgroundColor: '#1e293b',
+  },
+  pivotHeaderText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#ffffff',
+    textAlign: 'center',
+  },
+  pivotRowLabelText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1e293b',
+  },
+  pivotCellValue: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pivotTotalCell: {
+    backgroundColor: '#f8fafc',
+  },
+  pivotTotalText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  pivotGrandTotalCell: {
+    backgroundColor: '#1e293b',
+  },
+  pivotGrandTotalText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#ffffff',
+  },
+  percentileGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+    marginBottom: 14,
+  },
+  percentileCard: {
+    flex: 1,
+    minWidth: 190,
+    backgroundColor: '#f8fafc',
+    borderRadius: 10,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderTopWidth: 3,
+  },
+  percentileTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  percentileMain: {
+    fontSize: 22,
+    fontWeight: '800',
+    color: '#0f172a',
+    marginTop: 4,
+  },
+  percentileMainSub: {
+    fontSize: 12,
+    fontWeight: '500',
+    color: '#64748b',
+  },
+  percentileMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 6,
+  },
+  percentileMeta: {
+    fontSize: 11,
+    color: '#475569',
+    fontWeight: '600',
+  },
+  percentileCount: {
+    fontSize: 11,
+    color: '#94a3b8',
+    marginTop: 4,
+  },
+  twoColGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
+  },
+  threeColGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
+  },
+  subCard: {
+    flex: 1,
+    minWidth: 280,
+    backgroundColor: '#ffffff',
+    borderRadius: 10,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  subCardTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0f172a',
+    marginBottom: 10,
+  },
+  barRow: {
+    marginBottom: 10,
+  },
+  barRowTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+    gap: 8,
+  },
+  barRowLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1e293b',
+  },
+  barRowValue: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  barTrack: {
+    height: 10,
+    backgroundColor: '#f1f5f9',
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  barFill: {
+    height: '100%',
+    borderRadius: 5,
+  },
+  stackedTrack: {
+    height: 10,
+    backgroundColor: '#f1f5f9',
+    borderRadius: 5,
+    overflow: 'hidden',
+    flexDirection: 'row',
+  },
+  miniTableHeader: {
+    flexDirection: 'row',
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#cbd5e1',
+  },
+  miniHeaderText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+    textTransform: 'uppercase',
+  },
+  miniTableRow: {
+    flexDirection: 'row',
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+    alignItems: 'center',
+  },
+  miniColWide: {
+    flex: 2,
+    paddingRight: 6,
+  },
+  miniColNum: {
+    flex: 0.8,
+    textAlign: 'right',
+    fontSize: 12,
+    color: '#334155',
+    fontWeight: '600',
+  },
+  miniRowText: {
+    fontSize: 12,
+    color: '#1e293b',
+  },
+  miniRowBold: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  miniDivider: {
+    height: 1,
+    backgroundColor: '#cbd5e1',
+    marginVertical: 6,
+  },
+  listRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+  },
+  listRowTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#1e293b',
+  },
+  listRowSub: {
+    fontSize: 11,
+    color: '#64748b',
+  },
+  listRowBadge: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1d4ed8',
+    backgroundColor: '#eff6ff',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  splitLegendRow: {
+    flexDirection: 'row',
+    gap: 16,
+    marginBottom: 10,
+  },
+  legendDotRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  legendDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 3,
+  },
+  legendLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  habeasCompareRow: {
+    flexDirection: 'row',
+    gap: 10,
+    flexWrap: 'wrap',
+  },
+  habeasBox: {
+    flex: 1,
+    minWidth: 160,
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  habeasBoxTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+  },
+  habeasBoxBig: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#0f172a',
+    marginTop: 4,
+  },
+  habeasBoxPct: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748b',
+  },
+  habeasBoxMeta: {
+    fontSize: 11,
+    color: '#475569',
+    marginTop: 2,
+  },
+  chargesGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  chargeRowCard: {
+    width: '48%' as any,
+    minWidth: 260,
+    flexGrow: 1,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 8,
+    padding: 10,
+    gap: 8,
+  },
+  chargeRowText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#1e293b',
+    fontWeight: '500',
+  },
+  emptyText: {
+    fontSize: 12,
+    color: '#94a3b8',
+    fontStyle: 'italic',
+    paddingVertical: 10,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 960,
+    maxHeight: '88%' as any,
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 16,
+    backgroundColor: '#0f172a',
+  },
+  modalTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  modalSub: {
+    fontSize: 12,
+    color: '#94a3b8',
+    marginTop: 2,
+  },
+  closeBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    backgroundColor: '#334155',
+  },
+  closeBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  modalLoading: {
+    padding: 40,
+    alignItems: 'center',
+  },
+  modalBody: {
+    padding: 12,
+  },
+  ddHeaderRow: {
+    flexDirection: 'row',
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    backgroundColor: '#f1f5f9',
+    borderBottomWidth: 1,
+    borderBottomColor: '#cbd5e1',
+  },
+  ddHeaderText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+    textTransform: 'uppercase',
+  },
+  ddRow: {
+    flexDirection: 'row',
+    paddingVertical: 9,
+    paddingHorizontal: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+    alignItems: 'center',
+  },
+  ddColName: { flex: 1.8, paddingRight: 6 },
+  ddColMd: { flex: 1.1, fontSize: 12, color: '#334155', paddingRight: 6 },
+  ddColSm: { flex: 0.9, fontSize: 12, color: '#334155', paddingRight: 6 },
+  ddColXs: { flex: 0.55, fontSize: 12, color: '#334155', paddingRight: 6 },
+  ddLinkText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  modalFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    backgroundColor: '#f8fafc',
+  },
+  pageBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 6,
+    backgroundColor: '#2563eb',
+  },
+  pageBtnDisabled: {
+    backgroundColor: '#cbd5e1',
+  },
+  pageBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pageInfo: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  tsControlBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'flex-end',
+    gap: 12,
+    marginBottom: 14,
+  },
+  rollupNotice: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#92400e',
+    backgroundColor: '#fef3c7',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  tsColPeriod: {
+    width: 82,
+  },
+  tsColBars: {
+    flex: 2,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+  },
+  dualBarTrack: {
+    width: '100%',
+    height: 6,
+    backgroundColor: '#f1f5f9',
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
+  tsColNum: {
+    width: 56,
+    textAlign: 'right',
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  tsColNumBtn: {
+    width: 56,
+    alignItems: 'flex-end',
+  },
+  tsColNumText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#64748b',
+  },
+  tsLinkNum: {
+    color: '#1d4ed8',
+    textDecorationLine: 'underline',
+  },
+  tsLinkNumRed: {
+    color: '#b91c1c',
+    textDecorationLine: 'underline',
+  },
+  compareBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    backgroundColor: '#2563eb',
+  },
+  compareBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  compareControlsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
+  },
+  periodBox: {
+    flex: 1,
+    minWidth: 280,
+    backgroundColor: '#f8fafc',
+    borderRadius: 8,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  periodBoxTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#475569',
+    textTransform: 'uppercase',
+    marginBottom: 6,
+  }
+});

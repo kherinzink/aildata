@@ -87,7 +87,61 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 
     try {
       const data = await file.arrayBuffer();
-      const workbook = XLSX.read(data, { type: 'array', cellDates: true });
+      const workbook = XLSX.read(data, { type: 'array', cellDates: true, cellFormula: true });
+
+      const TODAY_FORMULA_RE = /^(?:of:)?=?\s*today\s*\(\s*\)\s*$/i;
+
+      // 1. Treat `=TODAY()` formula cells in departure-date columns as still present (no departure date).
+      // 2. Clear cached formatted text (`cell.w`) on native date cells (`t === 'd'`) so
+      //    `sheet_to_json(..., { raw: false, dateNF: 'yyyy-mm-dd' })` honors `dateNF`
+      //    instead of falling back to 2-digit-year Excel display strings like `5/15/25`.
+      for (const sheetName of workbook.SheetNames) {
+        const sheet = workbook.Sheets[sheetName];
+        if (!sheet) continue;
+
+        const { headerRowIndex } = detectHeaderRow(sheet);
+        const departureCols = new Set<number>();
+
+        for (const addr of Object.keys(sheet)) {
+          if (addr[0] === '!') continue;
+          const cell = sheet[addr];
+          if (!cell) continue;
+
+          // Identify departure-date column indices on the header row
+          const rowMatch = addr.match(/\d+$/);
+          if (rowMatch && parseInt(rowMatch[0], 10) - 1 === headerRowIndex) {
+            const headerText = String(cell.w ?? cell.v ?? '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toLowerCase();
+            if (
+              (headerText.includes('depart') && (headerText.includes('date') || headerText === 'depart' || headerText === 'departed' || headerText === 'departure')) ||
+              headerText.includes('release date') ||
+              headerText.includes('dep date')
+            ) {
+              departureCols.add(XLSX.utils.decode_cell(addr).c);
+            }
+          }
+        }
+
+        for (const addr of Object.keys(sheet)) {
+          if (addr[0] === '!') continue;
+          const cell = sheet[addr];
+          if (!cell) continue;
+
+          if (typeof cell.f === 'string' && TODAY_FORMULA_RE.test(cell.f.trim())) {
+            const decoded = XLSX.utils.decode_cell(addr);
+            if (decoded.r > headerRowIndex && (departureCols.size === 0 || departureCols.has(decoded.c))) {
+              delete sheet[addr];
+              continue;
+            }
+          }
+
+          if (cell.t === 'd' && cell.w !== undefined) {
+            delete cell.w;
+          }
+        }
+      }
       
       const selections: { [sheetName: string]: boolean } = {};
       workbook.SheetNames.forEach((name, index) => {

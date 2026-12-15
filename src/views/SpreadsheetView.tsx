@@ -1,26 +1,41 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform } from 'react-native';
-import { DynamicRecord, getDetainees, DetaineeSummary, updateDetainee } from '../services/dataService';
+import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 
 interface SpreadsheetViewProps {
-  records: DynamicRecord[];
+  records?: DynamicRecord[];
+  refreshKey?: number;
 }
 
 const COLUMN_FIELD_MAP: Record<string, string> = {
   Name: 'name',
   'Jacket #': 'jacket_number',
+  'ICE Case #': 'ice_case_number',
   Country: 'country',
   Age: 'age',
+  Race: 'race',
   Sex: 'sex',
   'Book Date': 'book_date_gcj',
   'Depart Date': 'departure_date',
+  'Days in GCJ': 'days_in_gcj',
+  Cell: 'cell',
+  'Days Prior': 'days_prior_facility',
+  'Came From': 'came_from',
+  'Sent To': 'sent_to',
   Agency: 'delivering_agency',
+  'Returned?': 'stay_count',
   Charges: 'charges',
   'Judge Ordered': 'judge_ordered',
-  Penpal: 'penpal'
+  'Decision Date': 'decision_date',
+  'Day Wait': 'day_wait',
+  'Habeas Notes': 'habeas_notes',
+  Penpal: 'penpal',
+  'LocNote / Fmr. Penpal': 'loc_note'
 };
+
+const READ_ONLY_COLUMNS = new Set(['Days in GCJ', 'Day Wait', 'Returned?']);
 
 function isDateColumn(colName: string): boolean {
   const lower = colName.toLowerCase();
@@ -29,14 +44,30 @@ function isDateColumn(colName: string): boolean {
 
 function getColumnWidth(colName: string): number {
   switch (colName) {
-    case 'Jacket #':
     case 'Age':
     case 'Sex':
+    case 'Race':
+    case 'Day Wait':
+    case 'Days Prior':
+    case 'Days in GCJ':
+    case 'Returned?':
+      return 85;
+    case 'Jacket #':
+    case 'Cell':
     case 'Book Date':
     case 'Depart Date':
-      return 90;
+    case 'Decision Date':
+      return 105;
+    case 'ICE Case #':
+    case 'Country':
+    case 'Judge Ordered':
+    case 'Penpal':
+      return 135;
+    case 'Charges':
+    case 'Habeas Notes':
+      return 230;
     default:
-      return 180;
+      return 175;
   }
 }
 
@@ -54,7 +85,9 @@ function formatCell(val: any): string {
 
 const PAGE_SIZE = 100;
 
-export function SpreadsheetView({ records }: SpreadsheetViewProps) {
+const EMPTY_RECORDS: DynamicRecord[] = [];
+
+export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: SpreadsheetViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
@@ -105,13 +138,8 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
   };
 
   useEffect(() => {
-    if (records.length === 0) {
-      setNormalizedDetainees([]);
-      setTotalCount(0);
-    } else {
-      loadNormalizedDetainees(currentPage, searchQuery, sortField, sortAsc);
-    }
-  }, [records, currentPage, searchQuery, sortField, sortAsc]);
+    loadNormalizedDetainees(currentPage, searchQuery, sortField, sortAsc);
+  }, [refreshKey, records, currentPage, searchQuery, sortField, sortAsc]);
 
   // Normalized rows
   const activeRows = useMemo(() => {
@@ -120,22 +148,58 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       id: d?.id || '',
       Name: d?.name || 'UNKNOWN',
       'Jacket #': d?.jacket_number || 'N/A',
+      'ICE Case #': d?.ice_case_number || '',
       Country: d?.country || 'Unknown',
       Age: d?.age || '',
+      Race: d?.race || '',
       Sex: d?.sex || '',
       'Book Date': d?.book_date_gcj || '',
       'Depart Date': d?.departure_date || 'In Custody',
+      'Days in GCJ': d?.days_in_gcj != null ? String(d.days_in_gcj) : '',
+      Cell: d?.cell || '',
+      'Days Prior': d?.days_prior_facility != null ? String(d.days_prior_facility) : '',
+      'Came From': d?.came_from || '',
+      'Sent To': d?.sent_to_note || d?.sent_to || '',
       Agency: d?.delivering_agency || '',
+      'Returned?': d?.stay_count && d.stay_count > 1 ? `Yes (${d.stay_count}x)` : '',
       Charges: d?.charges_summary || '',
       'Judge Ordered': d?.judge_ordered || '',
+      'Decision Date': d?.decision_date || '',
+      'Day Wait': d?.day_wait != null ? String(d.day_wait) : '',
+      'Habeas Notes': d?.habeas_notes || '',
       Penpal: d?.penpal || '',
+      'LocNote / Fmr. Penpal': d?.loc_note || '',
       __normalizedRecord: d
     }));
   }, [normalizedDetainees]);
 
   // Columns
   const columns = useMemo(() => {
-    return ['Name', 'Jacket #', 'Country', 'Age', 'Sex', 'Book Date', 'Depart Date', 'Agency', 'Charges', 'Judge Ordered', 'Penpal'];
+    return [
+      'Name',
+      'Jacket #',
+      'ICE Case #',
+      'Country',
+      'Age',
+      'Race',
+      'Sex',
+      'Book Date',
+      'Depart Date',
+      'Days in GCJ',
+      'Cell',
+      'Days Prior',
+      'Came From',
+      'Sent To',
+      'Agency',
+      'Returned?',
+      'Charges',
+      'Judge Ordered',
+      'Decision Date',
+      'Day Wait',
+      'Habeas Notes',
+      'Penpal',
+      'LocNote / Fmr. Penpal'
+    ];
   }, []);
 
   // Filter and sort with numeric collation
@@ -153,9 +217,18 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
 
     if (!sortField) return filtered;
 
+    const IN_CUSTODY_MARKERS = new Set(['', 'in custody', 'present', 'today', 'ongoing', 'active', 'current']);
+    const getSortKey = (row: any, field: string) => {
+      const raw = String(row?.[field] ?? '').trim();
+      if (field === 'Depart Date' && IN_CUSTODY_MARKERS.has(raw.toLowerCase())) {
+        return '9999-12-31';
+      }
+      return raw;
+    };
+
     return [...filtered].sort((a, b) => {
-      const valA = String((a as any)?.[sortField] ?? '');
-      const valB = String((b as any)?.[sortField] ?? '');
+      const valA = getSortKey(a, sortField);
+      const valB = getSortKey(b, sortField);
       const cmp = valA.localeCompare(valB, undefined, { numeric: true, sensitivity: 'base' });
       return sortAsc ? cmp : -cmp;
     });
@@ -173,7 +246,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       setSortAsc(!sortAsc);
     } else {
       setSortField(field);
-      setSortAsc(true);
+      setSortAsc(field === 'Depart Date' || field === 'Book Date' || field === 'Decision Date' || field === 'Days in GCJ' ? false : true);
     }
     setCurrentPage(1);
   };
@@ -220,15 +293,27 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
         const updated = { ...d };
         if (fieldKey === 'name') updated.name = trimmed;
         else if (fieldKey === 'jacket_number') updated.jacket_number = trimmed;
+        else if (fieldKey === 'ice_case_number') updated.ice_case_number = trimmed;
         else if (fieldKey === 'country') updated.country = trimmed;
         else if (fieldKey === 'age') updated.age = trimmed;
+        else if (fieldKey === 'race') updated.race = trimmed;
         else if (fieldKey === 'sex') updated.sex = trimmed;
         else if (fieldKey === 'book_date_gcj') updated.book_date_gcj = trimmed;
         else if (fieldKey === 'departure_date') updated.departure_date = trimmed;
+        else if (fieldKey === 'cell') updated.cell = trimmed;
+        else if (fieldKey === 'days_prior_facility') {
+          const parsed = parseInt(trimmed, 10);
+          updated.days_prior_facility = trimmed && !Number.isNaN(parsed) ? parsed : null;
+        }
+        else if (fieldKey === 'came_from') updated.came_from = trimmed;
+        else if (fieldKey === 'sent_to') { updated.sent_to = trimmed; updated.sent_to_note = trimmed; }
         else if (fieldKey === 'delivering_agency') updated.delivering_agency = trimmed;
         else if (fieldKey === 'charges') updated.charges_summary = trimmed;
         else if (fieldKey === 'judge_ordered') updated.judge_ordered = trimmed;
+        else if (fieldKey === 'decision_date') updated.decision_date = trimmed;
+        else if (fieldKey === 'habeas_notes') updated.habeas_notes = trimmed;
         else if (fieldKey === 'penpal') updated.penpal = trimmed;
+        else if (fieldKey === 'loc_note') updated.loc_note = trimmed;
         return updated;
       })
     );
@@ -237,6 +322,9 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       await updateDetainee(rowId, { [fieldKey]: trimmed });
       setToastMessage(`✓ Saved ${field}`);
       setTimeout(() => setToastMessage(null), 2500);
+      if (fieldKey === 'book_date_gcj' || fieldKey === 'departure_date' || fieldKey === 'decision_date') {
+        loadNormalizedDetainees(currentPage, searchQuery, sortField, sortAsc);
+      }
     } catch (e: any) {
       // Revert on failure
       setNormalizedDetainees(prev =>
@@ -245,15 +333,27 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
           const reverted = { ...d };
           if (fieldKey === 'name') reverted.name = originalValue;
           else if (fieldKey === 'jacket_number') reverted.jacket_number = originalValue;
+          else if (fieldKey === 'ice_case_number') reverted.ice_case_number = originalValue;
           else if (fieldKey === 'country') reverted.country = originalValue;
           else if (fieldKey === 'age') reverted.age = originalValue;
+          else if (fieldKey === 'race') reverted.race = originalValue;
           else if (fieldKey === 'sex') reverted.sex = originalValue;
           else if (fieldKey === 'book_date_gcj') reverted.book_date_gcj = originalValue;
           else if (fieldKey === 'departure_date') reverted.departure_date = originalValue;
+          else if (fieldKey === 'cell') reverted.cell = originalValue;
+          else if (fieldKey === 'days_prior_facility') {
+            const parsed = parseInt(originalValue, 10);
+            reverted.days_prior_facility = originalValue && !Number.isNaN(parsed) ? parsed : null;
+          }
+          else if (fieldKey === 'came_from') reverted.came_from = originalValue;
+          else if (fieldKey === 'sent_to') { reverted.sent_to = originalValue; reverted.sent_to_note = originalValue; }
           else if (fieldKey === 'delivering_agency') reverted.delivering_agency = originalValue;
           else if (fieldKey === 'charges') reverted.charges_summary = originalValue;
           else if (fieldKey === 'judge_ordered') reverted.judge_ordered = originalValue;
+          else if (fieldKey === 'decision_date') reverted.decision_date = originalValue;
+          else if (fieldKey === 'habeas_notes') reverted.habeas_notes = originalValue;
           else if (fieldKey === 'penpal') reverted.penpal = originalValue;
+          else if (fieldKey === 'loc_note') reverted.loc_note = originalValue;
           return reverted;
         })
       );
@@ -267,7 +367,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
   const handleRowClick = (row: any) => {
     if (row.__normalizedRecord) {
       const d: DetaineeSummary = row.__normalizedRecord;
-      const detail: DetaineeDetailRecord = {
+      const initialDetail: DetaineeDetailRecord = {
         id: d.id,
         name: d.name,
         jacket_number: d.jacket_number,
@@ -278,13 +378,55 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
         country: d.country,
         book_date_gcj: d.book_date_gcj,
         departure_date: d.departure_date,
+        days_in_gcj: d.days_in_gcj != null ? String(d.days_in_gcj) : undefined,
+        days_prior_facility: d.days_prior_facility != null ? String(d.days_prior_facility) : undefined,
         cell: d.cell,
+        came_from: d.came_from,
+        sent_to_note: d.sent_to_note || d.sent_to,
         delivering_agency: d.delivering_agency,
+        duplicate_jacket_returned: d.stay_count && d.stay_count > 1 ? `Yes (${d.stay_count}x)` : undefined,
         charges: d.charges_summary ? d.charges_summary.split(';').map(c => c.trim()).filter(Boolean) : [],
-        penpal: d.penpal
+        judge_ordered: d.judge_ordered,
+        decision_date: d.decision_date,
+        day_wait: d.day_wait != null ? String(d.day_wait) : undefined,
+        notes: d.habeas_notes,
+        penpal: d.penpal,
+        loc_note: d.loc_note
       };
-      setSelectedDetainee(detail);
+      setSelectedDetainee(initialDetail);
       setModalVisible(true);
+
+      // Hydrate complete relational detail (facilities, legal proceedings, habeas notes, correspondence)
+      if (d.id) {
+        getDetaineeDetail(d.id)
+          .then((full) => {
+            const latestStay = full.detentions?.[0];
+            const latestLegal = full.legalProceedings?.[0];
+            const latestCorr = full.correspondence?.[0];
+            setSelectedDetainee((prev) => {
+              if (!prev || prev.id !== d.id) return prev;
+              return {
+                ...prev,
+                book_date_gcj: latestStay?.book_date_gcj ?? prev.book_date_gcj,
+                departure_date: latestStay?.departure_date ?? prev.departure_date,
+                cell: latestStay?.cell ?? prev.cell,
+                days_prior_facility: latestStay?.days_prior_facility != null ? String(latestStay.days_prior_facility) : prev.days_prior_facility,
+                came_from: latestStay?.came_from ?? prev.came_from,
+                sent_to_note: latestStay?.sent_to_note ?? latestStay?.sent_to ?? prev.sent_to_note,
+                delivering_agency: latestStay?.delivering_agency ?? prev.delivering_agency,
+                charges: full.charges?.length ? full.charges.map((c: any) => c.charge_description).filter(Boolean) : prev.charges,
+                judge_ordered: latestLegal?.judge_ordered ?? prev.judge_ordered,
+                decision_date: latestLegal?.decision_date ?? prev.decision_date,
+                notes: latestLegal?.notes ?? prev.notes,
+                penpal: latestCorr?.penpal ?? prev.penpal,
+                loc_note: latestCorr?.loc_note ?? prev.loc_note
+              };
+            });
+          })
+          .catch(() => {
+            // Keep initial summary detail if detail fetch fails
+          });
+      }
       return;
     }
 
@@ -453,6 +595,21 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
                             </TouchableOpacity>
                           </View>
                         </View>
+                      );
+                    }
+
+                    if (READ_ONLY_COLUMNS.has(col)) {
+                      return (
+                        <TouchableOpacity
+                          key={col}
+                          style={[styles.cell, styles.dataCell, { width: colWidth }]}
+                          onPress={() => handleRowClick(row)}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={styles.cellText} numberOfLines={2}>
+                            {val || '—'}
+                          </Text>
+                        </TouchableOpacity>
                       );
                     }
 

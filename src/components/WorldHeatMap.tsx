@@ -10,140 +10,188 @@ export interface CountryDataPoint {
 interface WorldHeatMapProps {
   data: CountryDataPoint[];
   height?: number;
+  scopeLabel?: string;
+  totalCount?: number;
 }
 
-export function WorldHeatMap({ data, height = 350 }: WorldHeatMapProps) {
+const COUNTRY_ALIASES: Record<string, string[]> = {
+  'united states of america': ['usa', 'united states', 'us', 'u.s.', 'u.s.a.'],
+  'dominican republic': ['dominican republic', 'dominican rep.', 'dom. rep.', 'dr'],
+  'dominican rep.': ['dominican republic', 'dominican rep.', 'dom. rep.', 'dr'],
+  'el salvador': ['el salvador', 'salvador'],
+  'mexico': ['mexico', 'méxico'],
+  'guatemala': ['guatemala'],
+  'honduras': ['honduras'],
+  'nicaragua': ['nicaragua'],
+  'colombia': ['colombia'],
+  'venezuela': ['venezuela'],
+  'ecuador': ['ecuador'],
+  'peru': ['peru', 'perú'],
+  'brazil': ['brazil', 'brasil'],
+  'cuba': ['cuba'],
+  'haiti': ['haiti', 'haïti'],
+  'jamaica': ['jamaica'],
+  'canada': ['canada'],
+  'united kingdom': ['uk', 'united kingdom', 'great britain', 'britain', 'england'],
+  'russia': ['russia', 'russian federation'],
+  'south korea': ['south korea', 'korea, south', 'republic of korea', 'korea'],
+  'china': ['china', "people's republic of china", 'prc'],
+  'india': ['india'],
+  'myanmar': ['myanmar', 'burma'],
+  'turkey': ['turkey', 'türkiye', 'turkiye'],
+  'vietnam': ['vietnam', 'viet nam'],
+  'democratic republic of the congo': ['drc', 'dr congo', 'dem. rep. congo', 'congo-kinshasa'],
+  'trinidad and tobago': ['trinidad', 'trinidad & tobago', 't&t'],
+};
+
+export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCount }: WorldHeatMapProps) {
   const mapRef = useRef<any>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const [selectedCountry, setSelectedCountry] = useState<CountryDataPoint | null>(null);
   const [loadingMap, setLoadingMap] = useState<boolean>(true);
 
-  const dataMap = new Map((data || []).map(d => [d.country.toLowerCase().trim(), d]));
-  const maxCount = Math.max(...(data || []).map(d => d.count), 1);
+  // Merge any duplicate/case-variant country entries by summing counts rather than overwriting
+  const dataMap = new Map<string, { country: string; count: number }>();
+  let summedAllCounts = 0;
+  for (const d of data || []) {
+    const key = String(d.country || '').toLowerCase().trim();
+    if (!key) continue;
+    summedAllCounts += d.count;
+    const prev = dataMap.get(key);
+    if (prev) {
+      prev.count += d.count;
+    } else {
+      dataMap.set(key, { country: d.country, count: d.count });
+    }
+  }
 
-  // Helper for sequential heat color ramp
-  const getHeatColor = (count: number) => {
-    if (!count || count === 0) return '#e2e8f0'; // Gray for countries with 0 data
-    const ratio = count / maxCount;
-    if (ratio > 0.75) return '#1e3a8a'; // Deep Navy
-    if (ratio > 0.5) return '#2563eb';  // Royal Blue
-    if (ratio > 0.25) return '#3b82f6'; // Medium Blue
-    if (ratio > 0.1) return '#60a5fa';  // Light Blue
-    return '#93c5fd';                  // Soft Tint
+  const denominator = Math.max(totalCount ?? summedAllCounts, 1);
+
+  const matchCountryData = (feature: any): CountryDataPoint | undefined => {
+    const displayName = feature.properties?.ADMIN || feature.properties?.name || 'Unknown';
+    const admin = String(feature.properties?.ADMIN || '').toLowerCase().trim();
+    const shortName = String(feature.properties?.name || '').toLowerCase().trim();
+    const iso2 = String(feature.properties?.ISO_A2 || '').toLowerCase().trim();
+    const iso3 = String(feature.properties?.ISO_A3 || '').toLowerCase().trim();
+
+    const candidateKeys = new Set<string>();
+    for (const c of [admin, shortName, iso2, iso3]) {
+      if (c && c !== '-99') candidateKeys.add(c);
+    }
+    for (const alias of [...(COUNTRY_ALIASES[admin] || []), ...(COUNTRY_ALIASES[shortName] || [])]) {
+      candidateKeys.add(alias);
+    }
+
+    let mergedCount = 0;
+    let matchedLabel: string | null = null;
+    for (const key of candidateKeys) {
+      const entry = dataMap.get(key);
+      if (entry) {
+        mergedCount += entry.count;
+        if (!matchedLabel) matchedLabel = entry.country;
+      }
+    }
+
+    if (mergedCount <= 0) return undefined;
+    return {
+      country: matchedLabel || displayName,
+      count: mergedCount,
+      percentage: Number(((mergedCount / denominator) * 100).toFixed(1)),
+    };
   };
 
   useEffect(() => {
+    setSelectedCountry(null);
     if (Platform.OS !== 'web') {
       setLoadingMap(false);
       return;
     }
 
-    let isMounted = true;
     let leafletMap: any = null;
 
     try {
       const L = require('leaflet');
-      // Ensure Leaflet CSS is present
-      if (!document.getElementById('leaflet-css')) {
-        const link = document.createElement('link');
-        link.id = 'leaflet-css';
-        link.rel = 'stylesheet';
-        link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-        document.head.appendChild(link);
+      // Bundle Leaflet CSS locally (no external CDN request)
+      require('leaflet/dist/leaflet.css');
+      // Bundle simplified Natural Earth 110m country boundaries locally (no external GeoJSON fetch)
+      const geojson = require('../assets/worldCountries.json');
+
+      // Scale heat ramp strictly against mapped countries (excluding 'Unknown' / 'Other')
+      let maxMappedCount = 1;
+      for (const feature of geojson.features || []) {
+        const matched = matchCountryData(feature);
+        if (matched && matched.count > maxMappedCount) {
+          maxMappedCount = matched.count;
+        }
       }
+
+      const getHeatColor = (count: number) => {
+        if (!count || count === 0) return '#f1f5f9'; // Light slate land for countries with 0 data
+        const ratio = count / maxMappedCount;
+        if (ratio > 0.75) return '#7f1d1d'; // Deep Crimson
+        if (ratio > 0.5) return '#b91c1c';  // Dark Red
+        if (ratio > 0.25) return '#dc2626'; // Medium Red
+        if (ratio > 0.1) return '#f87171';  // Light Red
+        return '#fca5a5';                   // Soft Red Tint
+      };
 
       if (mapContainerRef.current && !mapRef.current) {
         leafletMap = L.map(mapContainerRef.current, {
-          center: [20, 0],
+          center: [20, -20],
           zoom: 2,
           minZoom: 1,
           maxZoom: 6,
           attributionControl: false,
-          maxBounds: [[-90, -180], [90, 180]],
+          maxBounds: [[-70, -180], [85, 180]],
           maxBoundsViscosity: 1.0,
         });
-
-        // Add standard OpenStreetMap public tile layer with noWrap to prevent horizontal world repeating
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-          maxZoom: 19,
-          subdomains: 'abc',
-          noWrap: true,
-          attribution: '&copy; OpenStreetMap contributors',
-        }).addTo(leafletMap);
+        leafletMap.getContainer().style.background = '#e0f2fe';
 
         mapRef.current = leafletMap;
 
-        // Fetch Natural Earth GeoJSON for accurate country shapes
-        fetch('https://raw.githubusercontent.com/datasets/geo-countries/master/data/countries.geojson')
-          .then(res => res.json())
-          .then(geojson => {
-            if (!isMounted || !mapRef.current) return;
+        const geoLayer = L.geoJson(geojson, {
+          style: (feature: any) => {
+            const matched = matchCountryData(feature);
+            const count = matched ? matched.count : 0;
+            const fillColor = getHeatColor(count);
 
-            L.geoJson(geojson, {
-              style: (feature: any) => {
-                const name = (feature.properties?.ADMIN || feature.properties?.name || '').toLowerCase().trim();
-                // Match country name or common aliases
-                let matched = dataMap.get(name);
-                if (!matched) {
-                  if (name.includes('mexico')) matched = dataMap.get('mexico');
-                  else if (name.includes('colombia')) matched = dataMap.get('colombia');
-                  else if (name.includes('guatemala')) matched = dataMap.get('guatemala');
-                  else if (name.includes('honduras')) matched = dataMap.get('honduras');
-                  else if (name.includes('el salvador')) matched = dataMap.get('el salvador');
-                  else if (name.includes('united states') || name.includes('usa')) matched = dataMap.get('usa');
-                  else if (name.includes('canada')) matched = dataMap.get('canada');
-                  else if (name.includes('cuba')) matched = dataMap.get('cuba');
-                  else if (name.includes('peru')) matched = dataMap.get('peru');
-                  else if (name.includes('ecuador')) matched = dataMap.get('ecuador');
-                  else if (name.includes('venezuela')) matched = dataMap.get('venezuela');
-                }
+            return {
+              fillColor,
+              weight: 0.8,
+              opacity: 1,
+              color: '#cbd5e1',
+              fillOpacity: count > 0 ? 0.9 : 1,
+            };
+          },
+          onEachFeature: (feature: any, layer: any) => {
+            const displayName = feature.properties?.ADMIN || feature.properties?.name || 'Unknown';
+            const matched = matchCountryData(feature);
 
-                const count = matched ? matched.count : 0;
-                const fillColor = getHeatColor(count);
-
-                return {
-                  fillColor: fillColor,
-                  weight: 1,
-                  opacity: 1,
-                  color: '#ffffff',
-                  fillOpacity: count > 0 ? 0.85 : 0.25,
-                };
-              },
-              onEachFeature: (feature: any, layer: any) => {
-                const name = feature.properties?.ADMIN || feature.properties?.name || 'Unknown';
-                let matched = dataMap.get(name.toLowerCase().trim());
-
-                layer.on({
-                  mouseover: (e: any) => {
-                    const l = e.target;
-                    l.setStyle({
-                      weight: 1.5,
-                      color: '#ffffff',
-                      fillOpacity: 0.95,
-                    });
-                    l.bringToFront();
-                  },
-                  mouseout: (e: any) => {
-                    const l = e.target;
-                    leafletMap.resetStyle(l);
-                  },
-                  click: () => {
-                    if (matched) {
-                      setSelectedCountry(matched);
-                    } else {
-                      setSelectedCountry({ country: name, count: 0, percentage: 0 });
-                    }
-                  },
+            layer.on({
+              mouseover: (e: any) => {
+                const l = e.target;
+                l.setStyle({
+                  weight: 1.5,
+                  color: '#1e293b',
+                  fillOpacity: 0.95,
                 });
+                l.bringToFront();
               },
-            }).addTo(leafletMap);
+              mouseout: (e: any) => {
+                geoLayer.resetStyle(e.target);
+              },
+              click: () => {
+                if (matched) {
+                  setSelectedCountry(matched);
+                } else {
+                  setSelectedCountry({ country: displayName, count: 0, percentage: 0 });
+                }
+              },
+            });
+          },
+        }).addTo(leafletMap);
 
-            setLoadingMap(false);
-          })
-          .catch(err => {
-            console.warn('Failed to load countries GeoJSON', err);
-            setLoadingMap(false);
-          });
+        setLoadingMap(false);
       }
     } catch (err) {
       console.warn('Leaflet initialization error', err);
@@ -151,13 +199,12 @@ export function WorldHeatMap({ data, height = 350 }: WorldHeatMapProps) {
     }
 
     return () => {
-      isMounted = false;
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
       }
     };
-  }, [data]);
+  }, [data, totalCount, scopeLabel]);
 
   if (Platform.OS !== 'web') {
     return (
@@ -182,9 +229,9 @@ export function WorldHeatMap({ data, height = 350 }: WorldHeatMapProps) {
         <View style={styles.legendContainer}>
           <Text style={styles.legendTitle}>Custody Density:</Text>
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <span style={{ width: '12px', height: '12px', backgroundColor: '#93c5fd', borderRadius: '2px', display: 'inline-block' }}></span>
+            <span style={{ width: '12px', height: '12px', backgroundColor: '#fca5a5', borderRadius: '2px', display: 'inline-block' }}></span>
             <span style={{ fontSize: '11px', color: '#64748b' }}>Low</span>
-            <span style={{ width: '12px', height: '12px', backgroundColor: '#2563eb', borderRadius: '2px', display: 'inline-block', marginLeft: '6px' }}></span>
+            <span style={{ width: '12px', height: '12px', backgroundColor: '#b91c1c', borderRadius: '2px', display: 'inline-block', marginLeft: '6px' }}></span>
             <span style={{ fontSize: '11px', color: '#64748b' }}>High</span>
           </div>
         </View>
@@ -193,7 +240,7 @@ export function WorldHeatMap({ data, height = 350 }: WorldHeatMapProps) {
           <View style={styles.selectedBanner}>
             <Text style={styles.selectedTitle}>{selectedCountry.country}</Text>
             <Text style={styles.selectedText}>
-              {selectedCountry.count} detainees ({selectedCountry.percentage}% of total)
+              {selectedCountry.count} detainees ({selectedCountry.percentage}% of {scopeLabel})
             </Text>
           </View>
         ) : (
@@ -214,8 +261,8 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
+    borderColor: '#cbd5e1',
+    backgroundColor: '#e0f2fe',
     zIndex: 1,
   },
   loadingOverlay: {
@@ -262,21 +309,21 @@ const styles = StyleSheet.create({
     color: '#64748b',
   },
   selectedBanner: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#fef2f2',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#fecaca',
   },
   selectedTitle: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#1e40af',
+    color: '#991b1b',
   },
   selectedText: {
     fontSize: 11,
-    color: '#3b82f6',
+    color: '#dc2626',
     fontWeight: '500',
   },
   hintText: {

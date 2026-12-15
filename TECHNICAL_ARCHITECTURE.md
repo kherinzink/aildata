@@ -8,7 +8,7 @@ This document provides a comprehensive technical specification of the **Aildata*
 
 Aildata is built as a cloud-native application running on a pure serverless edge architecture powered by **Cloudflare D1** and **Cloudflare Workers**:
 
-- **Frontend Application:** React Native (Expo SDK 58 / React Native Web) providing responsive workspaces across desktop and mobile devices.
+- **Frontend Application:** React Native (Expo SDK 58 / React Native Web) providing responsive desktop and mobile workspaces (`DashboardView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`).
 - **Backend Edge Gateway:** Cloudflare Worker (`worker/index.ts`) handling REST endpoints, RBAC security middleware, D1 batch transactions, and scheduled cron jobs.
 - **Database Engine:** Serverless SQLite at the edge via **Cloudflare D1** (`aildata-db`).
 - **Security & RBAC:** PBKDF2 Web Crypto password hashing, secure JWT bearer tokens, initial admin bootstrapping with permanent public self-registration lockout, and role enforcement (`viewer`, `analyst`, `admin`).
@@ -24,15 +24,18 @@ The database architecture employs a **Dual-Tier Storage Strategy**:
 Stores immutable JSON snapshots of imported spreadsheet rows (`category = import_<sheetName>`), guaranteeing auditability and zero data loss regardless of source schema variance.
 
 ### Tier 2 — Normalized Relational Core
-Structured relational tables populated deterministically during batch ingestion:
+Structured relational tables populated deterministically during batch/curated ingestion:
 - **`detainees`:** Core subject profiles (`id`, `jacket_number`, `name`, `age`, `race`, `sex`, `country`, `ice_case_number`, `is_uncharged`, `created_at`, `updated_at`).
-- **`detentions`:** Facility stays and bookings (`id`, `detainee_id`, `book_date_gcj`, `departure_date`, `cell`, `days_in_gcj`, `days_prior_facility`, `came_from`, `sent_to_note`, `delivering_agency`, `duplicate_jacket_returned`).
+- **`facilities`:** Normalized holding and transfer facilities (`id`, `name`).
+- **`agencies`:** Normalized delivering/arresting agencies (`id`, `name`).
+- **`habeas`:** Normalized habeas corpus and ongoing legal remarks (`id`, `notes`).
+- **`detentions`:** Facility stays and bookings (`id`, `detainee_id`, `category`, `book_date_gcj`, `departure_date`, `cell`, `days_prior_facility`, `came_from` FK → `facilities`, `sent_to` FK → `facilities`, `delivering_agency` FK → `agencies`).
 - **`charges`:** Child offenses linked to detentions (`id`, `detention_id`, `charge_description`).
-- **`legal_proceedings`:** Judicial rulings and orders linked to detentions (`id`, `detention_id`, `judge_ordered`, `decision_date`, `day_wait`, `notes`).
-- **`correspondence`:** Penpal connections and location notes (`id`, `detainee_id`, `penpal`, `loc_note`).
+- **`legal_proceedings`:** Judicial rulings and orders linked to detentions (`id`, `detention_id`, `habeus_id` FK → `habeas`, `judge_ordered`, `decision_date`).
+- **`correspondence`:** Active penpal connections (`penpal`) and prior-facility location / former penpal notes (`loc_note`, added in `migrations/0011_correspondence_loc_note.sql` and excluded from active `"Current with Penpal"` counts) linked to `detainees`.
 
 ### Tier 3 — Users & Retention Rollups
-- **`users`:** Secure accounts (`id`, `email`, `password_hash`, `role`, `created_at`).
+- **`users`:** Secure accounts (`id`, `email`, `password_hash`, `salt`, `role`, `status`, `token_version`, `invite_token` [SHA-256 hash], `invite_expires_at`, `last_login`, `created_at`).
 - **`aggregate_rollups`:** Permanent daily metric snapshots (`snapshot_date`, `total_active`, `total_released`, `with_penpal`, `by_country_json`, `by_agency_json`, `by_sex_json`).
 
 ---
@@ -47,19 +50,20 @@ Structured relational tables populated deterministically during batch ingestion:
 
 ### One-Click Team Invites & Self-Activation
 - Any subsequent user creation requires an authenticated administrator token (`role === 'admin'`).
-- **No Admin-Managed Passwords:** Administrators use `POST /api/auth/invite` to generate a 7-day cryptographically secure activation token (`invite_token`).
-- The administrator copies the activation link (e.g. `https://app.aildata.org/?invite=inv_...`) and sends it to the team member.
-- The team member opens the link, the client validates the token via `GET /api/auth/invite/:token`, and the user chooses their own password via `POST /api/auth/activate`.
-- Once activated, the one-time token is cleared, the user's password hash is stored, and an authenticated JWT session is issued immediately.
+- **No Admin-Managed Passwords:** Administrators use `POST /api/auth/invite` to generate a 7-day cryptographically secure activation token. Only the `SHA-256` hash of the token is stored in `users.invite_token`.
+- The administrator copies the activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so the token is never sent in HTTP requests or logged in access logs.
+- The team member opens the link, `AuthView` strips the fragment from browser history and validates the token via `GET /api/auth/invite/:token`, and the user chooses their own password (>= 8 chars) via `POST /api/auth/activate`.
+- Once activated, the one-time token hash is cleared, `token_version` increments, the user's salted PBKDF2 hash is stored, and a DB-validated 24-hour HMAC session token is issued immediately.
 
 ---
 
 ## 4. Ingestion Normalization Pipeline (`worker/src/normalizer.ts`)
 
-During `POST /api/records/batch`:
-1. **Header Alias Resolution:** Inspects arbitrary column keys against a dictionary of aliases (e.g., `COO` / `Country of Origin` → `country`; `Book Date in GCJ` → `book_date_gcj`; `Charges` → `charges`).
-2. **Charge Splitting:** Semicolon `;` and newline separated charges are split into individual child rows in `charges`.
-3. **Atomic Batching:** Statements for raw staging and relational tables are combined and executed in atomic chunks of 80 statements via `env.DB.batch([...])`.
+During `POST /api/records/batch` and `POST /api/records/commit`:
+1. **Header Alias Resolution:** Inspects arbitrary column keys against a dictionary of aliases (e.g., `COO` / `Country of Origin` → `country`; `A-num` / `ICE Case #` → `ice_case_number`; `Book Date in GCJ` → `book_date_gcj`; `LocNote/Former Penpal` / `Existing Note or former penpal` → `loc_note`; `Habeas/addl info` → `habeas_notes`). Sheet-only helper/formula columns (`Day wait`, `Duplicate Jacket #`, `new A#`, `Sorted`) are intentionally kept out of relational tables.
+2. **Excel Formula Artifact Sanitization:** Strips cross-sheet lookup failures (`"Unclear: ..."`, `#REF!`, `#N/A`, `#VALUE!`, `0`, `FALSE`), strips facility match suffixes (`A#match w/ ...`, `FullMatch`, `PartMatch`), rejects A-numbers (`D343`) and `"Enter dec date:"` prompts in `judge_ordered`, strictly requires parsed `YYYY-MM-DD` dates in `decision_date`, and computes `day_wait` dynamically in SQL as `Departure Date − Decision Date` (for departed stays).
+3. **Charge Splitting:** Semicolon `;` and newline separated charges are split into individual child rows in `charges`.
+4. **Atomic Batching:** Statements for raw staging and relational tables are combined and executed in atomic chunks of 80 statements via `env.DB.batch([...])`.
 
 ---
 
@@ -70,7 +74,7 @@ To balance historical data retention with privacy and storage efficiency:
 - **Rollup Preservation:** Calculates total active, released, penpal counts, and demographic distributions for the day and saves an immutable row into `aggregate_rollups`.
 - **1-Year Purge Sweep:**
   - Deletes detention records where `departure_date < (today - 365 days)`.
-  - Cascades deletions to associated `charges`, `legal_proceedings`, and `correspondence`.
+  - Cascades deletions to associated `charges`, `legal_proceedings`, orphaned `habeas` notes, and `correspondence`.
   - Prunes orphaned detainees who have no remaining detention records.
   - Deletes raw dynamic staging records older than 1 year (`created_at < datetime('now', '-1 year')`).
 - **On-Demand Admin Purge:** Administrators can trigger the rollup and purge routine on demand via `POST /api/maintenance/purge`.
@@ -82,24 +86,34 @@ To balance historical data retention with privacy and storage efficiency:
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
 | `GET /api/auth/setup-status` | Public | Returns `{ needsSetup: boolean }` based on user count |
-| `POST /api/auth/login` | Public | Validates credentials and returns 7-day JWT session token |
-| `POST /api/auth/register` | **Admin** (or First Use) | Provisions root admin account during initial setup |
-| `POST /api/auth/invite` | **Admin** | Generates a 7-day secure one-click activation link for a colleague |
-| `GET /api/auth/invite/:token` | Public | Validates an invitation link and returns pre-filled email and role |
-| `POST /api/auth/activate` | Public | Allows invited users to choose their own password and activate account |
+| `POST /api/auth/login` | Public | Validates credentials (timing-safe PBKDF2) and returns DB-validated 24-hour HMAC session token |
+| `POST /api/auth/register` | **Admin** (or First Use) | Provisions root admin account during initial setup (min 8-char password) |
+| `POST /api/auth/invite` | **Admin** | Generates a 7-day secure one-click activation link (stored as SHA-256 hash) |
+| `GET /api/auth/invite/:token` | Public | Validates an invitation link (via SHA-256 hash lookup) and returns pre-filled email and role |
+| `POST /api/auth/activate` | Public | Allows invited users to choose their own password (>= 8 chars) and activate account |
 | `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, and lock metrics |
-| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`) with last-admin guard |
-| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates user account with self/sole-admin safeguards |
-| `POST /api/admin/users/:id/unlock` | **Admin** | Unlocks brute-force rate-limited accounts |
-| `POST /api/admin/users/:id/reset-invite` | **Admin** | Generates new 7-day secure activation / password reset link |
-| `POST /api/admin/users/:id/password` | **Admin** | Direct manual password reset with per-user salt generation |
-| `DELETE /api/admin/users/:id` | **Admin** | Permanently deletes user account with self/sole-admin protections |
-| `GET /api/records` | Viewer | Returns raw dynamic records (supports `?category=`) |
+| `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
+| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`), bumps `token_version`, enforces last-admin guard |
+| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates user account, bumps `token_version`, enforces self/sole-admin safeguards |
+| `POST /api/admin/users/:id/unlock` | **Admin** | Unlocks brute-force rate-limited accounts (audit-logged `ACCOUNT_UNLOCKED`) |
+| `POST /api/admin/users/:id/reset-invite` | **Admin** | Generates new 7-day hashed activation link, bumps `token_version` (audit-logged `INVITE_RESET`) |
+| `POST /api/admin/users/:id/password` | **Admin** | Direct manual password reset (>= 8 chars), bumps `token_version` (audit-logged `PASSWORD_RESET`) |
+| `DELETE /api/admin/users/:id` | **Admin** | Permanently deletes user account with self/sole-admin protections (audit-logged `USER_DELETED`) |
+| `GET /api/records` | **Analyst** | Returns paginated raw dynamic staging snapshots (`limit` 1..500, optional `?category=`) |
 | `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
-| `GET /api/detainees` | Viewer | Returns normalized subjects joined with latest detention summary |
+| `GET /api/detainees` | Viewer | Returns paginated normalized subjects (`limit` 1..1000) joined with latest detention summary |
 | `GET /api/detainees/:id` | Viewer | Returns full master-detail relational profile |
-| `GET /api/stats` | Viewer | Returns server-side SQL analytics and live entity counts |
-| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables |
+| `PATCH /api/detainees/:id` | **Analyst** | Updates detainee, stay-owned detention/charges, correspondence, and stay-scoped legal/habeas fields |
+| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live entity counts |
+| `GET /api/analytics/options` | **Analyst** | Returns distinct filter dropdown values for the Advanced Analytics tab |
+| `POST /api/analytics/summary` | **Analyst** | Computes filtered cohort summary, allowlisted cross-tab pivot, LOS percentiles, facility flows, and legal/charge/habeas breakdowns |
+| `POST /api/analytics/drilldown` | **Analyst** | Returns paginated detainee/detention rows for a clicked analytics slice (audit-logged as `ANALYTICS_DRILLDOWN_ACCESSED`) |
+| `POST /api/analytics/timeseries` | **Analyst** | Computes daily/weekly/monthly active census, bookings vs. departures net flow, and repeat-booking metrics (stitched with `aggregate_rollups`) |
+| `POST /api/analytics/compare` | **Analyst** | Compares two custom date windows side-by-side with exact metric deltas |
+| `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (capped at 50,000 rows / 100 MB) |
+| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification (capped at 50,000 combined rows / 100 MB) |
+| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (capped at 50,000 rows / 100 MB) |
+| `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
 | `DELETE /api/records/category/:cat` | **Admin** | Deletes category records (supports `?scope=staging`, `?scope=relational`, `?scope=all`) |
 | `DELETE /api/records` | **Admin** | Clears database records (supports `?scope=staging`, `?scope=relational`, `?scope=all`) |
 | `POST /api/maintenance/purge` | **Admin** | Manually triggers the 1-year rollup snapshot and purge job |

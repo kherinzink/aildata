@@ -26,14 +26,19 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
   useEffect(() => {
     let isMounted = true;
 
-    // Check for ?invite=token in browser URL
+    // Check for #invite=token (preferred fragment) or legacy ?invite=token in browser URL
     let tokenFromUrl: string | null = null;
     if (typeof window !== 'undefined' && window.location) {
-      const searchParams = new URLSearchParams(window.location.search);
-      tokenFromUrl = searchParams.get('invite');
-      if (!tokenFromUrl && window.location.hash.includes('invite=')) {
+      if (window.location.hash.includes('invite=')) {
         const hashParams = new URLSearchParams(window.location.hash.split('?')[1] || window.location.hash.substring(1));
         tokenFromUrl = hashParams.get('invite');
+      }
+      if (!tokenFromUrl) {
+        const searchParams = new URLSearchParams(window.location.search);
+        tokenFromUrl = searchParams.get('invite');
+      }
+      if (tokenFromUrl && window.history?.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname);
       }
     }
 

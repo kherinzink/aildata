@@ -35,6 +35,15 @@ yarn-error.*
 
 # local env files
 .env*.local
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-*
 
 # typescript
 *.tsbuildinfo

@@ -342,7 +342,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       const origin = (typeof window !== 'undefined' && window.location?.origin)
         ? window.location.origin
         : 'https://aildata-web.pages.dev';
-      const fullLink = `${origin}/?invite=${res.inviteToken}`;
+      const fullLink = `${origin}/#invite=${res.inviteToken}`;
       setGeneratedInviteLink(fullLink);
       setSuccessMessage(`Invitation link created for ${res.email} (${res.role.toUpperCase()}). Valid for 7 days.`);
       setInviteEmail('');
@@ -457,7 +457,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       const origin = (typeof window !== 'undefined' && window.location?.origin)
         ? window.location.origin
         : 'https://aildata-web.pages.dev';
-      const fullLink = `${origin}/?invite=${res.inviteToken}`;
+      const fullLink = `${origin}/#invite=${res.inviteToken}`;
       setGeneratedInviteLink(fullLink);
       setSuccessMessage(`Fresh activation link generated for ${user.email}. Valid for 7 days.`);
       await loadUsers(true);
