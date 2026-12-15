@@ -40,8 +40,21 @@ export interface ExistingDetentionRef {
   departure_date: string | null;
   cell: string | null;
   days_in_gcj?: string | null;
+  days_prior_facility?: number | string | null;
+  came_from?: string | null;
+  sent_to?: string | null;
   delivering_agency: string | null;
   charges_summary?: string;
+  judge_ordered?: string | null;
+  decision_date?: string | null;
+  habeas_notes?: string | null;
+}
+
+export interface ExistingCorrespondenceRef {
+  id: number;
+  detainee_id: string;
+  penpal: string | null;
+  loc_note: string | null;
 }
 
 export interface FlaggedRecord {
@@ -54,12 +67,15 @@ export interface FlaggedRecord {
 
   existingDetainee: ExistingDetaineeRef;
   existingDetention?: ExistingDetentionRef | null;
+  matchedStayId?: string | null; // Set ONLY when incoming stay matches an existing detention stay (null for REPEAT_BOOKING)
   existingCharges: string[];
+  existingCorrespondence?: ExistingCorrespondenceRef | null;
 
   incomingDetainee: ExtractedDetainee;
   incomingDetention: ExtractedDetention;
   incomingCharges: string[];
   incomingLegal: ExtractedLegal;
+  incomingHabeas?: { notes?: string };
   incomingCorrespondence: ExtractedCorrespondence;
   rawJson: string;
 
@@ -143,9 +159,13 @@ function computeFieldDiffs(
   existingDetainee: ExistingDetaineeRef | null,
   existingDetention: ExistingDetentionRef | null,
   existingCharges: string[],
+  existingCorrespondence: ExistingCorrespondenceRef | null,
   incomingDetainee: ExtractedDetainee,
   incomingDetention: ExtractedDetention,
-  incomingCharges: string[]
+  incomingCharges: string[],
+  incomingLegal: ExtractedLegal,
+  incomingHabeasNotes: string | undefined,
+  incomingCorrespondence: ExtractedCorrespondence
 ): FieldDiff[] {
   const diffs: FieldDiff[] = [];
 
@@ -189,13 +209,25 @@ function computeFieldDiffs(
 
   addField('book_date_gcj', 'Booking Date', existingDetention?.book_date_gcj, incomingDetention.book_date_gcj);
   addField('departure_date', 'Departure Date', existingDetention?.departure_date, incomingDetention.departure_date);
+  addField('days_prior_facility', 'Days Prior Facility', existingDetention?.days_prior_facility, incomingDetention.days_prior_facility);
   addField('cell', 'Cell / Pod', existingDetention?.cell, incomingDetention.cell);
+  addField('came_from', 'Came From', existingDetention?.came_from, incomingDetention.came_from);
+  addField('sent_to', 'Sent To', existingDetention?.sent_to, incomingDetention.sent_to);
   addField('delivering_agency', 'Delivering Agency', existingDetention?.delivering_agency, incomingDetention.delivering_agency);
 
   // Compare charges list
   const exChargesSorted = [...existingCharges].sort().join('; ');
   const inChargesSorted = [...incomingCharges].sort().join('; ');
   addField('charges', 'Charges', exChargesSorted || null, inChargesSorted || null);
+
+  // Legal proceedings & habeas
+  addField('judge_ordered', 'Judge Ordered', existingDetention?.judge_ordered, incomingLegal?.judge_ordered);
+  addField('decision_date', 'Decision Date', existingDetention?.decision_date, incomingLegal?.decision_date);
+  addField('habeas_notes', 'Habeas Notes', existingDetention?.habeas_notes, incomingHabeasNotes);
+
+  // Correspondence (Active Penpal & LocNote / Former Penpal)
+  addField('penpal', 'Active Penpal', existingCorrespondence?.penpal, incomingCorrespondence?.penpal);
+  addField('loc_note', 'LocNote / Former Penpal', existingCorrespondence?.loc_note, incomingCorrespondence?.loc_note);
 
   return diffs;
 }
@@ -270,14 +302,22 @@ async function fetchCandidateDetentions(
     const placeholders = chunk.map(() => '?').join(', ');
     const res = await db
       .prepare(`
-        SELECT d.id, d.detainee_id, d.book_date_gcj, d.departure_date, d.cell,
+        SELECT d.id, d.detainee_id, d.book_date_gcj, d.departure_date, d.cell, d.days_prior_facility,
+               f_from.name AS came_from,
+               f_to.name AS sent_to,
                a.name AS delivering_agency,
-               GROUP_CONCAT(c.charge_description, ' ;; ') AS charges_summary
+               GROUP_CONCAT(c.charge_description, ' ;; ') AS charges_summary,
+               (SELECT lp.judge_ordered FROM legal_proceedings lp WHERE lp.detention_id = d.id LIMIT 1) AS judge_ordered,
+               (SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = d.id LIMIT 1) AS decision_date,
+               (SELECT h.notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = d.id AND h.notes IS NOT NULL LIMIT 1) AS habeas_notes
         FROM detentions d
+        LEFT JOIN facilities f_from ON f_from.id = d.came_from
+        LEFT JOIN facilities f_to ON f_to.id = d.sent_to
         LEFT JOIN agencies a ON a.id = d.delivering_agency
         LEFT JOIN charges c ON c.detention_id = d.id
         WHERE d.detainee_id IN (${placeholders})
         GROUP BY d.id
+        ORDER BY d.book_date_gcj DESC
       `)
       .bind(...chunk)
       .all();
@@ -285,6 +325,36 @@ async function fetchCandidateDetentions(
   }
 
   return detentions;
+}
+
+async function fetchCandidateCorrespondence(
+  db: D1Database,
+  detaineeIds: string[]
+): Promise<Map<string, ExistingCorrespondenceRef>> {
+  const map = new Map<string, ExistingCorrespondenceRef>();
+  if (detaineeIds.length === 0) return map;
+  const CHUNK = 30;
+
+  for (let i = 0; i < detaineeIds.length; i += CHUNK) {
+    const chunk = detaineeIds.slice(i, i + CHUNK);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const res = await db
+      .prepare(`
+        SELECT id, detainee_id, penpal, loc_note
+        FROM correspondence
+        WHERE detainee_id IN (${placeholders})
+        ORDER BY id DESC
+      `)
+      .bind(...chunk)
+      .all<ExistingCorrespondenceRef>();
+    for (const row of res.results || []) {
+      if (row && row.detainee_id && !map.has(row.detainee_id)) {
+        map.set(row.detainee_id, row);
+      }
+    }
+  }
+
+  return map;
 }
 
 // ---------------------------------------------------------------------------
@@ -340,7 +410,10 @@ export async function analyzeSpreadsheetRows(
   );
 
   const candidateDetaineeIds = candidateDetainees.map(d => d.id);
-  const candidateDetentions = await fetchCandidateDetentions(db, candidateDetaineeIds);
+  const [candidateDetentions, correspondenceByDetainee] = await Promise.all([
+    fetchCandidateDetentions(db, candidateDetaineeIds),
+    fetchCandidateCorrespondence(db, candidateDetaineeIds)
+  ]);
 
   // Index detentions by detainee_id
   const detentionsByDetainee = new Map<string, ExistingDetentionRef[]>();
@@ -362,7 +435,7 @@ export async function analyzeSpreadsheetRows(
 
   for (const item of normalizedRows) {
     const { index, entity, rawJson } = item;
-    const { detainee, detention, charges, legal, correspondence } = entity;
+    const { detainee, detention, charges, legal, habeas, correspondence } = entity;
 
     const normJacket = normalizeIdentifier(detainee.jacket_number);
     const normIce = normalizeIdentifier(detainee.ice_case_number);
@@ -434,14 +507,20 @@ export async function analyzeSpreadsheetRows(
     const existingCharges = matchingStay?.charges_summary
       ? matchingStay.charges_summary.split(' ;; ').map(c => c.trim()).filter(Boolean)
       : [];
+    const existingCorr = correspondenceByDetainee.get(matchedDetainee.id) || null;
+    const comparedStay = matchingStay || (existingStays[0] || null);
 
     const diffs = computeFieldDiffs(
       matchedDetainee,
-      matchingStay || (existingStays[0] || null),
+      comparedStay,
       existingCharges,
+      existingCorr,
       detainee,
       detention,
-      charges
+      charges,
+      legal,
+      habeas?.notes,
+      correspondence
     );
 
     let matchType: MatchType;
@@ -494,12 +573,15 @@ export async function analyzeSpreadsheetRows(
       reason,
       suggestedAction,
       existingDetainee: matchedDetainee,
-      existingDetention: matchingStay || (existingStays[0] || null),
+      existingDetention: comparedStay,
+      matchedStayId: matchingStay ? matchingStay.id : null,
       existingCharges,
+      existingCorrespondence: existingCorr,
       incomingDetainee: detainee,
       incomingDetention: detention,
       incomingCharges: charges,
       incomingLegal: legal,
+      incomingHabeas: habeas,
       incomingCorrespondence: correspondence,
       rawJson,
       diffs
@@ -660,13 +742,60 @@ export async function commitCuratedIngestion(
     normalizedDecisions.map((norm, idx) => {
       if (!norm) return null;
       const decision = curatedDecisions[idx];
-      // Insert habeas notes for new detentions (create_new or repeat-booking merge)
-      if (decision.action === 'create_new' || (decision.action === 'merge' && decision.targetDetaineeId && !decision.targetDetentionId)) {
+      // Insert habeas notes for create_new, repeat-booking merge, AND existing-stay merge
+      if (decision.action === 'create_new' || (decision.action === 'merge' && decision.targetDetaineeId)) {
         return norm.habeas?.notes;
       }
       return null;
     })
   );
+
+  // Pre-fetch existing legal_proceedings (by targetDetentionId) and correspondence (by targetDetaineeId)
+  // so existing-stay & repeat-booking merges coalesce-update in place instead of duplicating or dropping rows.
+  const mergeTargetDetentionIds = Array.from(
+    new Set(
+      curatedDecisions
+        .filter((d) => d.action === 'merge' && d.targetDetaineeId && d.targetDetentionId)
+        .map((d) => String(d.targetDetentionId))
+    )
+  );
+  const mergeTargetDetaineeIds = Array.from(
+    new Set(
+      curatedDecisions
+        .filter((d) => d.action === 'merge' && d.targetDetaineeId)
+        .map((d) => String(d.targetDetaineeId))
+    )
+  );
+
+  const existingLegalByDetention = new Map<string, number>();
+  for (let i = 0; i < mergeTargetDetentionIds.length; i += 90) {
+    const chunk = mergeTargetDetentionIds.slice(i, i + 90);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const { results } = await db
+      .prepare(`SELECT id, detention_id FROM legal_proceedings WHERE detention_id IN (${placeholders}) ORDER BY id DESC`)
+      .bind(...chunk)
+      .all<{ id: number; detention_id: string }>();
+    for (const row of results || []) {
+      if (row && !existingLegalByDetention.has(row.detention_id)) {
+        existingLegalByDetention.set(row.detention_id, row.id);
+      }
+    }
+  }
+
+  const existingCorrByDetainee = new Map<string, number>();
+  for (let i = 0; i < mergeTargetDetaineeIds.length; i += 90) {
+    const chunk = mergeTargetDetaineeIds.slice(i, i + 90);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const { results } = await db
+      .prepare(`SELECT id, detainee_id FROM correspondence WHERE detainee_id IN (${placeholders}) ORDER BY id DESC`)
+      .bind(...chunk)
+      .all<{ id: number; detainee_id: string }>();
+    for (const row of results || []) {
+      if (row && !existingCorrByDetainee.has(row.detainee_id)) {
+        existingCorrByDetainee.set(row.detainee_id, row.id);
+      }
+    }
+  }
 
   // 1. Process Clean Rows (All new detainees)
   for (let i = 0; i < sanitizedCleanRows.length; i++) {
@@ -858,6 +987,7 @@ export async function commitCuratedIngestion(
       statements.push(
         db.prepare(`
           UPDATE detainees SET
+            jacket_number = COALESCE(?, jacket_number),
             name = COALESCE(?, name),
             age = COALESCE(?, age),
             race = COALESCE(?, race),
@@ -867,6 +997,7 @@ export async function commitCuratedIngestion(
             updated_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `).bind(
+          d.jacket_number || null,
           d.name || null,
           d.age || null,
           d.race || null,
@@ -878,6 +1009,8 @@ export async function commitCuratedIngestion(
       );
       updatedDetainees++;
 
+      const habeusId = decisionHabeasIds[idx];
+
       if (targetDetentionId) {
         // Update existing detention stay (ownership already verified above; AND detainee_id = ? enforced as defense-in-depth)
         statements.push(
@@ -885,6 +1018,7 @@ export async function commitCuratedIngestion(
             UPDATE detentions SET
               departure_date = COALESCE(?, departure_date),
               cell = COALESCE(?, cell),
+              days_prior_facility = COALESCE(?, days_prior_facility),
               came_from = COALESCE(?, came_from),
               sent_to = COALESCE(?, sent_to),
               delivering_agency = COALESCE(?, delivering_agency)
@@ -892,6 +1026,7 @@ export async function commitCuratedIngestion(
           `).bind(
             dt.departure_date || null,
             dt.cell || null,
+            parseOptionalInt(dt.days_prior_facility),
             lookupId(facilityMap, dt.came_from),
             lookupId(facilityMap, dt.sent_to),
             lookupId(agencyMap, dt.delivering_agency),
@@ -911,6 +1046,38 @@ export async function commitCuratedIngestion(
               )
             `).bind(targetDetentionId, ch, targetDetentionId, ch)
           );
+        }
+
+        // Update or insert legal_proceedings + habeas for this stay
+        if (normalized.legal?.judge_ordered || normalized.legal?.decision_date || habeusId !== null) {
+          const existingLegalId = existingLegalByDetention.get(targetDetentionId);
+          if (existingLegalId !== undefined) {
+            statements.push(
+              db.prepare(`
+                UPDATE legal_proceedings SET
+                  habeus_id = COALESCE(?, habeus_id),
+                  judge_ordered = COALESCE(?, judge_ordered),
+                  decision_date = COALESCE(?, decision_date)
+                WHERE id = ?
+              `).bind(
+                habeusId,
+                normalized.legal?.judge_ordered || null,
+                normalized.legal?.decision_date || null,
+                existingLegalId
+              )
+            );
+          } else {
+            statements.push(
+              db.prepare(
+                'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
+              ).bind(
+                targetDetentionId,
+                habeusId,
+                normalized.legal?.judge_ordered || null,
+                normalized.legal?.decision_date || null
+              )
+            );
+          }
         }
       } else {
         // Repeat booking stay for existing detainee
@@ -940,7 +1107,6 @@ export async function commitCuratedIngestion(
           );
         }
 
-        const habeusId = decisionHabeasIds[idx];
         if (normalized.legal?.judge_ordered || normalized.legal?.decision_date || habeusId !== null) {
           statements.push(
             db.prepare(
@@ -950,6 +1116,33 @@ export async function commitCuratedIngestion(
               habeusId,
               normalized.legal?.judge_ordered || null,
               normalized.legal?.decision_date || null
+            )
+          );
+        }
+      }
+
+      // Update or insert correspondence (Active Penpal & LocNote / Former Penpal) for merged detainee
+      if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
+        const existingCorrId = existingCorrByDetainee.get(targetDetaineeId);
+        if (existingCorrId !== undefined) {
+          statements.push(
+            db.prepare(`
+              UPDATE correspondence SET
+                penpal = COALESCE(?, penpal),
+                loc_note = COALESCE(?, loc_note)
+              WHERE id = ?
+            `).bind(
+              normalized.correspondence.penpal || null,
+              normalized.correspondence.loc_note || null,
+              existingCorrId
+            )
+          );
+        } else {
+          statements.push(
+            db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)').bind(
+              targetDetaineeId,
+              normalized.correspondence.penpal || null,
+              normalized.correspondence.loc_note || null
             )
           );
         }

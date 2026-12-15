@@ -143,9 +143,22 @@ export interface ExistingDetentionRef {
   book_date_gcj: string | null;
   departure_date: string | null;
   cell: string | null;
-  days_in_gcj: string | null;
+  days_in_gcj?: string | null;
+  days_prior_facility?: number | string | null;
+  came_from?: string | null;
+  sent_to?: string | null;
   delivering_agency: string | null;
   charges_summary?: string;
+  judge_ordered?: string | null;
+  decision_date?: string | null;
+  habeas_notes?: string | null;
+}
+
+export interface ExistingCorrespondenceRef {
+  id: number;
+  detainee_id: string;
+  penpal: string | null;
+  loc_note: string | null;
 }
 
 export interface FlaggedRecord {
@@ -157,11 +170,14 @@ export interface FlaggedRecord {
   suggestedAction: 'skip' | 'merge' | 'create_new';
   existingDetainee: ExistingDetaineeRef;
   existingDetention?: ExistingDetentionRef | null;
+  matchedStayId?: string | null;
   existingCharges: string[];
+  existingCorrespondence?: ExistingCorrespondenceRef | null;
   incomingDetainee: Record<string, any>;
   incomingDetention: Record<string, any>;
   incomingCharges: string[];
   incomingLegal: Record<string, any>;
+  incomingHabeas?: { notes?: string };
   incomingCorrespondence: Record<string, any>;
   rawJson: string;
   diffs: FieldDiff[];
