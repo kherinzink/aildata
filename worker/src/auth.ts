@@ -368,10 +368,22 @@ export interface AuthenticatedUser {
   twoFactorEnabled: boolean;
 }
 
+export class SessionServiceUnavailableError extends Error {
+  constructor(message = 'Session verification temporarily unavailable; please retry.') {
+    super(message);
+    this.name = 'SessionServiceUnavailableError';
+  }
+}
+
 export async function getAuthenticatedSessionUser(
   request: Request,
   env: AuthEnv
 ): Promise<AuthenticatedUser | null> {
+  const cookieHeader = request.headers.get('cookie') || '';
+  if (!/session_token=/i.test(cookieHeader)) {
+    return null;
+  }
+
   try {
     const auth = createAuth(env, request);
     const sessionRes = await auth.api.getSession({ headers: request.headers });
@@ -404,8 +416,14 @@ export async function getAuthenticatedSessionUser(
       role: dbUser.role || 'viewer',
       twoFactorEnabled: Boolean(dbUser.twoFactorEnabled)
     };
-  } catch {
-    return null;
+  } catch (err: any) {
+    // Only treat genuine 401/403 API errors as unauthenticated; surface transient D1/network errors
+    // as 503 so temporary database load never silently boots active users out of their session.
+    if (err instanceof APIError && (err.statusCode === 401 || err.statusCode === 403)) {
+      return null;
+    }
+    console.error('[AUTH] Session lookup error (returning 503 instead of 401):', err);
+    throw new SessionServiceUnavailableError();
   }
 }
 

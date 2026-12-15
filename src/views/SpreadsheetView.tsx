@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform } from 'react-native';
 import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord } from '../components/DetaineeDetailModal';
@@ -89,10 +89,12 @@ const EMPTY_RECORDS: DynamicRecord[] = [];
 
 export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: SpreadsheetViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [sortField, setSortField] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalCount, setTotalCount] = useState<number>(0);
+  const latestRequestIdRef = useRef(0);
   
   // Normalized Detainees from API
   const [normalizedDetainees, setNormalizedDetainees] = useState<DetaineeSummary[]>([]);
@@ -113,8 +115,22 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Debounce search input so typing doesn't flood D1 with concurrent queries per keystroke
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   // Fetch normalized detainees
-  const loadNormalizedDetainees = async (page = currentPage, query = searchQuery, field = sortField, asc = sortAsc) => {
+  const loadNormalizedDetainees = async (page = currentPage, query = debouncedSearchQuery, field = sortField, asc = sortAsc) => {
+    const reqId = ++latestRequestIdRef.current;
     try {
       setNormalizedLoading(true);
       const sortBy = field ? COLUMN_FIELD_MAP[field] || field : undefined;
@@ -126,20 +142,24 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         sortBy,
         sortOrder
       });
+      if (reqId !== latestRequestIdRef.current) return;
       const results = Array.isArray(res?.results) ? res.results : [];
       setNormalizedDetainees(results);
       setTotalCount(typeof res?.total === 'number' ? res.total : results.length);
     } catch {
+      if (reqId !== latestRequestIdRef.current) return;
       setNormalizedDetainees([]);
       setTotalCount(0);
     } finally {
-      setNormalizedLoading(false);
+      if (reqId === latestRequestIdRef.current) {
+        setNormalizedLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadNormalizedDetainees(currentPage, searchQuery, sortField, sortAsc);
-  }, [refreshKey, records, currentPage, searchQuery, sortField, sortAsc]);
+    loadNormalizedDetainees(currentPage, debouncedSearchQuery, sortField, sortAsc);
+  }, [refreshKey, records, currentPage, debouncedSearchQuery, sortField, sortAsc]);
 
   // Normalized rows
   const activeRows = useMemo(() => {

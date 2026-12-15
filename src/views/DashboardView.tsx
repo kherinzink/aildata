@@ -307,42 +307,6 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
               : '0.0/d'}
           </Text>
         </View>
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Storage Engine</Text>
-          <Text style={styles.cardSubValue}>{storageMode}</Text>
-        </View>
-      </View>
-
-      {/* Relational Entity Live Counts */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>🗄️ Normalized Relational Entities (Live D1 Counts)</Text>
-        <View style={styles.badgeContainer}>
-          <View style={styles.tableBadge}>
-            <Text style={styles.tableBadgeText}>
-              detainees: <Text style={styles.tableBadgeHighlight}>{serverStats?.counts?.detainees ?? '-'}</Text>
-            </Text>
-          </View>
-          <View style={styles.tableBadge}>
-            <Text style={styles.tableBadgeText}>
-              detentions: <Text style={styles.tableBadgeHighlight}>{serverStats?.counts?.detentions ?? '-'}</Text>
-            </Text>
-          </View>
-          <View style={styles.tableBadge}>
-            <Text style={styles.tableBadgeText}>
-              charges: <Text style={styles.tableBadgeHighlight}>{serverStats?.counts?.charges ?? '-'}</Text>
-            </Text>
-          </View>
-          <View style={styles.tableBadge}>
-            <Text style={styles.tableBadgeText}>
-              legal_proceedings: <Text style={styles.tableBadgeHighlight}>{serverStats?.counts?.legal_proceedings ?? '-'}</Text>
-            </Text>
-          </View>
-          <View style={styles.tableBadge}>
-            <Text style={styles.tableBadgeText}>
-              correspondence: <Text style={styles.tableBadgeHighlight}>{serverStats?.counts?.correspondence ?? '-'}</Text>
-            </Text>
-          </View>
-        </View>
       </View>
 
       {/* Visual Analytics & Trends (Charts) */}
@@ -670,11 +634,6 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     fontSize: 13,
   },
-  badgeContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
   categoryBadge: {
     backgroundColor: '#eff6ff',
     borderWidth: 1,
@@ -687,23 +646,6 @@ const styles = StyleSheet.create({
     color: '#1d4ed8',
     fontSize: 12,
     fontWeight: '500',
-  },
-  tableBadge: {
-    backgroundColor: '#f1f5f9',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 8,
-  },
-  tableBadgeText: {
-    color: '#334155',
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  tableBadgeHighlight: {
-    color: '#2563eb',
-    fontWeight: '700',
   },
   provisionForm: {
     gap: 12,

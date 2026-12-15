@@ -14,8 +14,11 @@ import {
 import {
   AdminUser,
   AuditLogEntry,
+  DashboardStats,
   getAdminUsers,
   getAuditLogs,
+  getDashboardStats,
+  getStorageMode,
   getRecords,
   getSpreadsheetCategories,
   CategoryBreakdown,
@@ -34,6 +37,7 @@ import {
 
 interface AdminViewProps {
   currentUser?: { email?: string | null; role?: string | null } | null;
+  storageMode?: string;
   onDataChanged?: () => void;
 }
 
@@ -136,7 +140,7 @@ const formatCSTDateTime = (dateStr?: string | null) => {
   }
 };
 
-export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
+export function AdminView({ currentUser, storageMode, onDataChanged }: AdminViewProps) {
   // State: User Directory
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState<boolean>(true);
@@ -194,6 +198,10 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
   const [categories, setCategories] = useState<CategoryBreakdown[]>([]);
   const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
   const [deletingCategoryAction, setDeletingCategoryAction] = useState<{ category: string; scope: 'staging' | 'relational' } | null>(null);
+
+  // State: Normalized Relational Entity Live Counts
+  const [entityCounts, setEntityCounts] = useState<DashboardStats['counts'] | null>(null);
+  const [loadingEntityCounts, setLoadingEntityCounts] = useState<boolean>(true);
 
   // Action busy indicators per user id
   const [busyUsers, setBusyUsers] = useState<Record<string, string>>({});
@@ -264,6 +272,18 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     }
   };
 
+  const loadEntityCounts = async (isSilent: boolean = false) => {
+    if (!isSilent) setLoadingEntityCounts(true);
+    try {
+      const stats = await getDashboardStats();
+      setEntityCounts(stats?.counts || null);
+    } catch (err: any) {
+      console.error('Failed to load entity counts:', err);
+    } finally {
+      if (!isSilent) setLoadingEntityCounts(false);
+    }
+  };
+
   const handleDeleteCategoryStaging = (category: string) => {
     const confirmDelete = async () => {
       setDeletingCategoryAction({ category, scope: 'staging' });
@@ -308,6 +328,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
         await deleteCategoryRecords(category, 'relational');
         setSuccessMessage(`Successfully deleted relational records for "${category}". Raw staging records remain intact.`);
         loadCategories(true);
+        loadEntityCounts(true);
         if (onDataChanged) onDataChanged();
       } catch (err: any) {
         setErrorMessage(err.message || `Failed to delete relational records for "${category}"`);
@@ -338,6 +359,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     loadUsers();
     loadAuditLogs(1, 5, 'ALL');
     loadCategories();
+    loadEntityCounts();
   }, []);
 
   useEffect(() => {
@@ -350,6 +372,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     loadUsers(true);
     loadAuditLogs(auditCurrentPage, auditPageSize, auditActionFilter, true);
     loadCategories(true);
+    loadEntityCounts(true);
   };
 
   // Metrics calculation
@@ -589,6 +612,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     try {
       const res = await runRetentionPurge();
       setPurgeResult(`Purge complete: ${res.result?.purged_records ?? 0} records rolled up & removed.`);
+      loadEntityCounts(true);
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
       Alert.alert('Purge Error', err.message || 'Purge failed.');
@@ -626,6 +650,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       await clearDatabase('relational');
       Alert.alert('Normalized Database Cleared', 'All normalized detainee profiles and relational entities have been wiped. Staging imports remain preserved.');
       loadCategories(true);
+      loadEntityCounts(true);
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
       Alert.alert('Clear Failed', err.message || 'Failed to clear normalized records.');
@@ -645,6 +670,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       await clearDatabase('all');
       Alert.alert('Database Reset', 'All dynamic staging records and relational entities have been wiped.');
       loadCategories(true);
+      loadEntityCounts(true);
       if (onDataChanged) onDataChanged();
       await loadUsers(true);
     } catch (err: any) {
@@ -1408,7 +1434,56 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
         )}
       </View>
 
-      {/* Section 5: Data Lifecycle & Database Maintenance */}
+      {/* Section 5: Normalized Relational Entities (Live D1 Counts) */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={{ flex: 1, minWidth: 220 }}>
+            <Text style={styles.cardTitle}>🗄️ Normalized Relational Entities (Live D1 Counts)</Text>
+            <Text style={styles.cardSubtitle}>
+              Live row counts across normalized Cloudflare D1 relational tables.
+            </Text>
+          </View>
+          <View style={styles.storageEngineBadge}>
+            <Text style={styles.storageEngineLabel}>Storage Engine:</Text>
+            <Text style={styles.storageEngineValue}>{storageMode || getStorageMode()}</Text>
+          </View>
+        </View>
+        {loadingEntityCounts ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="small" color="#2563eb" />
+          </View>
+        ) : (
+          <View style={styles.entityBadgeContainer}>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                detainees: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.detainees ?? '-'}</Text>
+              </Text>
+            </View>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                detentions: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.detentions ?? '-'}</Text>
+              </Text>
+            </View>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                charges: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.charges ?? '-'}</Text>
+              </Text>
+            </View>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                legal_proceedings: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.legal_proceedings ?? '-'}</Text>
+              </Text>
+            </View>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                correspondence: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.correspondence ?? '-'}</Text>
+              </Text>
+            </View>
+          </View>
+        )}
+      </View>
+
+      {/* Section 6: Data Lifecycle & Database Maintenance */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
           <View style={{ flex: 1, minWidth: 220 }}>
@@ -2138,6 +2213,53 @@ const styles = StyleSheet.create({
     maxWidth: '100%',
     columnGap: 6,
     rowGap: 6,
+  },
+  entityBadgeContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    width: '100%',
+    maxWidth: '100%',
+  },
+  entityTableBadge: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  entityTableBadgeText: {
+    color: '#334155',
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  entityTableBadgeHighlight: {
+    color: '#2563eb',
+    fontWeight: '700',
+  },
+  storageEngineBadge: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    maxWidth: '100%',
+  },
+  storageEngineLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  storageEngineValue: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1d4ed8',
   },
   filterPill: {
     paddingHorizontal: 8,

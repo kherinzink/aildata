@@ -222,7 +222,8 @@ export default function App() {
         {activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} />}
         {activeTab === 'admin' && isAdmin && (
           <AdminView 
-            currentUser={currentUser} 
+            currentUser={currentUser}
+            storageMode={storageMode}
             onDataChanged={loadData} 
           />
         )}

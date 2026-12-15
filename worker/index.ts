@@ -13,6 +13,7 @@ import {
   hashPasswordPbkdf2,
   isGoogleOAuthConfigured,
   revokeAllUserSessions,
+  SessionServiceUnavailableError,
   sha256Hex
 } from './src/auth';
 
@@ -2257,6 +2258,9 @@ export default {
       }
       if (err instanceof InvalidJsonError) {
         return new Response(JSON.stringify({ error: err.message }), { status: 400, headers: corsHeaders });
+      }
+      if (err instanceof SessionServiceUnavailableError) {
+        return new Response(JSON.stringify({ error: err.message }), { status: 503, headers: corsHeaders });
       }
       console.error('API Error:', err);
       return new Response(JSON.stringify({ error: 'An unexpected internal error occurred.' }), { status: 500, headers: corsHeaders });

@@ -225,6 +225,9 @@ CREATE INDEX IF NOT EXISTS idx_detentions_book_date ON detentions(book_date_gcj)
 CREATE INDEX IF NOT EXISTS idx_detentions_book_dep ON detentions(book_date_gcj, departure_date);
 CREATE INDEX IF NOT EXISTS idx_charges_detention_id ON charges(detention_id);
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_id ON correspondence(detainee_id);
+CREATE INDEX IF NOT EXISTS idx_legal_proceedings_detention_id ON legal_proceedings(detention_id);
+CREATE INDEX IF NOT EXISTS idx_legal_proceedings_habeus_id ON legal_proceedings(habeus_id);
+CREATE INDEX IF NOT EXISTS idx_detentions_detainee_book ON detentions(detainee_id, book_date_gcj DESC);
 CREATE INDEX IF NOT EXISTS idx_ba_user_email ON user(email);
 CREATE INDEX IF NOT EXISTS idx_ba_user_invite_token ON user(inviteToken);
 CREATE INDEX IF NOT EXISTS idx_ba_user_status ON user(status);
