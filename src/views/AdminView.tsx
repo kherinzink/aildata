@@ -727,7 +727,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
 
         <View style={styles.provisionForm}>
           <View style={styles.formRow}>
-            <View style={{ flex: 2 }}>
+            <View style={{ flex: 2, minWidth: 220, maxWidth: '100%' }}>
               <Text style={styles.inputLabel}>Team Member Email</Text>
               <TextInput
                 style={styles.textInput}
@@ -740,7 +740,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
               />
             </View>
 
-            <View style={{ flex: 1.5 }}>
+            <View style={{ flex: 1.5, minWidth: 220, maxWidth: '100%' }}>
               <Text style={styles.inputLabel}>Assigned Role</Text>
               <View style={styles.rolePickerRow}>
                 {(['viewer', 'analyst', 'admin'] as const).map(r => (
@@ -757,7 +757,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
               </View>
             </View>
 
-            <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+            <View style={{ flex: 1, minWidth: 180, maxWidth: '100%', justifyContent: 'flex-end' }}>
               <TouchableOpacity
                 style={[styles.primaryButton, inviteLoading && styles.disabledButton]}
                 onPress={handleInviteUser}
@@ -1040,8 +1040,8 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
 
         {/* Action Filter Toolbar */}
         <View style={styles.toolbar}>
-          <View style={[styles.filterGroup, { flexWrap: 'wrap' }]}>
-            <Text style={styles.filterLabel}>Filter Action:</Text>
+          <View style={styles.auditFilterGroup}>
+            <Text style={styles.auditFilterLabel}>Filter Action:</Text>
             {(['ALL', 'LOGIN_SUCCESS', 'LOGIN_FAILED', 'USER_REGISTERED', 'ROLE_UPDATED', 'ACCOUNT_SUSPENDED', 'RETENTION_PURGE', 'DATABASE_CLEARED'] as const).map(act => (
               <TouchableOpacity
                 key={act}
@@ -1943,7 +1943,8 @@ const styles = StyleSheet.create({
   },
   searchContainer: {
     flex: 1,
-    minWidth: 240,
+    minWidth: 200,
+    maxWidth: '100%',
     position: 'relative',
     justifyContent: 'center',
   },
@@ -1969,13 +1970,32 @@ const styles = StyleSheet.create({
   },
   filterGroup: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
+    maxWidth: '100%',
+    columnGap: 6,
+    rowGap: 8,
   },
   filterLabel: {
     fontSize: 12,
     fontWeight: '600',
     color: '#64748b',
+  },
+  // Audit-log action filter: fills the card width and wraps pills onto new lines on phones
+  auditFilterGroup: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: '100%',
+    columnGap: 6,
+    rowGap: 8,
+  },
+  auditFilterLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748b',
+    width: '100%',
   },
   filterPill: {
     paddingHorizontal: 8,
@@ -2044,10 +2064,12 @@ const styles = StyleSheet.create({
   },
   userInfoCol: {
     flex: 2,
-    minWidth: 260,
+    minWidth: 200,
+    maxWidth: '100%',
   },
   userEmailRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
     marginBottom: 6,
@@ -2056,6 +2078,8 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#0f172a',
+    flexShrink: 1,
+    maxWidth: '100%',
   },
   textMuted: {
     color: '#64748b',
@@ -2148,7 +2172,8 @@ const styles = StyleSheet.create({
   },
   roleCol: {
     flex: 1,
-    minWidth: 170,
+    minWidth: 150,
+    maxWidth: '100%',
   },
   colLabel: {
     fontSize: 11,
@@ -2183,7 +2208,8 @@ const styles = StyleSheet.create({
   },
   actionCol: {
     flex: 1.5,
-    minWidth: 240,
+    minWidth: 200,
+    maxWidth: '100%',
     alignItems: 'flex-end',
   },
   busyContainer: {
