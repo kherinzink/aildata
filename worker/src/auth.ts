@@ -146,7 +146,6 @@ function resolveBaseUrl(env: AuthEnv, request?: Request): string {
 function getTrustedOrigins(env: AuthEnv, baseUrl: string): string[] {
   const origins = new Set<string>([
     'https://aildata-web.pages.dev',
-    'https://*.aildata-web.pages.dev',
     baseUrl
   ]);
   if (env.ALLOW_LOCALHOST_CORS === 'true') {

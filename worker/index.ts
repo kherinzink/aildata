@@ -98,30 +98,44 @@ function parseBoundedInt(raw: string | null, fallback: number, min: number, max:
   return Math.min(Math.max(parsed, min), max);
 }
 
+// Exact Origin allowlist (no wildcard preview subdomains) shared by CORS and CSRF/Origin enforcement
+function isAllowedOrigin(origin: string, env: Env): boolean {
+  try {
+    const parsed = new URL(origin);
+    const normalized = `${parsed.protocol}//${parsed.host}`;
+    if (normalized === 'https://aildata-web.pages.dev') {
+      return true;
+    }
+    if (env.BETTER_AUTH_URL && env.BETTER_AUTH_URL.trim()) {
+      try {
+        const configured = new URL(env.BETTER_AUTH_URL.trim());
+        if (configured.protocol === 'https:' && normalized === `${configured.protocol}//${configured.host}`) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed BETTER_AUTH_URL
+      }
+    }
+    if (
+      env.ALLOW_LOCALHOST_CORS === 'true' &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+      ['8081', '19006', '3000', '8787'].includes(parsed.port)
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 // Strict Origin-Restricted CORS & Defensive Security Headers (supports credentialed HttpOnly cookies)
 function getCorsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin');
-  const allowLocalhost = env.ALLOW_LOCALHOST_CORS === 'true';
-
   let allowOrigin = 'https://aildata-web.pages.dev';
-  if (origin) {
-    try {
-      const parsed = new URL(origin);
-      const isProdPages =
-        parsed.protocol === 'https:' &&
-        (parsed.hostname === 'aildata-web.pages.dev' || parsed.hostname.endsWith('.aildata-web.pages.dev'));
-      const isAllowedDevLocalhost =
-        allowLocalhost &&
-        parsed.protocol === 'http:' &&
-        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
-        ['8081', '19006', '3000', '8787'].includes(parsed.port);
-
-      if (isProdPages || isAllowedDevLocalhost) {
-        allowOrigin = origin;
-      }
-    } catch {
-      // Malformed Origin header: keep default allowOrigin
-    }
+  if (origin && isAllowedOrigin(origin, env)) {
+    allowOrigin = origin;
   }
 
   return {
@@ -181,6 +195,25 @@ export default {
 
     if (method === 'OPTIONS') {
       return new Response(null, { headers: corsHeaders });
+    }
+
+    // Server-side Origin & Fetch Metadata CSRF enforcement on all state-changing /api/* routes
+    const isMutatingMethod = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    if (isMutatingMethod && path.startsWith('/api/')) {
+      const originHeader = request.headers.get('Origin');
+      if (originHeader && !isAllowedOrigin(originHeader, env)) {
+        return new Response(
+          JSON.stringify({ error: 'Forbidden: Untrusted request origin' }),
+          { status: 403, headers: corsHeaders }
+        );
+      }
+      const secFetchSite = (request.headers.get('Sec-Fetch-Site') || '').toLowerCase();
+      if (secFetchSite === 'cross-site' && !(originHeader && env.ALLOW_LOCALHOST_CORS === 'true' && isAllowedOrigin(originHeader, env))) {
+        return new Response(
+          JSON.stringify({ error: 'Forbidden: Cross-site state-changing request rejected' }),
+          { status: 403, headers: corsHeaders }
+        );
+      }
     }
 
     // Root status route
@@ -351,11 +384,15 @@ export default {
 
         const tokenHash = await sha256Hex(rawToken);
         const invitedUser: any = await env.DB.prepare(
-          'SELECT email, role, inviteExpiresAt FROM user WHERE inviteToken = ?'
+          'SELECT email, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
         ).bind(tokenHash).first();
 
         if (!invitedUser) {
           return new Response(JSON.stringify({ valid: false, error: 'Invalid or already activated invitation link' }), { status: 404, headers: corsHeaders });
+        }
+
+        if ((invitedUser.status || 'active') === 'suspended') {
+          return new Response(JSON.stringify({ valid: false, error: 'This account has been suspended. Please contact an administrator.' }), { status: 403, headers: corsHeaders });
         }
 
         const expiresMs = typeof invitedUser.inviteExpiresAt === 'number' ? invitedUser.inviteExpiresAt : Number(invitedUser.inviteExpiresAt);
@@ -380,11 +417,23 @@ export default {
 
         const tokenHash = await sha256Hex(token.trim());
         const invitedUser: any = await env.DB.prepare(
-          'SELECT id, email, role, inviteExpiresAt FROM user WHERE inviteToken = ?'
+          'SELECT id, email, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
         ).bind(tokenHash).first();
 
         if (!invitedUser) {
           return new Response(JSON.stringify({ error: 'Invalid or already activated invitation link' }), { status: 400, headers: corsHeaders });
+        }
+
+        if ((invitedUser.status || 'active') === 'suspended') {
+          await recordAuditLog(
+            env.DB,
+            { id: invitedUser.id, email: invitedUser.email },
+            'LOGIN_FAILED',
+            invitedUser.id,
+            { reason: 'suspended_invite_activation_blocked' },
+            request
+          );
+          return new Response(JSON.stringify({ error: 'Account has been suspended. Please contact an administrator.' }), { status: 403, headers: corsHeaders });
         }
 
         const expiresMs = typeof invitedUser.inviteExpiresAt === 'number' ? invitedUser.inviteExpiresAt : Number(invitedUser.inviteExpiresAt);
@@ -393,15 +442,23 @@ export default {
         }
 
         const nowMs = Date.now();
+        // Atomically consume the invite token ONLY if the account is still not suspended
+        const consumeRes = await env.DB.prepare(
+          `UPDATE user
+           SET inviteToken = NULL, inviteExpiresAt = NULL, emailVerified = 1, lastLogin = ?, updatedAt = ?
+           WHERE id = ? AND inviteToken = ? AND COALESCE(status, 'active') != 'suspended'`
+        ).bind(nowMs, nowMs, invitedUser.id, tokenHash).run();
+
+        if ((consumeRes.meta?.changes ?? 0) === 0) {
+          return new Response(JSON.stringify({ error: 'Invitation is no longer valid or account has been suspended' }), { status: 403, headers: corsHeaders });
+        }
+
         const passwordHash = await hashPasswordPbkdf2(password);
         const existingCred = await env.DB.prepare(
           "SELECT id FROM account WHERE userId = ? AND providerId = 'credential' LIMIT 1"
         ).bind(invitedUser.id).first<{ id: string }>();
 
         const activationBatch: D1PreparedStatement[] = [
-          env.DB.prepare(
-            "UPDATE user SET inviteToken = NULL, inviteExpiresAt = NULL, status = 'active', emailVerified = 1, lastLogin = ?, updatedAt = ? WHERE id = ?"
-          ).bind(nowMs, nowMs, invitedUser.id),
           env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(invitedUser.id)
         ];
 
@@ -442,8 +499,49 @@ export default {
       // 5b. Better Auth Catch-All Handler (/api/auth/sign-in/*, /two-factor/*, /passkey/*, /callback/google, /sign-out, /list-sessions, etc.)
       // Excludes our custom admin invite endpoint POST /api/auth/invite which is handled below after RBAC check.
       if (path.startsWith('/api/auth/') && !(path === '/api/auth/invite' && method === 'POST')) {
+        const isEmailSignIn = method === 'POST' && path === '/api/auth/sign-in/email';
+        const isTwoFactorVerify =
+          method === 'POST' &&
+          (path === '/api/auth/two-factor/verify-totp' || path === '/api/auth/two-factor/verify-backup-code');
+
+        let attemptedEmail: string | null = null;
+        if (isEmailSignIn) {
+          try {
+            const clonedBody: any = await request.clone().json();
+            if (typeof clonedBody?.email === 'string' && clonedBody.email.trim()) {
+              attemptedEmail = clonedBody.email.toLowerCase().trim().slice(0, 254);
+            }
+          } catch {
+            // Non-JSON or unreadable body; let Better Auth handle validation
+          }
+        }
+
         const auth = createAuth(env, request);
         const authResp = await auth.handler(request);
+
+        // Audit failed credential/2FA attempts and D1 rate-limit lockouts (never log secrets/passwords/codes)
+        if ((isEmailSignIn || isTwoFactorVerify) && !authResp.ok) {
+          if (authResp.status === 429) {
+            await recordAuditLog(
+              env.DB,
+              attemptedEmail ? { email: attemptedEmail } : null,
+              'ACCOUNT_LOCKED',
+              null,
+              { path, reason: 'rate_limit_exceeded' },
+              request
+            );
+          } else if (authResp.status === 401 || (isTwoFactorVerify && authResp.status === 400)) {
+            await recordAuditLog(
+              env.DB,
+              attemptedEmail ? { email: attemptedEmail } : null,
+              'LOGIN_FAILED',
+              null,
+              { path, reason: isTwoFactorVerify ? 'invalid_two_factor_code' : 'invalid_credentials' },
+              request
+            );
+          }
+        }
+
         return applySecurityHeadersToAuthResponse(authResp, corsHeaders);
       }
 
@@ -672,7 +770,14 @@ export default {
           }
         }
 
-        await env.DB.prepare('UPDATE user SET status = ?, updatedAt = ? WHERE id = ?').bind(newStatus, Date.now(), userId).run();
+        if (newStatus === 'suspended') {
+          // Immediately revoke any unused invite/reset link so a suspended user cannot self-reactivate
+          await env.DB.prepare(
+            'UPDATE user SET status = ?, inviteToken = NULL, inviteExpiresAt = NULL, updatedAt = ? WHERE id = ?'
+          ).bind(newStatus, Date.now(), userId).run();
+        } else {
+          await env.DB.prepare('UPDATE user SET status = ?, updatedAt = ? WHERE id = ?').bind(newStatus, Date.now(), userId).run();
+        }
         await revokeAllUserSessions(env.DB, userId);
         await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, { field: 'status', before: targetUser.status, after: newStatus, previousStatus: targetUser.status, newStatus }, request);
 
@@ -694,11 +799,12 @@ export default {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
+        // Reset user's 2FA lockout and clear only sign-in / 2FA rate-limit buckets (never wipe unrelated global buckets)
         await env.DB.batch([
           env.DB.prepare('UPDATE twoFactor SET failedVerificationCount = 0, lockedUntil = NULL WHERE userId = ?').bind(userId),
-          env.DB.prepare('DELETE FROM rateLimit')
+          env.DB.prepare("DELETE FROM rateLimit WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%'")
         ]);
-        await recordAuditLog(env.DB, authUser, 'ACCOUNT_UNLOCKED', userId, { email: targetUser.email }, request);
+        await recordAuditLog(env.DB, authUser, 'ACCOUNT_UNLOCKED', userId, { email: targetUser.email, scopedRateLimitClear: true }, request);
 
         return new Response(JSON.stringify({
           success: true,
@@ -727,7 +833,9 @@ export default {
         await env.DB.batch([
           env.DB.prepare('UPDATE user SET inviteToken = ?, inviteExpiresAt = ?, updatedAt = ? WHERE id = ?')
             .bind(inviteTokenHash, expiresMs, nowMs, userId),
-          env.DB.prepare("DELETE FROM account WHERE userId = ? AND providerId = 'credential'").bind(userId),
+          // Revoke all login methods (password, OAuth accounts, passkeys) and active sessions on invite reset
+          env.DB.prepare('DELETE FROM account WHERE userId = ?').bind(userId),
+          env.DB.prepare('DELETE FROM passkey WHERE userId = ?').bind(userId),
           env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(userId)
         ]);
 
@@ -2209,10 +2317,16 @@ export default {
         }
       }
 
-      // 13. Records: Delete By Category (Admin only)
+      // 13. Records: Delete By Category (Admin only + explicit confirmation header required)
       if (path.startsWith('/api/records/category/') && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to delete category records' }), { status: 403, headers: corsHeaders });
+        }
+        if (request.headers.get('X-Confirm-Destructive') !== 'true') {
+          return new Response(
+            JSON.stringify({ error: 'Confirmation required: include X-Confirm-Destructive: true header for category deletion' }),
+            { status: 400, headers: corsHeaders }
+          );
         }
         const category = decodeURIComponent(path.split('/api/records/category/')[1] || '');
         if (!category) {

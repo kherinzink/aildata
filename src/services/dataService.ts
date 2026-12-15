@@ -954,7 +954,10 @@ export async function clearDatabase(scope: 'all' | 'staging' | 'relational' = 'a
 }
 
 export async function deleteCategoryRecords(category: string, scope: 'staging' | 'relational' | 'all' = 'all'): Promise<void> {
-  const res = await apiFetch(`${API_URL}/api/records/category/${encodeURIComponent(category)}?scope=${encodeURIComponent(scope)}`, { method: 'DELETE' });
+  const res = await apiFetch(`${API_URL}/api/records/category/${encodeURIComponent(category)}?scope=${encodeURIComponent(scope)}`, {
+    method: 'DELETE',
+    headers: { 'X-Confirm-Destructive': 'true' }
+  });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error || 'Failed to delete category records via Cloudflare D1 API');
