@@ -1749,6 +1749,9 @@ export default {
         const totalCharges = (await env.DB.prepare('SELECT COUNT(*) as c FROM charges').first<{ c: number }>())?.c ?? 0;
         const totalLegal = (await env.DB.prepare('SELECT COUNT(*) as c FROM legal_proceedings').first<{ c: number }>())?.c ?? 0;
         const totalCorrespondence = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence').first<{ c: number }>())?.c ?? 0;
+        const totalFacilities = (await env.DB.prepare('SELECT COUNT(*) as c FROM facilities').first<{ c: number }>())?.c ?? 0;
+        const totalAgencies = (await env.DB.prepare('SELECT COUNT(*) as c FROM agencies').first<{ c: number }>())?.c ?? 0;
+        const totalHabeas = (await env.DB.prepare('SELECT COUNT(*) as c FROM habeas').first<{ c: number }>())?.c ?? 0;
 
         // Custody status as of `asOf`
         const activeCustody = (await env.DB.prepare(`
@@ -2007,7 +2010,10 @@ export default {
             detentions: totalDetentions,
             charges: totalCharges,
             legal_proceedings: totalLegal,
-            correspondence: totalCorrespondence
+            correspondence: totalCorrespondence,
+            facilities: totalFacilities,
+            agencies: totalAgencies,
+            habeas: totalHabeas
           },
           currentCount: activeCustody,
           releasedCount: releasedCustody,

@@ -1303,7 +1303,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   </View>
 
                   {/* Active Custody Census Line Chart */}
-                  <View style={[styles.subCard, { marginBottom: 14 }]}>
+                  <View style={[styles.subCard, styles.subCardStacked, { marginBottom: 14 }]}>
                     <View style={styles.sectionHeader}>
                       <Text style={styles.subCardTitle}>📈 Active Custody Census Over Time</Text>
                       {timeSeries.sourceBreakdown.rollupBuckets > 0 && (
@@ -1316,7 +1316,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   </View>
 
                   {/* Bookings vs. Departures Net-Flow Table */}
-                  <View style={[styles.subCard, { marginBottom: 14 }]}>
+                  <View style={[styles.subCard, styles.subCardStacked, { marginBottom: 14 }]}>
                     <View style={styles.sectionHeader}>
                       <Text style={styles.subCardTitle}>🔄 Bookings vs. Departures (Net Flow by {tsGranularity})</Text>
                       <View style={styles.splitLegendRow}>
@@ -1415,7 +1415,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               )}
 
               {/* Period-over-Period Comparison Card */}
-              <View style={styles.subCard}>
+              <View style={[styles.subCard, styles.subCardStacked]}>
                 <View style={styles.sectionHeader}>
                   <View>
                     <Text style={styles.subCardTitle}>⚖️ Period-over-Period Comparison</Text>
@@ -2069,6 +2069,16 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
+  },
+  // For subCards stacked vertically in a column: size to content instead of
+  // flex:1 (zero basis), so tall content can't overflow the parent card.
+  subCardStacked: {
+    flexGrow: 0,
+    flexShrink: 0,
+    flexBasis: 'auto',
+    minWidth: 0,
+    alignSelf: 'stretch',
+    overflow: 'hidden',
   },
   subCardTitle: {
     fontSize: 13,

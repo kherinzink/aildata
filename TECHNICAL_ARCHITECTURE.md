@@ -112,7 +112,7 @@ To balance historical data retention with privacy and storage efficiency:
 | `GET /api/detainees` | Viewer | Returns paginated normalized subjects (`limit` 1..1000) joined with latest detention summary |
 | `GET /api/detainees/:id` | Viewer | Returns full master-detail relational profile |
 | `PATCH /api/detainees/:id` | **Analyst** | Updates detainee, stay-owned detention/charges, correspondence, and stay-scoped legal/habeas fields |
-| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live entity counts |
+| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
 | `GET /api/analytics/options` | **Analyst** | Returns distinct filter dropdown values for the Advanced Analytics tab |
 | `POST /api/analytics/summary` | **Analyst** | Computes filtered cohort summary, allowlisted cross-tab pivot, LOS percentiles, facility flows, and legal/charge/habeas breakdowns |
 | `POST /api/analytics/drilldown` | **Analyst** | Returns paginated detainee/detention rows for a clicked analytics slice |

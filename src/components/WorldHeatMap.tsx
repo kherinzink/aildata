@@ -44,11 +44,39 @@ const COUNTRY_ALIASES: Record<string, string[]> = {
   'trinidad and tobago': ['trinidad', 'trinidad & tobago', 't&t'],
 };
 
+// 8-step red ramp (pale pink -> near-black maroon) for wide contrast.
+const HEAT_SHADES = ['#fee2e2', '#fecaca', '#fca5a5', '#f87171', '#ef4444', '#dc2626', '#b91c1c', '#7f1d1d'];
+const NO_DATA_COLOR = '#f1f5f9';
+
+// Square-root scaling spreads the shades so one dominant country doesn't push every other
+// country into the lightest band.
+function heatBandIndex(count: number, max: number): number {
+  const ratio = Math.min(Math.max(count / Math.max(max, 1), 0), 1);
+  return Math.min(HEAT_SHADES.length - 1, Math.floor(Math.sqrt(ratio) * HEAT_SHADES.length));
+}
+
+// Count range covered by each shade for the legend (empty bands are omitted).
+function buildLegendBands(max: number): { color: string; label: string }[] {
+  const ranges: { lo: number; hi: number }[] = HEAT_SHADES.map(() => ({ lo: Infinity, hi: -Infinity }));
+  for (let c = 1; c <= max; c++) {
+    const r = ranges[heatBandIndex(c, max)];
+    if (c < r.lo) r.lo = c;
+    if (c > r.hi) r.hi = c;
+  }
+  const bands: { color: string; label: string }[] = [];
+  ranges.forEach((r, i) => {
+    if (r.hi < r.lo) return;
+    bands.push({ color: HEAT_SHADES[i], label: r.lo === r.hi ? `${r.lo}` : `${r.lo}–${r.hi}` });
+  });
+  return bands;
+}
+
 export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCount }: WorldHeatMapProps) {
   const mapRef = useRef<any>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const [selectedCountry, setSelectedCountry] = useState<CountryDataPoint | null>(null);
   const [loadingMap, setLoadingMap] = useState<boolean>(true);
+  const [legendMax, setLegendMax] = useState<number>(0);
 
   // Merge any duplicate/case-variant country entries by summing counts rather than overwriting
   const dataMap = new Map<string, { country: string; count: number }>();
@@ -125,14 +153,12 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
         }
       }
 
+      const anyMapped = (geojson.features || []).some((f: any) => !!matchCountryData(f));
+      setLegendMax(anyMapped ? maxMappedCount : 0);
+
       const getHeatColor = (count: number) => {
-        if (!count || count === 0) return '#f1f5f9'; // Light slate land for countries with 0 data
-        const ratio = count / maxMappedCount;
-        if (ratio > 0.75) return '#7f1d1d'; // Deep Crimson
-        if (ratio > 0.5) return '#b91c1c';  // Dark Red
-        if (ratio > 0.25) return '#dc2626'; // Medium Red
-        if (ratio > 0.1) return '#f87171';  // Light Red
-        return '#fca5a5';                   // Soft Red Tint
+        if (!count || count === 0) return NO_DATA_COLOR; // Light slate land for countries with 0 data
+        return HEAT_SHADES[heatBandIndex(count, maxMappedCount)];
       };
 
       if (mapContainerRef.current && !mapRef.current) {
@@ -166,6 +192,18 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
           onEachFeature: (feature: any, layer: any) => {
             const displayName = feature.properties?.ADMIN || feature.properties?.name || 'Unknown';
             const matched = matchCountryData(feature);
+
+            // Hover tooltip (follows the cursor) with country name and detainee count
+            const tip = document.createElement('div');
+            const nameEl = document.createElement('strong');
+            nameEl.textContent = matched ? matched.country : displayName;
+            const detailEl = document.createElement('div');
+            detailEl.textContent = matched
+              ? `${matched.count} detainee${matched.count === 1 ? '' : 's'} (${matched.percentage}% of ${scopeLabel})`
+              : '0 detainees';
+            tip.appendChild(nameEl);
+            tip.appendChild(detailEl);
+            layer.bindTooltip(tip, { sticky: true, direction: 'top', opacity: 0.95 });
 
             layer.on({
               mouseover: (e: any) => {
@@ -227,12 +265,18 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
       {/* Footer Legend & Selection Details */}
       <View style={styles.footerRow}>
         <View style={styles.legendContainer}>
-          <Text style={styles.legendTitle}>Custody Density:</Text>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <span style={{ width: '12px', height: '12px', backgroundColor: '#fca5a5', borderRadius: '2px', display: 'inline-block' }}></span>
-            <span style={{ fontSize: '11px', color: '#64748b' }}>Low</span>
-            <span style={{ width: '12px', height: '12px', backgroundColor: '#b91c1c', borderRadius: '2px', display: 'inline-block', marginLeft: '6px' }}></span>
-            <span style={{ fontSize: '11px', color: '#64748b' }}>High</span>
+          <Text style={styles.legendTitle}>Custody Density (detainees per country):</Text>
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <span style={{ width: '14px', height: '12px', backgroundColor: NO_DATA_COLOR, border: '1px solid #cbd5e1', borderRadius: '2px', display: 'inline-block' }}></span>
+              <span style={{ fontSize: '11px', color: '#64748b' }}>0</span>
+            </div>
+            {buildLegendBands(legendMax).map(b => (
+              <div key={b.color} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                <span style={{ width: '14px', height: '12px', backgroundColor: b.color, borderRadius: '2px', display: 'inline-block' }}></span>
+                <span style={{ fontSize: '11px', color: '#64748b' }}>{b.label}</span>
+              </div>
+            ))}
           </div>
         </View>
 
@@ -292,6 +336,8 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   footerRow: {
+    flexWrap: 'wrap',
+    gap: 8,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -299,6 +345,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   legendContainer: {
+    flexWrap: 'wrap',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,

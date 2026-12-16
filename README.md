@@ -19,12 +19,13 @@
   - **10-Minute Step-Up Re-Authentication & Hashed Fragment Invites:** High-risk admin mutations (database reset, category deletion, creating/inviting/promoting/demoting/suspending an `admin`, user deletion, and credential/password resets) enforce a 10-minute session freshness window with in-place verification (`POST /api/auth/step-up`). Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; passwords use Web Crypto PBKDF2-SHA256 (100k iterations) with Better Auth D1 rate limiting.
 - **🛡️ Strict Role-Based Access Control (RBAC):**
   - **Admin:** Full access via the **🛡️ Admin** tab — invite/manage users, view immutable audit logs with before/after diffs, execute 1-year retention purges, and run scoped staging/relational deletions.
-  - **Analyst:** Access to **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), inline editing in **📊 Spreadsheet Grid**, raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
+  - **Analyst:** Access to **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), cell editing in **📊 Spreadsheet Grid** (centered large-text editor modal), raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
   - **Viewer:** Read-only access to **📈 Dashboard** (with point-in-time `asOf` cutoff and `Current (In Custody)` / `All` card toggles) and **📊 Spreadsheet Grid** (normalized detainee profiles & detail modal).
 - **📊 Deterministic Relational Normalization & Formula Sanitization:**
   - Client-side header scanner (`xlsx@0.20.3`) detects headers across rows `0..4` and strips `=TODAY()` departure formulas as active custody.
   - Worker pipeline populates raw staging (`dynamic_records`) alongside normalized relational tables (`detainees`, `facilities`, `agencies`, `habeas`, `detentions`, `charges`, `legal_proceedings`, `correspondence`), sanitizing Excel cross-sheet errors (`#REF!`, `#N/A`, `"Unclear: ..."`, `0`, `FALSE`), facility match suffixes (`A#match w/...`), A-number/prompt placeholders, and computing `days_in_gcj` and `day_wait` (`Departure Date − Decision Date`) dynamically in SQL.
 - **🔬 Advanced Analytics & Historical Census:**
+  - **UI notes:** The Admin tab's *Normalized Relational Entities* card shows live counts for every relational table (including lookup tables `facilities`, `agencies`, `habeas`). Spreadsheet cells open a centered multiline editor modal (Ctrl/Cmd+Enter saves, Esc cancels); derived columns (`Days in GCJ`, `Day Wait`, `Returned?`) are read-only. The Dashboard world heat map uses an 8-step red ramp on a square-root scale with a data-driven legend of count ranges and hover tooltips (country, detainee count, share).
   - Analyst/Admin workbench offering cohort filters, allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, facility transfer flows, legal/charge/habeas outcomes, audit-logged drill-downs, and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
 - **🧹 Automated 1-Year Retention Lifecycle:**
   - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` and purges departed detentions older than 365 days, cascading to orphaned charges, legal proceedings, `habeas` notes, correspondence, and detainees.
@@ -115,7 +116,7 @@ aildata/
 | `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
 | `GET /api/detainees` | Viewer | Returns paginated normalized detainees (`limit` `1..1000`) with latest stay, computed `days_in_gcj`/`day_wait`, and `loc_note` |
 | `GET /api/detainees/:id` | Viewer | Returns full master-detail relational profile |
-| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD`) and live entity counts |
+| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD`) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
 | `GET /api/records` | **Analyst** | Returns paginated raw staging snapshots (`limit` `1..500`, optional `?category=`) |
 | `PATCH /api/detainees/:id` | **Analyst** | Updates detainee, stay-owned detention/charges, correspondence (`penpal`/`loc_note`), and stay-scoped legal/habeas fields |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (up to 50,000 rows / 100 MB) |

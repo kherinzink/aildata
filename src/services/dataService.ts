@@ -87,6 +87,9 @@ export interface DashboardStats {
     charges: number;
     legal_proceedings: number;
     correspondence: number;
+    facilities: number;
+    agencies: number;
+    habeas: number;
   };
   currentCount: number;
   releasedCount: number;

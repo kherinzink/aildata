@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform } from 'react-native';
+import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView } from 'react-native';
 import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
@@ -542,7 +542,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       {/* Inline Editing Hint Bar */}
       <View style={styles.inlineEditHintBar}>
         <Text style={styles.inlineEditHintText}>
-          💡 Click any cell (or ✎) to edit in-place. Press <Text style={{ fontWeight: 'bold' }}>Enter</Text> or <Text style={{ fontWeight: 'bold' }}>✓</Text> to save. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> for full history.
+          💡 Click any cell (or ✎) to open the editor. Press <Text style={{ fontWeight: 'bold' }}>Ctrl/Cmd+Enter</Text> or <Text style={{ fontWeight: 'bold' }}>Save</Text> to save. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> for full history.
         </Text>
         {toastMessage && (
           <View style={styles.toastBadge}>
@@ -591,41 +591,6 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                     const val = String(row[col] ?? '');
                     const colWidth = getColumnWidth(col);
 
-                    if (isEditing) {
-                      const isDate = isDateColumn(col);
-                      return (
-                        <View key={col} style={[styles.cell, styles.dataCell, styles.editingCellContainer, { width: colWidth }]}>
-                          <TextInput
-                            style={[styles.inlineInput, isDate && styles.inlineDateInput]}
-                            value={editingCell.value}
-                            onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
-                            onSubmitEditing={handleSaveCell}
-                            placeholder={isDate ? 'YYYY-MM-DD' : undefined}
-                            placeholderTextColor="#94a3b8"
-                            autoFocus
-                            selectTextOnFocus
-                          />
-                          {isDate && (
-                            <TouchableOpacity
-                              style={styles.cellCalendarBtn}
-                              onPress={() => setCellDatePickerVisible(true)}
-                              accessibilityLabel="Open calendar date picker"
-                            >
-                              <Text style={styles.cellCalendarIcon}>📅</Text>
-                            </TouchableOpacity>
-                          )}
-                          <View style={styles.inlineActions}>
-                            <TouchableOpacity style={styles.saveActionBtn} onPress={handleSaveCell} accessibilityLabel="Save">
-                              <Text style={styles.saveActionText}>✓</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity style={styles.cancelActionBtn} onPress={handleCancelCell} accessibilityLabel="Cancel">
-                              <Text style={styles.cancelActionText}>✕</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      );
-                    }
-
                     if (READ_ONLY_COLUMNS.has(col)) {
                       return (
                         <TouchableOpacity
@@ -648,6 +613,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                           styles.cell,
                           styles.dataCell,
                           styles.editableCell,
+                          isEditing && styles.activeEditCell,
                           { width: colWidth }
                         ]}
                         onPress={() => handleCellClick(row, col, val)}
@@ -717,6 +683,60 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         detainee={selectedDetainee}
         onDetaineeUpdated={loadNormalizedDetainees}
       />
+
+      {/* Centered Cell Editor Modal (consistent location, room for large text) */}
+      <Modal
+        visible={!!editingCell}
+        transparent
+        animationType="fade"
+        onRequestClose={handleCancelCell}
+      >
+        <KeyboardAvoidingView
+          style={styles.editorBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.editorDialog}>
+            <Text style={styles.editorTitle}>Edit {editingCell?.field}</Text>
+            <TextInput
+              style={[styles.editorInput, editingCell && isDateColumn(editingCell.field) && styles.inlineDateInput]}
+              value={editingCell?.value ?? ''}
+              onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
+              placeholder={editingCell && isDateColumn(editingCell.field) ? 'YYYY-MM-DD' : undefined}
+              placeholderTextColor="#94a3b8"
+              multiline
+              textAlignVertical="top"
+              autoFocus
+              onKeyPress={(e: any) => {
+                const ne = e?.nativeEvent;
+                if (Platform.OS === 'web' && ne?.key === 'Enter' && (ne.ctrlKey || ne.metaKey)) {
+                  e.preventDefault?.();
+                  handleSaveCell();
+                } else if (Platform.OS === 'web' && ne?.key === 'Escape') {
+                  handleCancelCell();
+                }
+              }}
+            />
+            <View style={styles.editorFooter}>
+              <Text style={styles.editorCount}>
+                {(editingCell?.value ?? '').length} chars · Ctrl/Cmd+Enter to save
+              </Text>
+              <View style={styles.editorButtons}>
+                {editingCell && isDateColumn(editingCell.field) && (
+                  <TouchableOpacity style={styles.editorCalendarBtn} onPress={() => setCellDatePickerVisible(true)} accessibilityLabel="Open calendar date picker">
+                    <Text style={styles.cellCalendarIcon}>📅</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={styles.editorCancelBtn} onPress={handleCancelCell} accessibilityLabel="Cancel">
+                  <Text style={styles.editorCancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.editorSaveBtn} onPress={handleSaveCell} accessibilityLabel="Save">
+                  <Text style={styles.editorSaveText}>Save</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* DatePicker Modal for Inline Cell Editing */}
       <DatePickerModal
@@ -965,6 +985,88 @@ const styles = StyleSheet.create({
     color: '#94a3b8',
     marginLeft: 6,
     opacity: 0.6,
+  },
+  activeEditCell: {
+    backgroundColor: '#eff6ff',
+    borderWidth: 2,
+    borderColor: '#2563eb',
+    borderRadius: 4,
+  },
+  editorBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+  },
+  editorDialog: {
+    width: '100%',
+    maxWidth: 720,
+    maxHeight: '90%',
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    padding: 16,
+  },
+  editorTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0f172a',
+    marginBottom: 10,
+  },
+  editorInput: {
+    minHeight: 220,
+    maxHeight: 460,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 14,
+    color: '#0f172a',
+  },
+  editorFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  editorCount: {
+    fontSize: 12,
+    color: '#64748b',
+  },
+  editorButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  editorCalendarBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    backgroundColor: '#eff6ff',
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  editorCancelBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    backgroundColor: '#e2e8f0',
+    borderRadius: 6,
+  },
+  editorCancelText: {
+    color: '#334155',
+    fontWeight: '600',
+  },
+  editorSaveBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 18,
+    backgroundColor: '#2563eb',
+    borderRadius: 6,
+  },
+  editorSaveText: {
+    color: '#ffffff',
+    fontWeight: '700',
   },
   editingCellContainer: {
     backgroundColor: '#ffffff',

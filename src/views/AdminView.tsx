@@ -1623,6 +1623,21 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                 correspondence: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.correspondence ?? '-'}</Text>
               </Text>
             </View>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                facilities: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.facilities ?? '-'}</Text>
+              </Text>
+            </View>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                agencies: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.agencies ?? '-'}</Text>
+              </Text>
+            </View>
+            <View style={styles.entityTableBadge}>
+              <Text style={styles.entityTableBadgeText}>
+                habeas: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.habeas ?? '-'}</Text>
+              </Text>
+            </View>
           </View>
         )}
       </View>
