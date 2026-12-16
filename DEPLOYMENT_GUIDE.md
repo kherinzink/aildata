@@ -41,18 +41,13 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
 > **Do NOT set `ALLOW_LOCALHOST_CORS`** in production. Keep `ALLOW_LOCALHOST_CORS=true` strictly inside your local gitignored `.dev.vars` (see `.dev.vars.example`).
 
 ### Step 3: Initialize or Migrate the Remote D1 Database
-- **Fresh D1 database:** Execute the consolidated schema:
+- **Fresh D1 database:** Execute the consolidated schema (includes all tables, indexes, triggers, and Better Auth schema through `0017`):
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
   ```
-- **Existing D1 database:** Apply pending incremental migrations from `migrations/` in order (`0012` through `0017`):
+- **Existing D1 database:** Check applied migrations (`npx wrangler d1 execute aildata-db --remote --command="SELECT migration_name FROM schema_migrations ORDER BY migration_name;"`) and run any pending files in `migrations/` (`0002_indexes_and_lifecycle.sql` through `0017_session_step_up.sql`) in numeric order:
   ```bash
-  npx wrangler d1 execute aildata-db --remote --file=./migrations/0012_audit_log_immutability.sql
-  npx wrangler d1 execute aildata-db --remote --file=./migrations/0013_better_auth.sql
-  npx wrangler d1 execute aildata-db --remote --file=./migrations/0014_cleanup_legacy_auth.sql
-  npx wrangler d1 execute aildata-db --remote --file=./migrations/0015_search_performance_indexes.sql
-  npx wrangler d1 execute aildata-db --remote --file=./migrations/0016_correspondence_history.sql
-  npx wrangler d1 execute aildata-db --remote --file=./migrations/0017_session_step_up.sql
+  npx wrangler d1 execute aildata-db --remote --file=./migrations/<next_migration>.sql
   ```
 
 ### Step 4: Deploy the Worker API Live

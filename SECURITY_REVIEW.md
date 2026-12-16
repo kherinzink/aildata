@@ -79,15 +79,9 @@ To ensure accountability, compliance, and non-repudiation, an immutable audit lo
   npx wrangler secret put GOOGLE_CLIENT_SECRET
   ```
 - The Pages `API_WORKER` → `aildata` Service Binding is declared in code and applied automatically by `./scripts/deploy_pages.sh` (also called by `./scripts/deploy_prod.sh`); no dashboard step is required.
-- Apply incremental migrations to remote D1 in order (`0012` through `0017`, all applied to production `aildata-db`):
-  ```bash
-  npx wrangler d1 execute aildata-db --remote --file=migrations/0012_audit_log_immutability.sql
-  npx wrangler d1 execute aildata-db --remote --file=migrations/0013_better_auth.sql
-  npx wrangler d1 execute aildata-db --remote --file=migrations/0014_cleanup_legacy_auth.sql
-  npx wrangler d1 execute aildata-db --remote --file=migrations/0015_search_performance_indexes.sql
-  npx wrangler d1 execute aildata-db --remote --file=migrations/0016_correspondence_history.sql
-  npx wrangler d1 execute aildata-db --remote --file=migrations/0017_session_step_up.sql
-  ```
+- **D1 Schema & Migrations:**
+  - *Fresh database:* Initialize with the consolidated schema `src/database/d1_schema.sql` (includes all tables, indexes, triggers, and Better Auth schema through `0017`).
+  - *Upgrading an existing database:* Inspect `SELECT migration_name FROM schema_migrations;` and apply any pending files from `migrations/` (`0002_indexes_and_lifecycle.sql` through `0017_session_step_up.sql`) in numeric order. All migrations `0002`–`0017` are currently applied to production `aildata-db`.
 - **Do NOT set `ALLOW_LOCALHOST_CORS`** in production `wrangler.toml` or Cloudflare Dashboard variables; keep it exclusively in local gitignored `.dev.vars`.
 
 ### 2. Cloudflare WAF Rate Limiting & Edge Settings
