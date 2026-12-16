@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { authClient, isWebAuthnSupported } from '../services/authClient';
 import { AuthUser } from '../services/dataService';
+import { QrCodeSvg } from './QrCodeSvg';
 
 interface AccountSecurityModalProps {
   visible: boolean;
@@ -322,10 +323,71 @@ export function AccountSecurityModal({
               <ActivityIndicator size="large" color="#2563eb" style={{ marginVertical: 24 }} />
             ) : (
               <>
-                {/* 1. TOTP 2FA Section */}
+                {/* 1. Passkeys (WebAuthn) Section — Fastest 1-Click Option (No Phone / No Copy-Paste) */}
                 <View style={styles.section}>
                   <View style={styles.sectionHeader}>
-                    <Text style={styles.sectionTitle}>Authenticator App (2FA / TOTP)</Text>
+                    <Text style={styles.sectionTitle}>Option 1: Passkey (Fastest — 1 Click)</Text>
+                    <View style={[styles.pill, passkeys.length > 0 ? styles.pillBlue : styles.pillSlate]}>
+                      <Text style={[styles.pillText, passkeys.length > 0 ? styles.pillBlueText : styles.pillSlateText]}>
+                        {passkeys.length} REGISTERED
+                      </Text>
+                    </View>
+                  </View>
+                  <Text style={styles.helperText}>
+                    Works right on your laptop or phone (Touch ID, Face ID, Windows Hello, password manager, or YubiKey) — no authenticator app or copy-pasting required.
+                  </Text>
+
+                  {passkeys.map(pk => (
+                    <View key={pk.id} style={styles.listRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.listRowTitle}>🔑 {pk.name || 'Unnamed Passkey'}</Text>
+                        <Text style={styles.listRowMeta}>
+                          {pk.deviceType || 'Passkey'}
+                          {pk.createdAt ? ` • Added ${new Date(pk.createdAt).toLocaleDateString()}` : ''}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.smallDangerBtn}
+                        onPress={() => handleDeletePasskey(pk.id)}
+                        disabled={passkeyBusy}
+                      >
+                        <Text style={styles.smallDangerBtnText}>Remove</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+
+                  {webAuthnAvailable ? (
+                    <View style={styles.addRow}>
+                      <TextInput
+                        style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                        placeholder="Passkey label (e.g. Laptop Touch ID)"
+                        placeholderTextColor="#94a3b8"
+                        value={newPasskeyName}
+                        onChangeText={setNewPasskeyName}
+                      />
+                      <TouchableOpacity
+                        style={styles.secondaryActionBtn}
+                        onPress={handleAddPasskey}
+                        disabled={passkeyBusy}
+                      >
+                        {passkeyBusy ? (
+                          <ActivityIndicator color="#fff" size="small" />
+                        ) : (
+                          <Text style={styles.secondaryActionBtnText}>+ Add Passkey</Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <Text style={styles.mutedNote}>
+                      Passkey registration requires a WebAuthn-capable browser.
+                    </Text>
+                  )}
+                </View>
+
+                {/* 2. TOTP 2FA Section — Offline Scannable QR Code + Manual Fallback */}
+                <View style={styles.section}>
+                  <View style={styles.sectionHeader}>
+                    <Text style={styles.sectionTitle}>Option 2: Authenticator App (2FA / TOTP)</Text>
                     <View style={[styles.pill, twoFactorEnabled ? styles.pillGreen : styles.pillSlate]}>
                       <Text style={[styles.pillText, twoFactorEnabled ? styles.pillGreenText : styles.pillSlateText]}>
                         {twoFactorEnabled ? '✓ ENABLED' : 'OFF'}
@@ -336,7 +398,7 @@ export function AccountSecurityModal({
                   {!twoFactorEnabled && !setupUri && (
                     <>
                       <Text style={styles.helperText}>
-                        Protect your account with a 6-digit TOTP authenticator app (Google Authenticator, 1Password, Authy, Bitwarden).
+                        Works with any standard 6-digit TOTP app on desktop or phone — Apple Passwords, Bitwarden, 1Password, Microsoft Authenticator, Authy, Google Authenticator, etc. (no Google account needed).
                       </Text>
                       <TextInput
                         style={styles.input}
@@ -354,7 +416,7 @@ export function AccountSecurityModal({
                         {totpBusy ? (
                           <ActivityIndicator color="#fff" size="small" />
                         ) : (
-                          <Text style={styles.primaryBtnText}>Set Up Two-Factor Authentication</Text>
+                          <Text style={styles.primaryBtnText}>Set Up Authenticator App (QR Code)</Text>
                         )}
                       </TouchableOpacity>
                     </>
@@ -362,9 +424,15 @@ export function AccountSecurityModal({
 
                   {!twoFactorEnabled && setupUri && (
                     <View style={styles.setupBox}>
-                      <Text style={styles.setupStepTitle}>Step 1: Add Setup Key to Authenticator App</Text>
+                      <Text style={styles.setupStepTitle}>Step 1: Scan QR Code (or Copy Manual Key)</Text>
                       <Text style={styles.helperText}>
-                        Enter this manual secret key in your authenticator app (Account: {user?.email}, Issuer: Aildata):
+                        Scan this locally-generated QR code with any authenticator app or password manager:
+                      </Text>
+                      <View style={styles.qrWrapper}>
+                        <QrCodeSvg value={setupUri} size={196} />
+                      </View>
+                      <Text style={[styles.helperText, { marginTop: 8, marginBottom: 4 }]}>
+                        Can't scan? Enter this manual secret key (Account: {user?.email}, Issuer: Aildata):
                       </Text>
                       <View style={styles.codeBox}>
                         <Text selectable style={styles.monoCode}>{totpSecret || setupUri}</Text>
@@ -458,67 +526,6 @@ export function AccountSecurityModal({
                         )}
                       </TouchableOpacity>
                     </>
-                  )}
-                </View>
-
-                {/* 2. Passkeys (WebAuthn) Section */}
-                <View style={styles.section}>
-                  <View style={styles.sectionHeader}>
-                    <Text style={styles.sectionTitle}>Passkeys (Hardware Key / Biometrics)</Text>
-                    <View style={[styles.pill, passkeys.length > 0 ? styles.pillBlue : styles.pillSlate]}>
-                      <Text style={[styles.pillText, passkeys.length > 0 ? styles.pillBlueText : styles.pillSlateText]}>
-                        {passkeys.length} REGISTERED
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={styles.helperText}>
-                    Sign in passwordlessly with Face ID, Touch ID, Windows Hello, or a YubiKey. Passkeys are phishing-resistant and bound to this origin.
-                  </Text>
-
-                  {passkeys.map(pk => (
-                    <View key={pk.id} style={styles.listRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.listRowTitle}>🔑 {pk.name || 'Unnamed Passkey'}</Text>
-                        <Text style={styles.listRowMeta}>
-                          {pk.deviceType || 'Passkey'}
-                          {pk.createdAt ? ` • Added ${new Date(pk.createdAt).toLocaleDateString()}` : ''}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        style={styles.smallDangerBtn}
-                        onPress={() => handleDeletePasskey(pk.id)}
-                        disabled={passkeyBusy}
-                      >
-                        <Text style={styles.smallDangerBtnText}>Remove</Text>
-                      </TouchableOpacity>
-                    </View>
-                  ))}
-
-                  {webAuthnAvailable ? (
-                    <View style={styles.addRow}>
-                      <TextInput
-                        style={[styles.input, { flex: 1, marginBottom: 0 }]}
-                        placeholder="Passkey label (e.g. MacBook Touch ID)"
-                        placeholderTextColor="#94a3b8"
-                        value={newPasskeyName}
-                        onChangeText={setNewPasskeyName}
-                      />
-                      <TouchableOpacity
-                        style={styles.secondaryActionBtn}
-                        onPress={handleAddPasskey}
-                        disabled={passkeyBusy}
-                      >
-                        {passkeyBusy ? (
-                          <ActivityIndicator color="#fff" size="small" />
-                        ) : (
-                          <Text style={styles.secondaryActionBtnText}>+ Add Passkey</Text>
-                        )}
-                      </TouchableOpacity>
-                    </View>
-                  ) : (
-                    <Text style={styles.mutedNote}>
-                      Passkey registration requires a WebAuthn-capable browser.
-                    </Text>
                   )}
                 </View>
 
@@ -852,5 +859,10 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: '#991b1b',
+  },
+  qrWrapper: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 10,
   },
 });

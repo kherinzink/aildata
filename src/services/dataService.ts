@@ -334,8 +334,8 @@ export async function inviteUser(email: string, role: string = 'viewer'): Promis
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: email.toLowerCase().trim(), role })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to create invitation link');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to create invitation link');
   return data;
 }
 
@@ -370,8 +370,8 @@ export async function registerUser(email: string, password: string, role: string
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: email.toLowerCase().trim(), password, role })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Registration failed');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Registration failed');
   return data;
 }
 
@@ -524,8 +524,8 @@ export async function updateUserStatus(userId: string, status: 'active' | 'suspe
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to update user status');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update user status');
   return data.user;
 }
 

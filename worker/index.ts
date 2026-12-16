@@ -360,6 +360,10 @@ export default {
 
         const cleanEmail = email.toLowerCase().trim();
         const assignedRole = (role === 'admin' || role === 'analyst') ? role : 'viewer';
+        if (assignedRole === 'admin') {
+          const stepUpErr = requireStepUpResponse(caller, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
         const userId = `usr_${crypto.randomUUID()}`;
         const accountId = `acc_${crypto.randomUUID()}`;
         const nowMs = Date.now();
@@ -671,6 +675,10 @@ export default {
         }
 
         const assignedRole = (role === 'admin' || role === 'analyst') ? role : 'viewer';
+        if (assignedRole === 'admin') {
+          const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
         const cleanEmail = email.toLowerCase().trim();
 
         const existing: any = await env.DB.prepare(
@@ -868,6 +876,11 @@ export default {
         const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        if (targetUser.role === 'admin') {
+          const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+          if (stepUpErr) return stepUpErr;
         }
 
         if (targetUser.id === authUser.id && newStatus === 'suspended') {

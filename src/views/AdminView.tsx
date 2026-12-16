@@ -481,7 +481,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       setInviteEmail('');
       await loadUsers(true);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to generate invitation link.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Invite administrator ${inviteEmail.trim()}`, handleInviteUser);
+      } else {
+        setErrorMessage(err.message || 'Failed to generate invitation link.');
+      }
     } finally {
       setInviteLoading(false);
     }
@@ -517,7 +521,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       setSuccessMessage(`Account directly provisioned for ${directEmail.trim()}.`);
       await loadUsers(true);
     } catch (err: any) {
-      Alert.alert('Provisioning Failed', err.message || 'Failed to create user account.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Provision administrator ${directEmail.trim()}`, handleDirectProvision);
+      } else {
+        Alert.alert('Provisioning Failed', err.message || 'Failed to create user account.');
+      }
     } finally {
       setDirectLoading(false);
     }
@@ -554,18 +562,25 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       if (!confirmed) return;
     }
 
-    setBusy(user.id, 'status');
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    try {
-      await updateUserStatus(user.id, nextStatus);
-      setSuccessMessage(`Account ${user.email} is now ${nextStatus.toUpperCase()}.`);
-      await loadUsers(true);
-    } catch (err: any) {
-      setErrorMessage(err.message || `Failed to ${actionLabel.toLowerCase()} user.`);
-    } finally {
-      setBusy(user.id, null);
-    }
+    const executeStatusChange = async () => {
+      setBusy(user.id, 'status');
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      try {
+        await updateUserStatus(user.id, nextStatus);
+        setSuccessMessage(`Account ${user.email} is now ${nextStatus.toUpperCase()}.`);
+        await loadUsers(true);
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`${actionLabel} administrator ${user.email}`, executeStatusChange);
+        } else {
+          setErrorMessage(err.message || `Failed to ${actionLabel.toLowerCase()} user.`);
+        }
+      } finally {
+        setBusy(user.id, null);
+      }
+    };
+    await executeStatusChange();
   };
 
   // Unlock Account Handler
