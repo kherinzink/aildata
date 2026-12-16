@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
 import {
   loginUser,
-  registerUser,
   getSetupStatus,
   validateInvite,
   activateAccount,
@@ -18,7 +17,6 @@ interface AuthViewProps {
 }
 
 export function AuthView({ onLoginSuccess }: AuthViewProps) {
-  const [needsSetup, setNeedsSetup] = useState<boolean>(false);
   const [googleEnabled, setGoogleEnabled] = useState<boolean>(false);
   const [checkingSetup, setCheckingSetup] = useState<boolean>(true);
 
@@ -100,7 +98,6 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
     getSetupStatus()
       .then(res => {
         if (isMounted) {
-          setNeedsSetup(res.needsSetup);
           setGoogleEnabled(res.googleEnabled);
           setCheckingSetup(false);
         }
@@ -154,18 +151,13 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
 
     setLoading(true);
     try {
-      if (needsSetup) {
-        await registerUser(email, password, 'admin');
-        onLoginSuccess();
+      const result = await loginUser(email, password);
+      if (result.twoFactorRedirect) {
+        setRequiresTwoFactor(true);
+        setTwoFactorCode('');
+        setUseBackupCode(false);
       } else {
-        const result = await loginUser(email, password);
-        if (result.twoFactorRedirect) {
-          setRequiresTwoFactor(true);
-          setTwoFactorCode('');
-          setUseBackupCode(false);
-        } else {
-          onLoginSuccess();
-        }
+        onLoginSuccess();
       }
     } catch (err: any) {
       setError(err.message || 'Authentication failed');
@@ -387,24 +379,14 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
     );
   }
 
-  // 4. Standard Login / First-Time Admin Setup View
+  // 4. Standard Login View
   return (
     <ScrollView contentContainerStyle={styles.scrollContainer}>
       <View style={styles.card}>
         <Text style={styles.title}>Aildata Security Portal</Text>
         <Text style={styles.subtitle}>
-          {needsSetup
-            ? 'First-Time Setup: Create Initial Administrator Account'
-            : 'Sign in to access your secure workspace'}
+          Sign in to access your secure workspace
         </Text>
-
-        {needsSetup && (
-          <View style={styles.setupBanner}>
-            <Text style={styles.setupBannerText}>
-              🛡️ No administrator account detected. The first registered account is automatically granted root Administrator privileges.
-            </Text>
-          </View>
-        )}
 
         {error && <Text style={styles.errorText}>{error}</Text>}
 
@@ -438,13 +420,11 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           {loading ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={styles.buttonText}>
-              {needsSetup ? 'Create Administrator Account' : 'Sign In'}
-            </Text>
+            <Text style={styles.buttonText}>Sign In</Text>
           )}
         </TouchableOpacity>
 
-        {!needsSetup && (webAuthnAvailable || googleEnabled) && (
+        {(webAuthnAvailable || googleEnabled) && (
           <>
             <View style={styles.dividerRow}>
               <View style={styles.dividerLine} />

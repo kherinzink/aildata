@@ -94,10 +94,10 @@ aildata/
 
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
-| `GET /api/auth/setup-status` | Public | Returns `{ needsSetup, googleEnabled }` based on user count and OAuth configuration |
+| `GET /api/auth/setup-status` | Public | Returns `{ googleEnabled }` based on Google OAuth configuration |
 | `GET /api/auth/me` | Authenticated | Returns live authenticated user profile from `HttpOnly` Better Auth session cookie |
 | `/api/auth/*` (Better Auth) | Public / Session | Better Auth endpoints for email sign-in, sign-out, TOTP 2FA, Passkeys, Google OAuth, and session revocation |
-| `POST /api/auth/register` | **Admin** (or First Use) | Atomically provisions root admin during initial setup or direct admin account creation (min 8-char password) |
+| `POST /api/auth/register` | **Admin** | Direct admin-only account creation (min 8-char password); initial admin bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
 | `POST /api/auth/invite` | **Admin** | Generates a 7-day activation link (stored as SHA-256 hash; shared as `/#invite=...`) |
 | `GET /api/auth/invite/:token` | Public | Validates an invitation token (SHA-256 lookup) and returns pre-filled email and role |
 | `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |

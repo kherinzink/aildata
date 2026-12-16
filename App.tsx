@@ -57,11 +57,13 @@ export default function App() {
     }
   };
 
+  const mfaEnrolled = currentUser?.mfaEnrolled !== false;
+
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && mfaEnrolled) {
       loadData();
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, mfaEnrolled]);
 
   const handleLoginSuccess = async () => {
     await hydrateSession();
@@ -88,6 +90,23 @@ export default function App() {
       <SafeAreaView style={styles.container}>
         <StatusBar style="dark" />
         <AuthView onLoginSuccess={handleLoginSuccess} />
+      </SafeAreaView>
+    );
+  }
+
+  // Mandatory MFA gate across all roles (viewer, analyst, admin)
+  if (currentUser && currentUser.mfaEnrolled === false) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <StatusBar style="dark" />
+        <AccountSecurityModal
+          visible={true}
+          user={currentUser}
+          mandatoryEnrollment={true}
+          onClose={() => {}}
+          onSignOut={handleLogout}
+          onSecurityChanged={hydrateSession}
+        />
       </SafeAreaView>
     );
   }
@@ -224,7 +243,8 @@ export default function App() {
           <AdminView 
             currentUser={currentUser}
             storageMode={storageMode}
-            onDataChanged={loadData} 
+            onDataChanged={loadData}
+            onForceRelogin={handleLogout}
           />
         )}
         {activeTab === 'insert' && canModify && (

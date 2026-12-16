@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS session (
     ipAddress TEXT,
     userAgent TEXT,
     userId TEXT NOT NULL,
+    stepUpVerifiedAt INTEGER,
     FOREIGN KEY(userId) REFERENCES user(id) ON DELETE CASCADE
 );
 

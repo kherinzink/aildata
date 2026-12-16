@@ -28,7 +28,8 @@ export const session = sqliteTable('session', {
   userAgent: text('userAgent'),
   userId: text('userId')
     .notNull()
-    .references(() => user.id, { onDelete: 'cascade' })
+    .references(() => user.id, { onDelete: 'cascade' }),
+  stepUpVerifiedAt: integer('stepUpVerifiedAt', { mode: 'timestamp_ms' })
 });
 
 export const account = sqliteTable('account', {

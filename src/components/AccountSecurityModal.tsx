@@ -18,6 +18,8 @@ interface AccountSecurityModalProps {
   user: AuthUser | null;
   onClose: () => void;
   onSecurityChanged: () => void;
+  mandatoryEnrollment?: boolean;
+  onSignOut?: () => void;
 }
 
 interface PasskeyItem {
@@ -51,6 +53,8 @@ export function AccountSecurityModal({
   user,
   onClose,
   onSecurityChanged,
+  mandatoryEnrollment = false,
+  onSignOut,
 }: AccountSecurityModalProps) {
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -264,22 +268,45 @@ export function AccountSecurityModal({
   const totpSecret = setupUri ? extractSecretFromTotpUri(setupUri) : '';
 
   return (
-    <Modal visible={visible} animationType="fade" transparent onRequestClose={onClose}>
+    <Modal
+      visible={visible}
+      animationType="fade"
+      transparent
+      onRequestClose={mandatoryEnrollment ? () => {} : onClose}
+    >
       <View style={styles.overlay}>
         <View style={styles.modalCard}>
           <View style={styles.modalHeader}>
-            <View>
-              <Text style={styles.modalTitle}>🔐 Account Security</Text>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={styles.modalTitle}>
+                {mandatoryEnrollment ? '🛡️ MFA Enrollment Required' : '🔐 Account Security'}
+              </Text>
               <Text style={styles.modalSubtitle}>
                 {user?.email} • {(user?.role || 'viewer').toUpperCase()}
               </Text>
             </View>
-            <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
-              <Text style={styles.closeBtnText}>✕</Text>
-            </TouchableOpacity>
+            {mandatoryEnrollment ? (
+              onSignOut ? (
+                <TouchableOpacity style={styles.signOutGateBtn} onPress={onSignOut}>
+                  <Text style={styles.signOutGateBtnText}>Sign Out</Text>
+                </TouchableOpacity>
+              ) : null
+            ) : (
+              <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
+                <Text style={styles.closeBtnText}>✕</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
+            {mandatoryEnrollment && (
+              <View style={styles.mandatoryBanner}>
+                <Text style={styles.mandatoryBannerTitle}>Multi-Factor Authentication Required</Text>
+                <Text style={styles.mandatoryBannerText}>
+                  All Aildata accounts require MFA before accessing records. Enroll an Authenticator App (2FA / TOTP) or register a Passkey below to unlock your workspace.
+                </Text>
+              </View>
+            )}
             {statusMessage && (
               <View style={styles.successBox}>
                 <Text style={styles.successText}>{statusMessage}</Text>
@@ -793,5 +820,37 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748b',
     fontStyle: 'italic',
+  },
+  mandatoryBanner: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#f59e0b',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 14,
+  },
+  mandatoryBannerTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#92400e',
+    marginBottom: 4,
+  },
+  mandatoryBannerText: {
+    fontSize: 12,
+    color: '#78350f',
+    lineHeight: 18,
+  },
+  signOutGateBtn: {
+    backgroundColor: '#fee2e2',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: '#fca5a5',
+  },
+  signOutGateBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#991b1b',
   },
 });

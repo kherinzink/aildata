@@ -8,6 +8,26 @@ export interface AuthUser {
   role: 'viewer' | 'analyst' | 'admin';
   status?: 'active' | 'suspended';
   twoFactorEnabled?: boolean;
+  passkeyCount?: number;
+  mfaEnrolled?: boolean;
+  mfaRequired?: boolean;
+  sessionCreatedAt?: number;
+  stepUpVerifiedAt?: number | null;
+}
+
+export class StepUpRequiredError extends Error {
+  readonly code = 'STEP_UP_REQUIRED';
+  constructor(message = 'Recent authentication required. Please confirm your identity to continue.') {
+    super(message);
+    this.name = 'StepUpRequiredError';
+  }
+}
+
+function throwApiError(data: any, fallback: string): never {
+  if (data?.code === 'STEP_UP_REQUIRED') {
+    throw new StepUpRequiredError(data.error || fallback);
+  }
+  throw new Error(data?.error || fallback);
 }
 
 export interface DynamicRecord {
@@ -274,17 +294,16 @@ async function apiFetch(url: string, options: RequestInit = {}): Promise<Respons
   return response;
 }
 
-export async function getSetupStatus(): Promise<{ needsSetup: boolean; googleEnabled: boolean }> {
+export async function getSetupStatus(): Promise<{ googleEnabled: boolean }> {
   try {
     const res = await fetch(`${API_URL}/api/auth/setup-status`, { credentials: 'include' });
-    if (!res.ok) return { needsSetup: false, googleEnabled: false };
+    if (!res.ok) return { googleEnabled: false };
     const data = await res.json();
     return {
-      needsSetup: Boolean(data.needsSetup),
       googleEnabled: Boolean(data.googleEnabled),
     };
   } catch {
-    return { needsSetup: false, googleEnabled: false };
+    return { googleEnabled: false };
   }
 }
 
@@ -346,7 +365,6 @@ export async function activateAccount(token: string, password: string): Promise<
 }
 
 export async function registerUser(email: string, password: string, role: string = 'viewer') {
-  const hadSession = cachedSessionUser !== null;
   const res = await apiFetch(`${API_URL}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -354,11 +372,6 @@ export async function registerUser(email: string, password: string, role: string
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Registration failed');
-
-  // Only update active session cache during first-use admin setup
-  if (!hadSession && data.user) {
-    cachedSessionUser = data.user as AuthUser;
-  }
   return data;
 }
 
@@ -480,14 +493,28 @@ export async function getAuditLogs(limit = 100, offset = 0, action?: string): Pr
   return await res.json();
 }
 
+export async function verifyStepUp(password: string): Promise<{ success: boolean; stepUpVerifiedAt: number; expiresAt: string }> {
+  const res = await apiFetch(`${API_URL}/api/auth/step-up`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Identity confirmation failed');
+  if (cachedSessionUser && typeof data.stepUpVerifiedAt === 'number') {
+    cachedSessionUser = { ...cachedSessionUser, stepUpVerifiedAt: data.stepUpVerifiedAt };
+  }
+  return data;
+}
+
 export async function updateUserRole(userId: string, role: 'viewer' | 'analyst' | 'admin'): Promise<{ id: string; email: string; role: string }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/role`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ role })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to update user role');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update user role');
   return data.user;
 }
 
@@ -514,8 +541,8 @@ export async function reissueUserInvite(userId: string): Promise<{ inviteToken: 
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/reset-invite`, {
     method: 'POST'
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to re-issue invitation link');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to re-issue invitation link');
   return data;
 }
 
@@ -525,16 +552,16 @@ export async function resetUserPasswordDirect(userId: string, password: string):
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ password })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to reset user password');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to reset user password');
 }
 
 export async function deleteUserAccount(userId: string): Promise<void> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}`, {
     method: 'DELETE'
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to delete user');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to delete user');
 }
 
 export async function initializeDatabase() {
@@ -949,7 +976,7 @@ export async function clearDatabase(scope: 'all' | 'staging' | 'relational' = 'a
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || 'Failed to clear database via Cloudflare D1 API');
+    throwApiError(data, 'Failed to clear database via Cloudflare D1 API');
   }
 }
 
@@ -960,7 +987,7 @@ export async function deleteCategoryRecords(category: string, scope: 'staging' |
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || 'Failed to delete category records via Cloudflare D1 API');
+    throwApiError(data, 'Failed to delete category records via Cloudflare D1 API');
   }
 }
 

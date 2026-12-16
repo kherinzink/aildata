@@ -216,7 +216,7 @@ export function createAuth(env: AuthEnv, request?: Request) {
     },
     emailAndPassword: {
       enabled: true,
-      // Public self-registration is disabled; admins invite/provision users or first-use /api/auth/register bootstraps root admin
+      // Public self-registration is permanently disabled; admins invite/provision users and root admin is bootstrapped via scripts/bootstrap_admin.mjs
       disableSignUp: true,
       minPasswordLength: 8,
       password: {
@@ -285,22 +285,12 @@ export function createAuth(env: AuthEnv, request?: Request) {
     databaseHooks: {
       user: {
         create: {
-          before: async (u) => {
-            // Hard safety net: block any Better Auth public user creation once at least 1 user exists
-            const existingCount = await env.DB.prepare('SELECT COUNT(*) as count FROM user').first<{ count: number }>();
-            if ((existingCount?.count ?? 0) > 0) {
-              throw new APIError('FORBIDDEN', {
-                message: 'Access denied: ask an administrator to add your email before signing in.'
-              });
-            }
-            return {
-              data: {
-                ...u,
-                email: u.email.toLowerCase().trim(),
-                role: 'admin',
-                status: 'active'
-              }
-            };
+          before: async () => {
+            // Hard safety net: never allow Better Auth public HTTP handlers to create users (even on an empty DB).
+            // Initial admin is bootstrapped out-of-band via scripts/bootstrap_admin.mjs; team users are invited by an Admin.
+            throw new APIError('FORBIDDEN', {
+              message: 'Access denied: ask an administrator to add your email before signing in.'
+            });
           }
         }
       },
@@ -365,6 +355,19 @@ export interface AuthenticatedUser {
   name: string;
   role: string;
   twoFactorEnabled: boolean;
+  passkeyCount: number;
+  mfaEnrolled: boolean;
+  mfaRequired: boolean;
+  sessionId: string;
+  sessionCreatedAt: number;
+  stepUpVerifiedAt: number | null;
+}
+
+export const STEP_UP_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
+
+export function isSessionFreshForStepUp(user: AuthenticatedUser, nowMs = Date.now()): boolean {
+  const latestProofMs = Math.max(user.sessionCreatedAt || 0, user.stepUpVerifiedAt || 0);
+  return latestProofMs > 0 && nowMs - latestProofMs <= STEP_UP_WINDOW_MS;
 }
 
 export class SessionServiceUnavailableError extends Error {
@@ -390,30 +393,65 @@ export async function getAuthenticatedSessionUser(
       return null;
     }
 
-    // Live D1 lookup ensures suspended/deleted users and role changes take effect immediately
-    const dbUser = await env.DB.prepare(
-      'SELECT id, email, name, role, status, twoFactorEnabled FROM user WHERE id = ?'
-    )
-      .bind(sessionRes.user.id)
-      .first<{
-        id: string;
-        email: string;
-        name: string;
-        role: string;
-        status: string | null;
-        twoFactorEnabled: number | null;
-      }>();
+    // Live D1 lookup ensures suspended/deleted users, role changes, MFA enrollment, and step-up freshness take effect immediately
+    const [dbUser, dbSess] = await Promise.all([
+      env.DB.prepare(`
+        SELECT u.id, u.email, u.name, u.role, u.status, u.twoFactorEnabled,
+               (SELECT COUNT(*) FROM passkey p WHERE p.userId = u.id) as passkeyCount
+        FROM user u
+        WHERE u.id = ?
+      `)
+        .bind(sessionRes.user.id)
+        .first<{
+          id: string;
+          email: string;
+          name: string;
+          role: string;
+          status: string | null;
+          twoFactorEnabled: number | null;
+          passkeyCount: number | null;
+        }>(),
+      env.DB.prepare('SELECT id, createdAt, stepUpVerifiedAt FROM session WHERE id = ?')
+        .bind(sessionRes.session.id)
+        .first<{
+          id: string;
+          createdAt: number | string | null;
+          stepUpVerifiedAt: number | string | null;
+        }>()
+    ]);
 
     if (!dbUser || (dbUser.status || 'active') !== 'active') {
       return null;
     }
+
+    const twoFactorEnabled = Boolean(dbUser.twoFactorEnabled);
+    const passkeyCount = Number(dbUser.passkeyCount || 0);
+    const mfaEnrolled = twoFactorEnabled || passkeyCount > 0;
+    const rawCreated = dbSess?.createdAt ?? sessionRes.session.createdAt;
+    const sessionCreatedAt =
+      rawCreated instanceof Date
+        ? rawCreated.getTime()
+        : typeof rawCreated === 'number'
+          ? rawCreated
+          : Number(new Date(rawCreated || 0).getTime()) || 0;
+    const rawStepUp = dbSess?.stepUpVerifiedAt;
+    const stepUpVerifiedAt =
+      rawStepUp !== null && rawStepUp !== undefined && Number.isFinite(Number(rawStepUp))
+        ? Number(rawStepUp)
+        : null;
 
     return {
       id: dbUser.id,
       email: dbUser.email,
       name: dbUser.name || dbUser.email,
       role: dbUser.role || 'viewer',
-      twoFactorEnabled: Boolean(dbUser.twoFactorEnabled)
+      twoFactorEnabled,
+      passkeyCount,
+      mfaEnrolled,
+      mfaRequired: true,
+      sessionId: sessionRes.session.id,
+      sessionCreatedAt,
+      stepUpVerifiedAt
     };
   } catch (err: any) {
     // Only treat genuine 401/403 API errors as unauthenticated; surface transient D1/network errors

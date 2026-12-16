@@ -107,14 +107,17 @@ The repository includes `./scripts/deploy_prod.sh`, which runs TypeScript checks
 
 ## Part 4: Initial Administrator Onboarding & Security Model
 
-### First-Time Web Setup
-1. Open your live Cloudflare Pages web application in a browser.
-2. When `user` has 0 accounts, the Web UI displays **"First-Time Setup: Create Initial Administrator Account"**.
-3. Enter your administrator email and a strong password (`>= 8` characters), then click **Create Administrator Account**.
-4. The backend atomically provisions root `admin` permissions, sets a first-party `HttpOnly` Better Auth session cookie, and logs you in immediately.
+### Out-of-Band Initial Administrator Bootstrap (CLI)
+Public first-use web registration is permanently disabled so an empty database can never be claimed over HTTP. On a brand-new environment, bootstrap the initial administrator via your authenticated `wrangler` CLI:
+```bash
+node scripts/bootstrap_admin.mjs admin@example.org --remote
+```
+1. The script creates the root `admin` user in D1 with a 24-hour hashed invite token, logs `ADMIN_BOOTSTRAPPED` in `audit_logs`, and prints a one-time activation link (`https://aildata-web.pages.dev/#invite=inv_...`).
+2. Open that link in your browser to choose a strong password (`>= 8` characters) — or pass `--with-password` to set a password via a hidden interactive terminal prompt.
+3. Once signed in, enroll **TOTP 2FA** and/or a **Passkey** from the header badge (`🔐 email • ADMIN`).
 
 ### Permanent Self-Registration Lockout, Fragment Invites, 2FA & Passkeys
-- Once the first administrator exists, `/api/auth/setup-status` returns `needsSetup: false` and public self-registration (including uninvited Google OAuth accounts) is permanently blocked.
+- Public self-registration (email/password or uninvited Google OAuth accounts) is unconditionally blocked at all times — even on an empty database.
 - **No Admin-Managed Passwords:** From the **🛡️ Admin** tab, enter a colleague's email and role (`viewer`, `analyst`, `admin`) to generate a 7-day activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so tokens are never sent in HTTP requests or logged in server access logs. Only the `SHA-256` hash of the invite token is stored in D1.
 - Invited colleagues can either open the link to set their own password (`>= 8` characters), or immediately click **Sign in with Google** (if Google OAuth is configured) using their invited email address.
 - **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 email • ROLE`) to enable **Authenticator App 2FA (TOTP)** with backup codes, register **Passkeys (Face ID / Touch ID / YubiKey)**, and revoke other active sessions.

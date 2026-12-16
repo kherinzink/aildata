@@ -6,15 +6,19 @@ import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, in
 import { getAnalyticsFilterOptions, runAnalyticsSummary, runAnalyticsDrilldown, ALLOWED_DIMENSIONS, PivotDimension } from './src/analytics';
 import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
 import {
+  AuthenticatedUser,
   AuthEnv,
   createAuth,
   getAuthenticatedSessionUser,
   getValidatedAuthSecret,
   hashPasswordPbkdf2,
   isGoogleOAuthConfigured,
+  isSessionFreshForStepUp,
   revokeAllUserSessions,
   SessionServiceUnavailableError,
-  sha256Hex
+  sha256Hex,
+  STEP_UP_WINDOW_MS,
+  verifyPasswordPbkdf2
 } from './src/auth';
 
 export interface Env extends AuthEnv {
@@ -181,6 +185,48 @@ function appendSetCookieHeaders(targetHeaders: Headers, sourceResponse: Response
   }
 }
 
+function requireMfaResponse(user: AuthenticatedUser, corsHeaders: Record<string, string>): Response | null {
+  if (!user.mfaEnrolled) {
+    return new Response(
+      JSON.stringify({
+        error: 'Multi-Factor Authentication enrollment is required for all accounts. Enable Authenticator App 2FA or register a Passkey to continue.',
+        code: 'MFA_ENROLLMENT_REQUIRED'
+      }),
+      { status: 403, headers: corsHeaders }
+    );
+  }
+  return null;
+}
+
+function requireStepUpResponse(user: AuthenticatedUser, corsHeaders: Record<string, string>): Response | null {
+  if (!isSessionFreshForStepUp(user)) {
+    return new Response(
+      JSON.stringify({
+        error: 'Recent authentication required (within the last 10 minutes). Please confirm your identity to perform this sensitive action.',
+        code: 'STEP_UP_REQUIRED',
+        stepUpWindowSeconds: Math.round(STEP_UP_WINDOW_MS / 1000)
+      }),
+      { status: 403, headers: corsHeaders }
+    );
+  }
+  return null;
+}
+
+function formatClientAuthUser(user: AuthenticatedUser) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    twoFactorEnabled: user.twoFactorEnabled,
+    passkeyCount: user.passkeyCount,
+    mfaEnrolled: user.mfaEnrolled,
+    mfaRequired: user.mfaRequired,
+    sessionCreatedAt: user.sessionCreatedAt,
+    stepUpVerifiedAt: user.stepUpVerifiedAt
+  };
+}
+
 export default {
   // Cloudflare Workers Scheduled Cron Trigger Handler (Daily at 03:00 UTC)
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -262,13 +308,10 @@ export default {
     }
 
     try {
-      // 1. Auth: Setup Status (Public - checks initial admin setup & available auth providers)
+      // 1. Auth: Public Auth Provider Status (never exposes user count or open setup state)
       if (path === '/api/auth/setup-status' && method === 'GET') {
-        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM user').first<{ count: number }>();
-        const totalUsers = userCountRes?.count ?? 0;
         return new Response(
           JSON.stringify({
-            needsSetup: totalUsers === 0,
             googleEnabled: isGoogleOAuthConfigured(env)
           }),
           { status: 200, headers: corsHeaders }
@@ -281,19 +324,26 @@ export default {
         if (!current) {
           return new Response(JSON.stringify({ authenticated: false, user: null }), { status: 401, headers: corsHeaders });
         }
-        return new Response(JSON.stringify({ authenticated: true, user: current }), { status: 200, headers: corsHeaders });
+        return new Response(
+          JSON.stringify({ authenticated: true, user: formatClientAuthUser(current) }),
+          { status: 200, headers: corsHeaders }
+        );
       }
 
-      // 3. Auth: Register (Admin only, except atomic first-use bootstrap when 0 users exist)
+      // 3. Auth: Register (Strictly Admin-only at all times; initial admin is bootstrapped out-of-band via scripts/bootstrap_admin.mjs)
       if (path === '/api/auth/register' && method === 'POST') {
         const caller = await getAuthenticatedSessionUser(request, env);
-
-        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM user').first<{ count: number }>();
-        const totalUsers = userCountRes?.count ?? 0;
-
-        if (totalUsers > 0 && caller?.role !== 'admin') {
+        if (!caller) {
           return new Response(
-            JSON.stringify({ error: 'Unauthorized: Account provisioning is restricted to administrators' }),
+            JSON.stringify({ error: 'Unauthorized: Authentication required' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
+        const mfaErr = requireMfaResponse(caller, corsHeaders);
+        if (mfaErr) return mfaErr;
+        if (caller.role !== 'admin') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Account provisioning is restricted to administrators' }),
             { status: 403, headers: corsHeaders }
           );
         }
@@ -309,66 +359,39 @@ export default {
         }
 
         const cleanEmail = email.toLowerCase().trim();
-        const isFirstUseBootstrap = totalUsers === 0 && caller?.role !== 'admin';
-        const assignedRole = isFirstUseBootstrap ? 'admin' : ((role === 'admin' || role === 'analyst') ? role : 'viewer');
+        const assignedRole = (role === 'admin' || role === 'analyst') ? role : 'viewer';
         const userId = `usr_${crypto.randomUUID()}`;
         const accountId = `acc_${crypto.randomUUID()}`;
         const nowMs = Date.now();
         const passwordHash = await hashPasswordPbkdf2(password);
 
         try {
-          if (isFirstUseBootstrap) {
-            const insertRes = await env.DB.prepare(
-              `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status)
-               SELECT ?, ?, ?, 1, ?, ?, 0, 'admin', 'active'
-               WHERE NOT EXISTS (SELECT 1 FROM user)`
-            ).bind(userId, cleanEmail, cleanEmail, nowMs, nowMs).run();
-
-            if ((insertRes.meta?.changes ?? 0) === 0) {
-              return new Response(
-                JSON.stringify({ error: 'Unauthorized: Account provisioning is restricted to administrators' }),
-                { status: 403, headers: corsHeaders }
-              );
-            }
-          } else {
-            await env.DB.prepare(
+          await env.DB.batch([
+            env.DB.prepare(
               `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status)
                VALUES (?, ?, ?, 1, ?, ?, 0, ?, 'active')`
-            ).bind(userId, cleanEmail, cleanEmail, nowMs, nowMs, assignedRole).run();
-          }
-
-          await env.DB.prepare(
-            `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
-             VALUES (?, ?, 'credential', ?, ?, ?, ?)`
-          ).bind(accountId, userId, userId, passwordHash, nowMs, nowMs).run();
+            ).bind(userId, cleanEmail, cleanEmail, nowMs, nowMs, assignedRole),
+            env.DB.prepare(
+              `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
+               VALUES (?, ?, 'credential', ?, ?, ?, ?)`
+            ).bind(accountId, userId, userId, passwordHash, nowMs, nowMs)
+          ]);
 
           await recordAuditLog(
             env.DB,
-            isFirstUseBootstrap ? { id: userId, email: cleanEmail } : caller,
+            caller,
             'USER_REGISTERED',
             userId,
             { email: cleanEmail, role: assignedRole },
             request
           );
 
-          const responseHeaders = new Headers(corsHeaders);
-          if (isFirstUseBootstrap) {
-            // Immediately establish Better Auth HttpOnly session cookie for the root admin
-            const auth = createAuth(env, request);
-            const signInResp = await auth.api.signInEmail({
-              body: { email: cleanEmail, password },
-              headers: request.headers,
-              asResponse: true
-            });
-            appendSetCookieHeaders(responseHeaders, signInResp);
-          }
-
           return new Response(
             JSON.stringify({
               success: true,
               user: { id: userId, email: cleanEmail, role: assignedRole, status: 'active' }
             }),
-            { status: 201, headers: responseHeaders }
+            { status: 201, headers: corsHeaders }
           );
         } catch {
           return new Response(JSON.stringify({ error: 'Email already registered or invalid data' }), { status: 400, headers: corsHeaders });
@@ -497,8 +520,12 @@ export default {
       }
 
       // 5b. Better Auth Catch-All Handler (/api/auth/sign-in/*, /two-factor/*, /passkey/*, /callback/google, /sign-out, /list-sessions, etc.)
-      // Excludes our custom admin invite endpoint POST /api/auth/invite which is handled below after RBAC check.
-      if (path.startsWith('/api/auth/') && !(path === '/api/auth/invite' && method === 'POST')) {
+      // Excludes our custom authenticated endpoints POST /api/auth/invite and POST /api/auth/step-up which are handled below.
+      if (
+        path.startsWith('/api/auth/') &&
+        !(path === '/api/auth/invite' && method === 'POST') &&
+        !(path === '/api/auth/step-up' && method === 'POST')
+      ) {
         const isEmailSignIn = method === 'POST' && path === '/api/auth/sign-in/email';
         const isTwoFactorVerify =
           method === 'POST' &&
@@ -545,10 +572,88 @@ export default {
         return applySecurityHeadersToAuthResponse(authResp, corsHeaders);
       }
 
-      // Authentication checkpoint for all protected /api endpoints (Better Auth HttpOnly cookie + live D1 role/status)
+      // Authentication & Mandatory MFA checkpoint for all protected /api endpoints (all roles must enroll TOTP 2FA or Passkey)
       const authUser = await getAuthenticatedSessionUser(request, env);
       if (!authUser) {
         return new Response(JSON.stringify({ error: 'Unauthorized: Session missing, invalid, or expired' }), { status: 401, headers: corsHeaders });
+      }
+      const mfaGateResp = requireMfaResponse(authUser, corsHeaders);
+      if (mfaGateResp) {
+        return mfaGateResp;
+      }
+
+      // 5c. Auth: In-Session Step-Up Re-Authentication (verifies current password to refresh 10-min step-up window)
+      if (path === '/api/auth/step-up' && method === 'POST') {
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { password } = body || {};
+        if (typeof password !== 'string' || !password) {
+          return new Response(JSON.stringify({ error: 'Current password is required for identity confirmation.' }), { status: 400, headers: corsHeaders });
+        }
+
+        const nowMs = Date.now();
+        const ip = request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+        const rlKey = `step-up|${ip}|${authUser.id}`;
+        const rlWindowMs = 15 * 60 * 1000;
+        const rlMax = 5;
+
+        const existingRl = await env.DB.prepare('SELECT id, count, lastRequest FROM rateLimit WHERE key = ?')
+          .bind(rlKey)
+          .first<{ id: string; count: number; lastRequest: number }>();
+
+        if (existingRl && nowMs - Number(existingRl.lastRequest || 0) < rlWindowMs && Number(existingRl.count || 0) >= rlMax) {
+          await recordAuditLog(env.DB, authUser, 'ACCOUNT_LOCKED', authUser.id, { path, reason: 'step_up_rate_limit_exceeded' }, request);
+          return new Response(
+            JSON.stringify({ error: 'Too many failed confirmation attempts. Please wait 15 minutes or sign out and sign in again.' }),
+            { status: 429, headers: corsHeaders }
+          );
+        }
+
+        const credRow = await env.DB.prepare(
+          "SELECT password FROM account WHERE userId = ? AND providerId = 'credential' LIMIT 1"
+        )
+          .bind(authUser.id)
+          .first<{ password: string | null }>();
+
+        if (!credRow?.password) {
+          return new Response(
+            JSON.stringify({ error: 'This account does not have a local password. Sign out and re-authenticate with Passkey or Google to refresh your session.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const passwordOk = await verifyPasswordPbkdf2(credRow.password, password);
+        if (!passwordOk) {
+          const nextCount =
+            existingRl && nowMs - Number(existingRl.lastRequest || 0) < rlWindowMs
+              ? Number(existingRl.count || 0) + 1
+              : 1;
+          await env.DB.prepare(
+            `INSERT INTO rateLimit (id, key, count, lastRequest)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET count = excluded.count, lastRequest = excluded.lastRequest`
+          )
+            .bind(`rl_${crypto.randomUUID()}`, rlKey, nextCount, nowMs)
+            .run();
+          await recordAuditLog(env.DB, authUser, 'STEP_UP_FAILED', authUser.id, { reason: 'invalid_password' }, request);
+          return new Response(JSON.stringify({ error: 'Incorrect password. Identity confirmation failed.' }), { status: 401, headers: corsHeaders });
+        }
+
+        await env.DB.batch([
+          env.DB.prepare('UPDATE session SET stepUpVerifiedAt = ? WHERE id = ? AND userId = ?')
+            .bind(nowMs, authUser.sessionId, authUser.id),
+          env.DB.prepare('DELETE FROM rateLimit WHERE key = ?').bind(rlKey)
+        ]);
+
+        await recordAuditLog(env.DB, authUser, 'STEP_UP_VERIFIED', authUser.id, { method: 'password', windowSeconds: Math.round(STEP_UP_WINDOW_MS / 1000) }, request);
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            stepUpVerifiedAt: nowMs,
+            expiresAt: new Date(nowMs + STEP_UP_WINDOW_MS).toISOString()
+          }),
+          { status: 200, headers: corsHeaders }
+        );
       }
 
       // 6. Auth: Invite / Pre-Authorize Team Member (Admin only)
@@ -722,6 +827,12 @@ export default {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
+        // Promoting to admin or demoting an admin requires recent step-up authentication
+        if (newRole === 'admin' || targetUser.role === 'admin') {
+          const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
+
         // Prevent demoting the last active administrator
         if (targetUser.role === 'admin' && newRole !== 'admin') {
           const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM user WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
@@ -799,10 +910,10 @@ export default {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        // Reset user's 2FA lockout and clear only sign-in / 2FA rate-limit buckets (never wipe unrelated global buckets)
+        // Reset user's 2FA lockout and clear only sign-in / 2FA / step-up rate-limit buckets (never wipe unrelated global buckets)
         await env.DB.batch([
           env.DB.prepare('UPDATE twoFactor SET failedVerificationCount = 0, lockedUntil = NULL WHERE userId = ?').bind(userId),
-          env.DB.prepare("DELETE FROM rateLimit WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%'")
+          env.DB.prepare("DELETE FROM rateLimit WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%' OR key LIKE ?").bind(`step-up|%|${userId}`)
         ]);
         await recordAuditLog(env.DB, authUser, 'ACCOUNT_UNLOCKED', userId, { email: targetUser.email, scopedRateLimitClear: true }, request);
 
@@ -812,11 +923,13 @@ export default {
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6e. Admin: Re-issue / Reset Activation or Password Link
+      // 6e. Admin: Re-issue / Reset Activation or Password Link (Step-Up Required)
       if (path.startsWith('/api/admin/users/') && path.endsWith('/reset-invite') && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
 
         const userId = path.split('/api/admin/users/')[1].replace('/reset-invite', '');
         const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM user WHERE id = ?').bind(userId).first();
@@ -850,11 +963,13 @@ export default {
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6f. Admin: Direct Manual Password Reset
+      // 6f. Admin: Direct Manual Password Reset (Step-Up Required)
       if (path.startsWith('/api/admin/users/') && path.endsWith('/password') && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
 
         const userId = path.split('/api/admin/users/')[1].replace('/password', '');
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
@@ -902,11 +1017,13 @@ export default {
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6g. Admin: Permanently Delete User
+      // 6g. Admin: Permanently Delete User (Step-Up Required)
       if (path.startsWith('/api/admin/users/') && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
 
         const userId = path.split('/api/admin/users/')[1];
         if (!userId) {
@@ -2263,7 +2380,7 @@ export default {
         return new Response(JSON.stringify({ success: true, count: rows.length }), { status: 200, headers: corsHeaders });
       }
 
-      // 12. Records: Clear Database (Admin only + explicit confirmation header required)
+      // 12. Records: Clear Database (Admin only + explicit confirmation header + Step-Up Required)
       if (path === '/api/records' && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to reset database' }), { status: 403, headers: corsHeaders });
@@ -2274,6 +2391,8 @@ export default {
             { status: 400, headers: corsHeaders }
           );
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
         const scope = url.searchParams.get('scope') || 'all';
 
         if (scope === 'staging') {
@@ -2317,7 +2436,7 @@ export default {
         }
       }
 
-      // 13. Records: Delete By Category (Admin only + explicit confirmation header required)
+      // 13. Records: Delete By Category (Admin only + explicit confirmation header + Step-Up Required)
       if (path.startsWith('/api/records/category/') && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to delete category records' }), { status: 403, headers: corsHeaders });
@@ -2328,6 +2447,8 @@ export default {
             { status: 400, headers: corsHeaders }
           );
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
         const category = decodeURIComponent(path.split('/api/records/category/')[1] || '');
         if (!category) {
           return new Response(JSON.stringify({ error: 'Category required' }), { status: 400, headers: corsHeaders });

@@ -42,18 +42,22 @@ Structured relational tables populated deterministically during batch/curated in
 
 ## 3. Security, Authentication & Initial Admin Setup (Better Auth)
 
-### Initial Setup Flow (`GET /api/auth/setup-status`)
-1. On boot, the client hydrates session state via `GET /api/auth/me` (with `credentials: 'include'`) and checks `/api/auth/setup-status` (`{ needsSetup, googleEnabled }`).
-2. If `SELECT COUNT(*) FROM user` is `0`, the API reports `needsSetup: true`.
-3. The frontend displays the initial administrator setup form. `POST /api/auth/register` atomically creates the root `admin` account (`WHERE NOT EXISTS (SELECT 1 FROM user)`) and sets a first-party `HttpOnly` Better Auth session cookie.
-4. Once the first account exists, `needsSetup` becomes `false` permanently. Public self-registration (email or uninvited Google OAuth) is permanently blocked.
+### Out-of-Band Initial Admin Bootstrap (`scripts/bootstrap_admin.mjs`)
+1. On boot, the client hydrates session state via `GET /api/auth/me` (with `credentials: 'include'`) and checks `GET /api/auth/setup-status` (`{ googleEnabled }`). Public first-use web registration is permanently disabled (zero unauthenticated bootstrap window even on an empty DB).
+2. On a brand-new environment, an operator with authenticated Cloudflare D1 access runs:
+   ```bash
+   node scripts/bootstrap_admin.mjs admin@example.org --remote
+   ```
+   This inserts the initial `admin` row directly into D1 with a SHA-256 hashed 24-hour invite token, records `ADMIN_BOOTSTRAPPED` in `audit_logs`, and prints a one-time `/#invite=...` activation link (or supports `--with-password` with a masked TTY prompt).
+3. Better Auth (`disableSignUp: true`, `disableImplicitSignUp: true`, and unconditional `databaseHooks.user.create.before` rejection) and `POST /api/auth/register` (strictly `admin`-only) block all unauthenticated account creation permanently.
 
 ### One-Click Team Invites, MFA, Passkeys & Google SSO
 - Any subsequent user creation requires an authenticated administrator session (`role === 'admin'`).
 - **No Admin-Managed Passwords:** Administrators use `POST /api/auth/invite` to generate a 7-day cryptographically secure activation token. Only the `SHA-256` hash of the token is stored in `user.invite_token`.
 - The administrator copies the activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so the token is never sent in HTTP requests or logged in access logs.
 - Invited users either open the link to set their own password (`>= 8` chars via `POST /api/auth/activate`) or immediately click **Sign in with Google** (when configured) to link their Google account automatically.
-- Authenticated users click their header badge to open `AccountSecurityModal`, where they can enable **TOTP 2FA** (with recovery backup codes), register **Passkeys (WebAuthn)**, and revoke other active device sessions.
+- **Mandatory MFA (All Roles):** Every signed-in user (`viewer`, `analyst`, `admin`) must enroll either **TOTP 2FA** (with recovery backup codes) or at least one **Passkey (WebAuthn)** before any data/admin API endpoint unlocks (`403 MFA_ENROLLMENT_REQUIRED`; frontend displays a non-dismissible enrollment gate in `AccountSecurityModal`).
+- **Step-Up Re-Authentication (`POST /api/auth/step-up`):** High-risk admin mutations (database reset, category delete, promoting/demoting `admin`, deleting users, resetting credentials/passwords) enforce a 10-minute authentication freshness window (`max(session.createdAt, session.stepUpVerifiedAt) <= 10m`, returning `403 STEP_UP_REQUIRED` and prompting in-place re-verification).
 - Admin role changes, suspensions, invite resets, password resets, and deletions immediately revoke all D1 `session` rows for that user (`revokeAllUserSessions`).
 
 ---
@@ -87,10 +91,10 @@ To balance historical data retention with privacy and storage efficiency:
 
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
-| `GET /api/auth/setup-status` | Public | Returns `{ needsSetup, googleEnabled }` based on user count and Google OAuth secret presence |
+| `GET /api/auth/setup-status` | Public | Returns `{ googleEnabled }` based on Google OAuth secret presence |
 | `GET /api/auth/me` | Authenticated | Returns live authenticated `{ user }` (id, email, name, role, status, twoFactorEnabled) from Better Auth session cookie |
 | `/api/auth/*` (Better Auth) | Public / Session | Better Auth handler for email sign-in, sign-out, TOTP 2FA (`/two-factor/*`), Passkeys (`/passkey/*`), Google OAuth (`/sign-in/social`, `/callback/google`), and session management |
-| `POST /api/auth/register` | **Admin** (or First Use) | Atomically provisions root admin during initial setup or direct admin account creation (min 8-char password) |
+| `POST /api/auth/register` | **Admin** | Direct admin-only user creation (min 8-char password); initial admin on empty DBs is bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
 | `POST /api/auth/invite` | **Admin** | Generates a 7-day secure one-click activation link (stored as SHA-256 hash) |
 | `GET /api/auth/invite/:token` | Public | Validates an invitation link (via SHA-256 hash lookup) and returns pre-filled email and role |
 | `POST /api/auth/activate` | Public | Allows invited users to choose their own password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |

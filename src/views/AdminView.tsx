@@ -32,23 +32,27 @@ import {
   inviteUser,
   registerUser,
   runRetentionPurge,
-  clearDatabase
+  clearDatabase,
+  StepUpRequiredError,
+  verifyStepUp
 } from '../services/dataService';
 
 interface AdminViewProps {
   currentUser?: { email?: string | null; role?: string | null } | null;
   storageMode?: string;
   onDataChanged?: () => void;
+  onForceRelogin?: () => void;
 }
 
 const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
   {
     label: 'Authentication',
-    actions: ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'ACCOUNT_LOCKED', 'ACCOUNT_UNLOCKED'],
+    actions: ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'ACCOUNT_LOCKED', 'ACCOUNT_UNLOCKED', 'STEP_UP_VERIFIED', 'STEP_UP_FAILED'],
   },
   {
     label: 'Users & RBAC',
     actions: [
+      'ADMIN_BOOTSTRAPPED',
       'USER_REGISTERED',
       'USER_INVITED',
       'USER_ACTIVATED',
@@ -141,7 +145,7 @@ const formatCSTDateTime = (dateStr?: string | null) => {
   }
 };
 
-export function AdminView({ currentUser, storageMode, onDataChanged }: AdminViewProps) {
+export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelogin }: AdminViewProps) {
   // State: User Directory
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState<boolean>(true);
@@ -206,6 +210,39 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
 
   // Action busy indicators per user id
   const [busyUsers, setBusyUsers] = useState<Record<string, string>>({});
+
+  // State: Step-Up Re-Authentication Modal (for destructive / high-privilege admin actions)
+  const [pendingStepUp, setPendingStepUp] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+  const [stepUpPassword, setStepUpPassword] = useState<string>('');
+  const [stepUpLoading, setStepUpLoading] = useState<boolean>(false);
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
+
+  const openStepUpModal = (label: string, retry: () => Promise<void>) => {
+    setStepUpPassword('');
+    setStepUpError(null);
+    setPendingStepUp({ label, retry });
+  };
+
+  const handleConfirmStepUp = async () => {
+    if (!pendingStepUp) return;
+    if (!stepUpPassword) {
+      setStepUpError('Please enter your current password to confirm your identity.');
+      return;
+    }
+    setStepUpLoading(true);
+    setStepUpError(null);
+    try {
+      await verifyStepUp(stepUpPassword);
+      const retryFn = pendingStepUp.retry;
+      setPendingStepUp(null);
+      setStepUpPassword('');
+      await retryFn();
+    } catch (err: any) {
+      setStepUpError(err.message || 'Identity confirmation failed.');
+    } finally {
+      setStepUpLoading(false);
+    }
+  };
 
   const setBusy = (userId: string, action: string | null) => {
     setBusyUsers(prev => {
@@ -296,7 +333,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
         loadCategories(true);
         if (onDataChanged) onDataChanged();
       } catch (err: any) {
-        setErrorMessage(err.message || `Failed to clear staging records for "${category}"`);
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`Clear staging records for "${category}"`, confirmDelete);
+        } else {
+          setErrorMessage(err.message || `Failed to clear staging records for "${category}"`);
+        }
       } finally {
         setDeletingCategoryAction(null);
       }
@@ -332,7 +373,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
         loadEntityCounts(true);
         if (onDataChanged) onDataChanged();
       } catch (err: any) {
-        setErrorMessage(err.message || `Failed to delete relational records for "${category}"`);
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`Delete relational records for "${category}"`, confirmDelete);
+        } else {
+          setErrorMessage(err.message || `Failed to delete relational records for "${category}"`);
+        }
       } finally {
         setDeletingCategoryAction(null);
       }
@@ -489,7 +534,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
       setSuccessMessage(`Updated ${user.email} role to ${newRole.toUpperCase()}.`);
       await loadUsers(true);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to change role.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Change ${user.email} role to ${newRole.toUpperCase()}`, () => handleChangeRole(user, newRole));
+      } else {
+        setErrorMessage(err.message || 'Failed to change role.');
+      }
     } finally {
       setBusy(user.id, null);
     }
@@ -550,7 +599,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
       setSuccessMessage(`Fresh activation link generated for ${user.email}. Valid for 7 days.`);
       await loadUsers(true);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to generate link.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Reset activation link & revoke credentials for ${user.email}`, () => handleReissueInvite(user));
+      } else {
+        setErrorMessage(err.message || 'Failed to generate link.');
+      }
     } finally {
       setBusy(user.id, null);
     }
@@ -572,7 +625,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
       setNewPassword('');
       await loadUsers(true);
     } catch (err: any) {
-      Alert.alert('Error', err.message || 'Failed to reset password.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Reset password for ${resetModalUser.email}`, handleDirectPasswordReset);
+      } else {
+        Alert.alert('Error', err.message || 'Failed to reset password.');
+      }
     } finally {
       setResetLoading(false);
     }
@@ -592,18 +649,25 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
       if (!confirmed) return;
     }
 
-    setBusy(user.id, 'delete');
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    try {
-      await deleteUserAccount(user.id);
-      setSuccessMessage(`User ${user.email} was permanently deleted.`);
-      await loadUsers(true);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to delete user.');
-    } finally {
-      setBusy(user.id, null);
-    }
+    const executeDelete = async () => {
+      setBusy(user.id, 'delete');
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      try {
+        await deleteUserAccount(user.id);
+        setSuccessMessage(`User ${user.email} was permanently deleted.`);
+        await loadUsers(true);
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`Permanently delete user ${user.email}`, executeDelete);
+        } else {
+          setErrorMessage(err.message || 'Failed to delete user.');
+        }
+      } finally {
+        setBusy(user.id, null);
+      }
+    };
+    await executeDelete();
   };
 
   // Maintenance Handlers
@@ -627,17 +691,24 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
     if (Platform.OS === 'web') {
       if (!window.confirm(msg)) return;
     }
-    setActiveMaintenanceAction('staging');
-    try {
-      await clearDatabase('staging');
-      Alert.alert('Staging Purged', 'All raw spreadsheet staging records have been cleared. Relational records remain safely orphaned and fully intact.');
-      loadCategories(true);
-      if (onDataChanged) onDataChanged();
-    } catch (err: any) {
-      Alert.alert('Purge Failed', err.message || 'Failed to purge staging records.');
-    } finally {
-      setActiveMaintenanceAction(null);
-    }
+    const runStagingPurge = async () => {
+      setActiveMaintenanceAction('staging');
+      try {
+        await clearDatabase('staging');
+        Alert.alert('Staging Purged', 'All raw spreadsheet staging records have been cleared. Relational records remain safely orphaned and fully intact.');
+        loadCategories(true);
+        if (onDataChanged) onDataChanged();
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal('Purge all raw staging records', runStagingPurge);
+        } else {
+          Alert.alert('Purge Failed', err.message || 'Failed to purge staging records.');
+        }
+      } finally {
+        setActiveMaintenanceAction(null);
+      }
+    };
+    await runStagingPurge();
   };
 
   const handleClearNormalized = async () => {
@@ -646,18 +717,25 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
       if (!window.confirm(msg)) return;
       if (!window.confirm('Please confirm a second time: This cannot be undone.')) return;
     }
-    setActiveMaintenanceAction('relational');
-    try {
-      await clearDatabase('relational');
-      Alert.alert('Normalized Database Cleared', 'All normalized detainee profiles and relational entities have been wiped. Staging imports remain preserved.');
-      loadCategories(true);
-      loadEntityCounts(true);
-      if (onDataChanged) onDataChanged();
-    } catch (err: any) {
-      Alert.alert('Clear Failed', err.message || 'Failed to clear normalized records.');
-    } finally {
-      setActiveMaintenanceAction(null);
-    }
+    const runRelationalClear = async () => {
+      setActiveMaintenanceAction('relational');
+      try {
+        await clearDatabase('relational');
+        Alert.alert('Normalized Database Cleared', 'All normalized detainee profiles and relational entities have been wiped. Staging imports remain preserved.');
+        loadCategories(true);
+        loadEntityCounts(true);
+        if (onDataChanged) onDataChanged();
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal('Clear all normalized relational records', runRelationalClear);
+        } else {
+          Alert.alert('Clear Failed', err.message || 'Failed to clear normalized records.');
+        }
+      } finally {
+        setActiveMaintenanceAction(null);
+      }
+    };
+    await runRelationalClear();
   };
 
   const handleFullReset = async () => {
@@ -666,19 +744,26 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
       if (!window.confirm(msg)) return;
       if (!window.confirm('FINAL CONFIRMATION: Type OK or press Enter to completely erase all data records. Admin users and audit logs will be kept.')) return;
     }
-    setActiveMaintenanceAction('all');
-    try {
-      await clearDatabase('all');
-      Alert.alert('Database Reset', 'All dynamic staging records and relational entities have been wiped.');
-      loadCategories(true);
-      loadEntityCounts(true);
-      if (onDataChanged) onDataChanged();
-      await loadUsers(true);
-    } catch (err: any) {
-      Alert.alert('Reset Failed', err.message || 'Database reset failed.');
-    } finally {
-      setActiveMaintenanceAction(null);
-    }
+    const runFullReset = async () => {
+      setActiveMaintenanceAction('all');
+      try {
+        await clearDatabase('all');
+        Alert.alert('Database Reset', 'All dynamic staging records and relational entities have been wiped.');
+        loadCategories(true);
+        loadEntityCounts(true);
+        if (onDataChanged) onDataChanged();
+        await loadUsers(true);
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal('Full database reset (staging + relational)', runFullReset);
+        } else {
+          Alert.alert('Reset Failed', err.message || 'Database reset failed.');
+        }
+      } finally {
+        setActiveMaintenanceAction(null);
+      }
+    };
+    await runFullReset();
   };
 
   const getRoleBadgeStyle = (role: string) => {
@@ -1686,6 +1771,75 @@ export function AdminView({ currentUser, storageMode, onDataChanged }: AdminView
                   <ActivityIndicator color="#fff" size="small" />
                 ) : (
                   <Text style={styles.primaryButtonText}>Create Account</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Step-Up Re-Authentication Confirmation */}
+      <Modal visible={pendingStepUp !== null} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>🔐 Confirm Your Identity</Text>
+            <Text style={styles.modalSubtitle}>
+              Your session is older than 10 minutes. Re-confirm your identity to proceed with:{' '}
+              <Text style={{ fontWeight: '700', color: '#0f172a' }}>{pendingStepUp?.label}</Text>
+            </Text>
+
+            {stepUpError && (
+              <Text style={{ color: '#b91c1c', fontSize: 13, marginBottom: 10, fontWeight: '600' }}>
+                ⚠️ {stepUpError}
+              </Text>
+            )}
+
+            <Text style={styles.inputLabel}>Current Account Password</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="Enter your password"
+              placeholderTextColor="#94a3b8"
+              secureTextEntry
+              value={stepUpPassword}
+              onChangeText={setStepUpPassword}
+              onSubmitEditing={handleConfirmStepUp}
+            />
+
+            <View style={[styles.modalActions, { flexWrap: 'wrap', gap: 8 }]}>
+              <TouchableOpacity
+                style={styles.modalCancelButton}
+                onPress={() => {
+                  setPendingStepUp(null);
+                  setStepUpPassword('');
+                  setStepUpError(null);
+                }}
+                disabled={stepUpLoading}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+
+              {onForceRelogin && (
+                <TouchableOpacity
+                  style={styles.modalCancelButton}
+                  onPress={() => {
+                    setPendingStepUp(null);
+                    onForceRelogin();
+                  }}
+                  disabled={stepUpLoading}
+                >
+                  <Text style={styles.modalCancelText}>Re-Sign In (Passkey / Google)</Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                style={[styles.primaryButton, stepUpLoading && styles.disabledButton]}
+                onPress={handleConfirmStepUp}
+                disabled={stepUpLoading}
+              >
+                {stepUpLoading ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Confirm & Continue</Text>
                 )}
               </TouchableOpacity>
             </View>
