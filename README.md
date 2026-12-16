@@ -84,6 +84,7 @@ aildata/
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
 ├── .dev.vars.example           # Local Worker dev secrets template (BETTER_AUTH_SECRET, BETTER_AUTH_URL, ALLOW_LOCALHOST_CORS)
+├── ORGANIZATION_GUIDE.md       # Plain-English design & governance guide for non-profit leaders
 ├── SECURITY_REVIEW.md          # Security architecture, audit controls, and Cloudflare hardening guide
 ├── TECHNICAL_ARCHITECTURE.md   # Technical architectural & API specification
 └── DEPLOYMENT_GUIDE.md         # Deployment playbook for D1, Workers, Secrets, and Pages
