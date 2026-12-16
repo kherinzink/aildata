@@ -15,6 +15,9 @@ main = "worker/index.ts"
 compatibility_date = "2026-11-07"
 compatibility_flags = ["nodejs_compat"]
 
+workers_dev = false
+preview_urls = false
+
 [[d1_databases]]
 binding = "DB"
 database_name = "aildata-db"
@@ -42,19 +45,22 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
   ```
-- **Existing D1 database:** Apply pending incremental migrations from `migrations/` in order (`0012_audit_log_immutability.sql`, `0013_better_auth.sql`):
+- **Existing D1 database:** Apply pending incremental migrations from `migrations/` in order (`0012` through `0017`):
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./migrations/0012_audit_log_immutability.sql
   npx wrangler d1 execute aildata-db --remote --file=./migrations/0013_better_auth.sql
+  npx wrangler d1 execute aildata-db --remote --file=./migrations/0014_cleanup_legacy_auth.sql
+  npx wrangler d1 execute aildata-db --remote --file=./migrations/0015_search_performance_indexes.sql
+  npx wrangler d1 execute aildata-db --remote --file=./migrations/0016_correspondence_history.sql
+  npx wrangler d1 execute aildata-db --remote --file=./migrations/0017_session_step_up.sql
   ```
-  *(After verifying login in production, optionally apply `migrations/0014_cleanup_legacy_auth.sql` to drop legacy `users` and `failed_logins` tables.)*
 
 ### Step 4: Deploy the Worker API Live
 Publish the serverless API gateway and daily cron trigger to Cloudflare Workers:
 ```bash
 npx wrangler deploy
 ```
-*Note your live Worker URL (e.g., `https://aildata.<your-subdomain>.workers.dev`).*
+*(With `workers_dev = false` and `preview_urls = false`, the Worker is intentionally unreachable on `*.workers.dev` and serves traffic exclusively through the Cloudflare Pages `API_WORKER` Service Binding.)*
 
 ---
 
@@ -114,17 +120,19 @@ node scripts/bootstrap_admin.mjs admin@example.org --remote
 ```
 1. The script creates the root `admin` user in D1 with a 24-hour hashed invite token, logs `ADMIN_BOOTSTRAPPED` in `audit_logs`, and prints a one-time activation link (`https://aildata-web.pages.dev/#invite=inv_...`).
 2. Open that link in your browser to choose a strong password (`>= 8` characters) — or pass `--with-password` to set a password via a hidden interactive terminal prompt.
-3. Once signed in, enroll **TOTP 2FA** and/or a **Passkey** from the header badge (`🔐 email • ADMIN`).
+3. On first sign-in, Aildata's **Mandatory MFA Gate** prompts you to enroll either a 1-click **Passkey** or **Authenticator App 2FA (TOTP)** (scannable offline QR code) before unlocking the workspace.
 
-### Permanent Self-Registration Lockout, Fragment Invites, 2FA & Passkeys
+### Permanent Self-Registration Lockout, Mandatory MFA, Step-Up Re-Auth & Fragment Invites
 - Public self-registration (email/password or uninvited Google OAuth accounts) is unconditionally blocked at all times — even on an empty database.
+- **Mandatory MFA on All Roles:** Every `viewer`, `analyst`, and `admin` must enroll either a Passkey or TOTP 2FA before any data or admin endpoint unlocks (`403 MFA_ENROLLMENT_REQUIRED`).
+- **10-Minute Step-Up Re-Authentication:** High-risk admin actions (DB reset, category delete, creating/inviting/promoting/demoting/suspending an `admin`, user deletion, and password/credential resets) require a session authenticated within the last 10 minutes (`POST /api/auth/step-up` in-place confirmation or fresh re-sign-in).
 - **No Admin-Managed Passwords:** From the **🛡️ Admin** tab, enter a colleague's email and role (`viewer`, `analyst`, `admin`) to generate a 7-day activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so tokens are never sent in HTTP requests or logged in server access logs. Only the `SHA-256` hash of the invite token is stored in D1.
 - Invited colleagues can either open the link to set their own password (`>= 8` characters), or immediately click **Sign in with Google** (if Google OAuth is configured) using their invited email address.
-- **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 email • ROLE`) to enable **Authenticator App 2FA (TOTP)** with backup codes, register **Passkeys (Face ID / Touch ID / YubiKey)**, and revoke other active sessions.
+- **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 email • ROLE`) to manage **Passkeys (Face ID / Touch ID / Windows Hello / YubiKey)**, **Authenticator App 2FA (TOTP QR + backup codes)**, and active sessions.
 
-### Recommended Cloudflare Dashboard Settings
-- **SSL/TLS:** Set encryption mode to **Full (strict)** and enable **HSTS**.
-- **WAF Rate Limiting:** Configure IP-based rate-limiting rules on `/api/auth/login`, `/api/auth/invite/*`, and `/api/auth/activate`.
+### Recommended Cloudflare Dashboard Settings (Custom Domain)
+- **SSL/TLS:** Set encryption mode to **Full (strict)** and enable **Always Use HTTPS** + **HSTS**.
+- **WAF Rate Limiting:** With a custom domain on Cloudflare DNS, add a free Cloudflare WAF rate-limiting rule on `/api/auth/*` on top of Better Auth's D1 rate limiter.
 
 ---
 

@@ -13,10 +13,10 @@
 
 - **🌐 Cloud-Native Edge Architecture:** Fully consolidated to **Cloudflare D1** serverless SQLite at the edge. The application communicates exclusively with a Cloudflare Worker API gateway, with self-contained map/UI assets (zero runtime CDN dependencies) and defensive HTTP headers (`public/_headers`).
 - **🔐 Hardened Authentication & Session Security (Better Auth):**
-  - **First-Use Onboarding & Closed Registration:** When deployed with an empty database (0 users), the Web UI guides the initial user to create the root **Administrator** account; public self-registration (including uninvited Google sign-ins) is permanently blocked afterward.
-  - **First-Party `HttpOnly` Cookie Sessions:** Powered by **Better Auth** on D1 (`worker/src/auth.ts`) behind a same-origin Cloudflare Pages Function `/api/*` Service Binding proxy (`functions/api/[[path]].ts`), eliminating `localStorage` bearer tokens. Every request validates the session cookie against live D1 `session` and `user` tables with immediate revocation on suspension, demotion, password reset, or deletion.
-  - **TOTP 2FA, Passkeys (WebAuthn), & Optional Google SSO:** Self-service **Account Security** modal (tap the header user badge) for authenticator-app 2FA with backup recovery codes, WebAuthn Passkeys (Touch ID / Face ID / YubiKey), and active device revocation, plus optional Sign in with Google when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are configured.
-  - **Hashed Fragment Invites & D1 Rate Limiting:** Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; passwords use Web Crypto PBKDF2-SHA256 (100k iterations) with Better Auth D1 rate limiting.
+  - **Out-of-Band CLI Admin Bootstrap & Zero Public Signup:** Public self-registration (including first-use web setup and uninvited Google sign-ins) is permanently disabled even on an empty database. Initial root administrators on new environments are bootstrapped out-of-band via authenticated Wrangler CLI (`node scripts/bootstrap_admin.mjs <email> --remote`).
+  - **First-Party `HttpOnly` Cookie Sessions:** Powered by **Better Auth** on D1 (`worker/src/auth.ts`) behind a same-origin Cloudflare Pages Function `/api/*` Service Binding proxy (`functions/api/[[path]].ts`, with public `workers_dev` disabled), eliminating `localStorage` bearer tokens. Every request validates the session cookie against live D1 `session` and `user` tables with exact-origin CSRF enforcement and immediate revocation on suspension, demotion, password reset, or deletion.
+  - **Mandatory MFA on All Roles (Passkeys & Offline QR TOTP 2FA) + Optional Google SSO:** Every account (`viewer`, `analyst`, `admin`) must enroll either a 1-click **WebAuthn Passkey** (Touch ID / Face ID / Windows Hello / YubiKey) or **Authenticator App 2FA (TOTP)** (rendered via an offline local SVG QR code with recovery backup codes) before accessing any data or admin endpoint (`403 MFA_ENROLLMENT_REQUIRED`), plus optional Sign in with Google when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are configured.
+  - **10-Minute Step-Up Re-Authentication & Hashed Fragment Invites:** High-risk admin mutations (database reset, category deletion, creating/inviting/promoting/demoting/suspending an `admin`, user deletion, and credential/password resets) enforce a 10-minute session freshness window with in-place verification (`POST /api/auth/step-up`). Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; passwords use Web Crypto PBKDF2-SHA256 (100k iterations) with Better Auth D1 rate limiting.
 - **🛡️ Strict Role-Based Access Control (RBAC):**
   - **Admin:** Full access via the **🛡️ Admin** tab — invite/manage users, view immutable audit logs with before/after diffs, execute 1-year retention purges, and run scoped staging/relational deletions.
   - **Analyst:** Access to **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), inline editing in **📊 Spreadsheet Grid**, raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
@@ -35,17 +35,18 @@
 
 ```
 +-------------------------------------------------------------------------+
-| Initial Deployment (0 Users in D1)                                      |
-| -> Web UI displays "First-Time Setup: Create Administrator Account"     |
-| -> First account created automatically receives root ADMIN privileges   |
+| Fresh Deployment (0 Users in D1)                                        |
+| -> Public self-registration & web setup are permanently disabled        |
+| -> Operator runs: node scripts/bootstrap_admin.mjs <email> --remote     |
+| -> Generates 24-hour one-time /#invite=... link & logs ADMIN_BOOTSTRAPPED|
 +-------------------------------------------------------------------------+
                                     |
                                     v
 +-------------------------------------------------------------------------+
-| System Initialized (1+ Users in D1)                                     |
-| -> Public self-registration is permanently disabled                     |
-| -> Login screen is restricted to Sign-In only                           |
-| -> Only authenticated Admins can invite/provision accounts via Admin    |
+| Active Deployment (Closed Team Access)                                  |
+| -> Admins invite colleagues via /#invite=... (SHA-256 hashed in D1)     |
+| -> All roles (viewer/analyst/admin) must enroll Passkey or TOTP 2FA     |
+| -> Destructive & admin-privilege mutations require 10-min Step-Up auth  |
 +-------------------------------------------------------------------------+
 ```
 
@@ -61,7 +62,7 @@ aildata/
 │   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
 │   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
-│   ├── components/             # AccountSecurityModal, DetaineeDetailModal, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── components/             # AccountSecurityModal, QrCodeSvg, DetaineeDetailModal, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
 │   └── views/                  # DashboardView, AnalyticsView, SpreadsheetView, ImportFileView,
@@ -78,8 +79,8 @@ aildata/
 │       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, and period comparison engine
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       └── retention.ts        # 1-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0014_*.sql)
-├── scripts/                    # deploy_prod.sh, test_ci.sh, test suites, and synthetic data generators
+├── migrations/                 # D1 SQL migrations (0002_ through 0017_*.sql)
+├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
 ├── .dev.vars.example           # Local Worker dev secrets template (BETTER_AUTH_SECRET, BETTER_AUTH_URL, ALLOW_LOCALHOST_CORS)
@@ -95,20 +96,21 @@ aildata/
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
 | `GET /api/auth/setup-status` | Public | Returns `{ googleEnabled }` based on Google OAuth configuration |
-| `GET /api/auth/me` | Authenticated | Returns live authenticated user profile from `HttpOnly` Better Auth session cookie |
+| `GET /api/auth/me` | Authenticated | Returns live authenticated user profile (incl. `mfaEnrolled`, `passkeyCount`, `stepUpVerifiedAt`) from `HttpOnly` cookie |
 | `/api/auth/*` (Better Auth) | Public / Session | Better Auth endpoints for email sign-in, sign-out, TOTP 2FA, Passkeys, Google OAuth, and session revocation |
-| `POST /api/auth/register` | **Admin** | Direct admin-only account creation (min 8-char password); initial admin bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
-| `POST /api/auth/invite` | **Admin** | Generates a 7-day activation link (stored as SHA-256 hash; shared as `/#invite=...`) |
+| `POST /api/auth/step-up` | Authenticated + MFA | Re-verifies current password (`5 / 15m` rate limit) to refresh the 10-minute Step-Up window (`STEP_UP_VERIFIED`) |
+| `POST /api/auth/register` | **Admin** (+ Step-Up for `admin`) | Direct admin-only account creation (min 8-char password); initial admin bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
+| `POST /api/auth/invite` | **Admin** (+ Step-Up for `admin`) | Generates a 7-day activation link (stored as SHA-256 hash; shared as `/#invite=...`) |
 | `GET /api/auth/invite/:token` | Public | Validates an invitation token (SHA-256 lookup) and returns pre-filled email and role |
 | `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
 | `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
-| `PATCH /api/admin/users/:id/role` | **Admin** | Promotes/demotes user (`admin`, `analyst`, `viewer`), revokes active sessions, last-admin guard |
-| `PATCH /api/admin/users/:id/status` | **Admin** | Suspends/reactivates account, revokes active sessions, self/sole-admin safeguards |
-| `POST /api/admin/users/:id/unlock` | **Admin** | Clears D1 rate-limit buckets for an account (`ACCOUNT_UNLOCKED`) |
-| `POST /api/admin/users/:id/reset-invite` | **Admin** | Issues a fresh hashed activation link and revokes active sessions (`INVITE_RESET`) |
-| `POST /api/admin/users/:id/password` | **Admin** | Direct password reset (>= 8 chars) and session revocation (`PASSWORD_RESET`) |
-| `DELETE /api/admin/users/:id` | **Admin** | Permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
+| `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `viewer`), revokes active sessions, last-admin guard |
+| `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates account, revokes active sessions & pending invites, self/sole-admin safeguards |
+| `POST /api/admin/users/:id/unlock` | **Admin** | Clears 2FA lockout and auth/step-up D1 rate-limit buckets (`ACCOUNT_UNLOCKED`) |
+| `POST /api/admin/users/:id/reset-invite` | **Admin** (+ Step-Up) | Issues a fresh hashed activation link and revokes passwords, OAuth accounts, passkeys & sessions (`INVITE_RESET`) |
+| `POST /api/admin/users/:id/password` | **Admin** (+ Step-Up) | Direct password reset (>= 8 chars) and session revocation (`PASSWORD_RESET`) |
+| `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
 | `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
 | `GET /api/detainees` | Viewer | Returns paginated normalized detainees (`limit` `1..1000`) with latest stay, computed `days_in_gcj`/`day_wait`, and `loc_note` |
 | `GET /api/detainees/:id` | Viewer | Returns full master-detail relational profile |
@@ -124,8 +126,8 @@ aildata/
 | `POST /api/analytics/drilldown` | **Analyst** | Paginated detainee drill-down for clicked analytics slices |
 | `POST /api/analytics/timeseries` | **Analyst** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
 | `POST /api/analytics/compare` | **Analyst** | Side-by-side custom date window comparison with metric deltas |
-| `DELETE /api/records/category/:cat` | **Admin** | Scoped category deletion (`?scope=staging\|relational\|all`) |
-| `DELETE /api/records` | **Admin** | Scoped database reset (`?scope=staging\|relational\|all`) |
+| `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped category deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
+| `DELETE /api/records` | **Admin** (+ Step-Up) | Scoped database reset (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Triggers 1-year retention rollup and ephemeral purge on demand |
 
 ---
@@ -157,15 +159,20 @@ npm run build:web         # Production static web export verification
 
 For full deployment instructions, see [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md).
 
-1. **Provision Worker `JWT_SECRET` (required, >= 32 chars):**
+1. **Provision Required Worker Secrets (`BETTER_AUTH_SECRET` >= 32 chars & `BETTER_AUTH_URL`):**
    ```bash
-   openssl rand -hex 32 | npx wrangler secret put JWT_SECRET
+   openssl rand -hex 32 | npx wrangler secret put BETTER_AUTH_SECRET
+   printf '%s' 'https://aildata-web.pages.dev' | npx wrangler secret put BETTER_AUTH_URL
    ```
 2. **Deploy Database Schema (fresh DB) or Incremental Migrations:**
    ```bash
    npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
    ```
-3. **Deploy Worker API & Cloudflare Pages Web Frontend:**
+3. **Bootstrap Initial Root Admin (fresh DB only):**
+   ```bash
+   node scripts/bootstrap_admin.mjs admin@example.org --remote
+   ```
+4. **Deploy Worker API & Cloudflare Pages Web Frontend:**
    ```bash
    ./scripts/deploy_prod.sh
    ```

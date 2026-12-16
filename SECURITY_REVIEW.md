@@ -46,7 +46,7 @@ Aildata implements a defense-in-depth security architecture tailored for edge de
 - **Data Isolation & 1-Year Retention Purge:** `worker/src/retention.ts` enforces strict ISO date validation (`GLOB`) before purging expired detentions and prunes orphaned `habeas` legal notes alongside expired records.
 - **Client Supply Chain & Asset Security:**
   - Replaced vulnerable npm `xlsx@0.18.5` (Prototype Pollution `GHSA-4r6h-8v6p-xvw6` and ReDoS `GHSA-5pgg-2g8v-p4x9`) with SheetJS `0.20.3` and applied non-breaking `npm audit fix` patches eliminating all Critical and High vulnerabilities (`cross-spawn`, `ws`, `terser`, `node-forge`, `glob`). Remaining 6 moderate transitive dev/UI advisories (`css-what`/`css-select` via `react-native-svg` and `minimatch` via `@expo/fingerprint`/`expo`) require upstream Expo SDK / `react-native-svg` releases.
-  - `src/components/WorldHeatMap.tsx` bundles Leaflet CSS and Natural Earth 110m GeoJSON locally with zero external CDN requests.
+  - `src/components/WorldHeatMap.tsx` bundles Leaflet CSS and Natural Earth 110m GeoJSON locally, and `src/components/QrCodeSvg.tsx` renders TOTP QR codes 100% offline in SVG — zero external CDN or QR API requests.
   - `public/_headers` (deployed to `dist/_headers`) enforces CSP, HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Permissions-Policy` on Cloudflare Pages.
   - Local SQLite files (`*.db`, `*.sqlite*`) and `.dev.vars` are gitignored; `aildata.db` has been untracked from git.
 
@@ -79,12 +79,15 @@ To ensure accountability, compliance, and non-repudiation, an immutable audit lo
   npx wrangler secret put GOOGLE_CLIENT_SECRET
   ```
 - The Pages `API_WORKER` → `aildata` Service Binding is declared in code and applied automatically by `./scripts/deploy_pages.sh` (also called by `./scripts/deploy_prod.sh`); no dashboard step is required.
-- Apply pending migrations to remote D1 in order:
+- Apply incremental migrations to remote D1 in order (`0012` through `0017`, all applied to production `aildata-db`):
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=migrations/0012_audit_log_immutability.sql
   npx wrangler d1 execute aildata-db --remote --file=migrations/0013_better_auth.sql
+  npx wrangler d1 execute aildata-db --remote --file=migrations/0014_cleanup_legacy_auth.sql
+  npx wrangler d1 execute aildata-db --remote --file=migrations/0015_search_performance_indexes.sql
+  npx wrangler d1 execute aildata-db --remote --file=migrations/0016_correspondence_history.sql
+  npx wrangler d1 execute aildata-db --remote --file=migrations/0017_session_step_up.sql
   ```
-  *(Once production login is verified, optionally run `migrations/0014_cleanup_legacy_auth.sql` to drop the legacy `users` and `failed_logins` tables.)*
 - **Do NOT set `ALLOW_LOCALHOST_CORS`** in production `wrangler.toml` or Cloudflare Dashboard variables; keep it exclusively in local gitignored `.dev.vars`.
 
 ### 2. Cloudflare WAF Rate Limiting & Edge Settings
