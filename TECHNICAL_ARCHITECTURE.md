@@ -94,15 +94,19 @@ To balance historical data retention with privacy and storage efficiency:
 | :--- | :--- | :--- |
 | `GET /api/auth/setup-status` | Public | Returns `{ googleEnabled }` based on Google OAuth secret presence |
 | `GET /api/auth/me` | Authenticated | Returns live authenticated `{ user }` (`id`, `email`, `name`, `role`, `twoFactorEnabled`, `passkeyCount`, `mfaEnrolled`, `mfaRequired`, `sessionCreatedAt`, `stepUpVerifiedAt`) from Better Auth session cookie |
+| `PATCH /api/auth/profile` | Authenticated + MFA (All 5 roles) | Updates caller's own friendly display name (`1–80` chars, formula-prefix safe), syncs caller's already-linked active `correspondence.penpal` rows (never auto-claims unlinked rows), and logs `USER_DISPLAY_NAME_UPDATED` |
 | `/api/auth/*` (Better Auth) | Public / Session | Better Auth handler for email sign-in, sign-out, TOTP 2FA (`/two-factor/*`), Passkeys (`/passkey/*`), Google OAuth (`/sign-in/social`, `/callback/google`), and session management |
 | `POST /api/auth/step-up` | Authenticated + MFA | Re-verifies caller password (`5 / 15m` D1 rate limit) and updates `session.stepUpVerifiedAt` for a fresh 10-minute window (`STEP_UP_VERIFIED`) |
-| `POST /api/auth/register` | **Admin** (+ Step-Up for `admin`) | Direct admin-only user creation (min 8-char password); initial admin on empty DBs is bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
-| `POST /api/auth/invite` | **Admin** (+ Step-Up for `admin`) | Generates a 7-day secure one-click activation link (stored as SHA-256 hash) |
-| `GET /api/auth/invite/:token` | Public | Validates an invitation link (via SHA-256 hash lookup) and returns pre-filled email and role |
-| `POST /api/auth/activate` | Public | Allows invited users to choose their own password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
-| `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
+| `POST /api/auth/register` | **Admin** (+ Step-Up for `admin`) | Direct admin-only user creation (min 8-char password, optional display name); initial admin on empty DBs is bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
+| `POST /api/auth/invite` | **Admin** (+ Step-Up for `admin`) | Generates a 7-day secure one-click activation link (stored as SHA-256 hash; optional display name) |
+| `GET /api/auth/invite/:token` | Public | Validates an invitation link (via SHA-256 hash lookup) and returns pre-filled email, display name, and role |
+| `POST /api/auth/activate` | Public | Allows invited users to set/customize their friendly display name and password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
+| `GET /api/admin/users` | **Admin** | Lists all team accounts with display names, roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts (paginated `10/25/50` in UI) |
+| `GET /api/admin/sessions` | **Admin** | Lists non-expired device sessions across all users (or filtered by `?userId=`), returning device/IP/timestamp metadata and `isCurrentSession` (session tokens are never returned) |
+| `POST /api/admin/sessions/terminate` | **Admin** (+ Step-Up for `admin` sessions) | Terminates 1–100 selected active sessions atomically and records `ADMIN_SESSIONS_TERMINATED` in `audit_logs` |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
 | `GET /api/admin/entities/:table` | **Admin** | Server-paginated (`limit` `1..100`) entity inspector (`worker/src/entityInspector.ts`) for allowlisted normalized tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `correspondence_notes`, `facilities`, `agencies`, `habeas`) supporting grouped counts, `?repeatsOnly=true` (`COUNT > 1`), per-table `?groupBy=`, search, and `?mode=rows` |
+| `PATCH /api/admin/users/:id/name` | **Admin** | Updates any user's friendly display name, syncs their already-linked active `correspondence.penpal` rows, and logs `ADMIN_USER_DISPLAY_NAME_UPDATED` |
 | `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `penpal_coordinator`, `viewer`, `penpal`), revokes active sessions, enforces last-admin guard |
 | `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates user account, revokes active sessions & pending invites, auto-ends active penpal matches on suspend (`CORRESPONDENCE_AUTO_ENDED`), enforces self/sole-admin safeguards |
 | `POST /api/admin/users/:id/unlock` | **Admin** | Clears 2FA lockout and auth/step-up D1 rate-limit entries for a user (audit-logged `ACCOUNT_UNLOCKED`) |
@@ -118,15 +122,15 @@ To balance historical data retention with privacy and storage efficiency:
 | `GET /api/stats` | Viewer+ (blocked for `penpal`) | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
 | `GET /api/analytics/options` | **Coordinator+** | Returns distinct filter dropdown values for the Advanced Analytics tab (`penpal_coordinator`, `analyst`, `admin`) |
 | `POST /api/analytics/summary` | **Coordinator+** | Computes filtered cohort summary, allowlisted cross-tab pivot, LOS percentiles, facility flows, and legal/charge/habeas breakdowns |
-| `POST /api/analytics/drilldown` | **Coordinator+** | Returns paginated detainee/detention rows for a clicked analytics slice |
+| `POST /api/analytics/drilldown` | **Coordinator+** | Returns deterministically paginated detainee/detention rows for a clicked analytics slice with allowlisted full-slice sorting (`sortBy`, `sortOrder`, nulls last) |
 | `POST /api/analytics/timeseries` | **Coordinator+** | Computes daily/weekly/monthly active census, bookings vs. departures net flow, and repeat-booking metrics (stitched with `aggregate_rollups`) |
 | `POST /api/analytics/compare` | **Coordinator+** | Compares two custom date windows side-by-side with exact metric deltas |
 | `GET /api/penpals/volunteers` | **Coordinator+** | Returns active `penpal` user directory with caseload counts, unlinked legacy free-text names, and in-custody penpal coverage summary |
 | `POST /api/penpals/link-legacy` | **Coordinator+** | Batch-links legacy free-text `correspondence.penpal` names to an active `penpal` user account (`PENPAL_ACCOUNT_LINKED`) |
 | `POST /api/penpals/export` | **Coordinator+** | Audited, formula-safe CSV export of scoped penpal/mailing rosters (`PENPAL_ROSTER_EXPORTED`) |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (capped at 50,000 rows / 100 MB) |
-| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, per-field manual overrides (audit-logged per record as `IMPORT_MANUAL_OVERRIDE` with before/after diffs), and 50,000-row / 100 MB cap |
-| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (capped at 50,000 rows / 100 MB) |
+| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, validated `penpal_user_id` linking & unambiguous plain-text penpal auto-matching, per-field manual overrides (`IMPORT_MANUAL_OVERRIDE`), and 50,000-row / 100 MB cap |
+| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables with validated `penpal_user_id` linking & unambiguous plain-text penpal auto-matching (capped at 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
 | `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Deletes category records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all`) |
 | `DELETE /api/records` | **Admin** (+ Step-Up) | Clears database records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all`) |

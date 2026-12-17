@@ -65,7 +65,7 @@ aildata/
 │   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
 │   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
-│   ├── components/             # AccountSecurityModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
 │   └── views/                  # DashboardView, MyPenpalsView, PenpalCoordinatorView, AnalyticsView,
@@ -101,16 +101,20 @@ aildata/
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
 | `GET /api/auth/setup-status` | Public | Returns `{ googleEnabled }` based on Google OAuth configuration |
-| `GET /api/auth/me` | Authenticated | Returns live authenticated user profile (incl. `mfaEnrolled`, `passkeyCount`, `stepUpVerifiedAt`) from `HttpOnly` cookie |
+| `GET /api/auth/me` | Authenticated | Returns live authenticated user profile (incl. `name`, `mfaEnrolled`, `passkeyCount`, `stepUpVerifiedAt`) from `HttpOnly` cookie |
+| `PATCH /api/auth/profile` | Authenticated + MFA (All 5 roles) | Updates caller's own friendly display name, syncs their already-linked active penpal matches (`USER_DISPLAY_NAME_UPDATED`) |
 | `/api/auth/*` (Better Auth) | Public / Session | Better Auth endpoints for email sign-in, sign-out, TOTP 2FA, Passkeys, Google OAuth, and session revocation |
 | `POST /api/auth/step-up` | Authenticated + MFA | Re-verifies current password (`5 / 15m` rate limit) to refresh the 10-minute Step-Up window (`STEP_UP_VERIFIED`) |
-| `POST /api/auth/register` | **Admin** (+ Step-Up for `admin`) | Direct admin-only account creation (min 8-char password); initial admin bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
-| `POST /api/auth/invite` | **Admin** (+ Step-Up for `admin`) | Generates a 7-day activation link (stored as SHA-256 hash; shared as `/#invite=...`) |
-| `GET /api/auth/invite/:token` | Public | Validates an invitation token (SHA-256 lookup) and returns pre-filled email and role |
-| `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
-| `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
+| `POST /api/auth/register` | **Admin** (+ Step-Up for `admin`) | Direct admin-only account creation (min 8-char password, optional display name); initial admin bootstrapped out-of-band via `scripts/bootstrap_admin.mjs` |
+| `POST /api/auth/invite` | **Admin** (+ Step-Up for `admin`) | Generates a 7-day activation link (stored as SHA-256 hash; shared as `/#invite=...`; optional display name) |
+| `GET /api/auth/invite/:token` | Public | Validates an invitation token (SHA-256 lookup) and returns pre-filled email, display name, and role |
+| `POST /api/auth/activate` | Public | Allows invited users to set their display name and password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
+| `GET /api/admin/users` | **Admin** | Lists all team accounts with display names, roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
+| `GET /api/admin/sessions` | **Admin** | Lists non-expired active sessions across all users (or `?userId=`) with device/IP/timestamp metadata (tokens never returned) |
+| `POST /api/admin/sessions/terminate` | **Admin** (+ Step-Up for `admin` sessions) | Selectively or bulk-terminates 1–100 active sessions (`ADMIN_SESSIONS_TERMINATED`) |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
 | `GET /api/admin/entities/:table` | **Admin** | Paginated (`1..100`) grouped counts, repeats (`?repeatsOnly=true`), and raw rows for allowlisted normalized tables |
+| `PATCH /api/admin/users/:id/name` | **Admin** | Updates any user's friendly display name and syncs their already-linked active penpal matches (`ADMIN_USER_DISPLAY_NAME_UPDATED`) |
 | `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `penpal_coordinator`, `viewer`, `penpal`), revokes active sessions, last-admin guard |
 | `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates account, revokes active sessions & pending invites, auto-ends active penpal matches on suspend, self/sole-admin safeguards |
 | `POST /api/admin/users/:id/unlock` | **Admin** | Clears 2FA lockout and auth/step-up D1 rate-limit buckets (`ACCOUNT_UNLOCKED`) |
@@ -128,12 +132,12 @@ aildata/
 | `POST /api/penpals/link-legacy` | **Coordinator+** | Batch-links legacy free-text penpal names to registered `penpal` user accounts (`PENPAL_ACCOUNT_LINKED`) |
 | `POST /api/penpals/export` | **Coordinator+** | Audited, formula-safe CSV export of scoped penpal/mailing rosters (`PENPAL_ROSTER_EXPORTED`) |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (up to 50,000 rows / 100 MB) |
-| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification (up to 50,000 combined rows / 100 MB) |
-| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (up to 50,000 rows / 100 MB) |
+| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, validated `penpal_user_id` & unambiguous plain-text penpal auto-matching (up to 50,000 combined rows / 100 MB) |
+| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables with validated `penpal_user_id` & unambiguous plain-text penpal auto-matching (up to 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
 | `GET /api/analytics/options` | **Coordinator+** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
 | `POST /api/analytics/summary` | **Coordinator+** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
-| `POST /api/analytics/drilldown` | **Coordinator+** | Paginated detainee drill-down for clicked analytics slices |
+| `POST /api/analytics/drilldown` | **Coordinator+** | Deterministically paginated detainee drill-down with allowlisted full-slice sorting (`sortBy`, `sortOrder`) |
 | `POST /api/analytics/timeseries` | **Coordinator+** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
 | `POST /api/analytics/compare` | **Coordinator+** | Side-by-side custom date window comparison with metric deltas |
 | `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped category deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
