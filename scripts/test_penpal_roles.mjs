@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+
+const ROOT = process.cwd();
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'aildata-worker-test-'));
+
+function compileWorker() {
+  const tsconfigPath = path.join(TMP_DIR, 'tsconfig.worker.json');
+  const outDir = path.join(TMP_DIR, 'out');
+  // Symlink node_modules before tsc so both compilation and runtime resolve project dependencies
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(TMP_DIR, 'node_modules'));
+  fs.writeFileSync(
+    tsconfigPath,
+    JSON.stringify({
+      compilerOptions: {
+        target: 'ES2022',
+        module: 'CommonJS',
+        moduleResolution: 'node',
+        ignoreDeprecations: '6.0',
+        esModuleInterop: true,
+        strict: false,
+        skipLibCheck: true,
+        types: ['@cloudflare/workers-types'],
+        rootDir: path.join(ROOT, 'worker'),
+        outDir,
+      },
+      include: [path.join(ROOT, 'worker/**/*.ts')],
+    })
+  );
+  execFileSync(path.join(ROOT, 'node_modules/.bin/tsc'), ['-p', tsconfigPath], {
+    stdio: 'inherit',
+  });
+  fs.writeFileSync(path.join(outDir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+  return path.join(outDir, 'index.js');
+}
+
+function createD1Adapter(db) {
+  function makePrepared(sql, params = []) {
+    return {
+      bind(...args) {
+        return makePrepared(sql, args.map(v => (v === undefined ? null : v)));
+      },
+      async first(colName) {
+        const stmt = db.prepare(sql);
+        const row = stmt.get(...params);
+        if (!row) return null;
+        return colName ? row[colName] : row;
+      },
+      async all() {
+        const stmt = db.prepare(sql);
+        const results = stmt.all(...params);
+        return { results, success: true, meta: {} };
+      },
+      async raw(options = {}) {
+        const stmt = db.prepare(sql);
+        const rows = stmt.all(...params);
+        const values = rows.map(r => Object.values(r));
+        if (options?.columnNames && rows.length > 0) {
+          return [Object.keys(rows[0]), ...values];
+        }
+        return values;
+      },
+      async run() {
+        const stmt = db.prepare(sql);
+        const info = stmt.run(...params);
+        return {
+          success: true,
+          meta: {
+            changes: Number(info.changes ?? 0),
+            last_row_id: Number(info.lastInsertRowid ?? 0),
+          },
+        };
+      },
+      _sql: sql,
+      _params: params,
+    };
+  }
+
+  return {
+    prepare(sql) {
+      return makePrepared(sql);
+    },
+    async batch(statements) {
+      const out = [];
+      db.exec('BEGIN');
+      try {
+        for (const s of statements) {
+          out.push(await s.run());
+        }
+        db.exec('COMMIT');
+        return out;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+    },
+    async exec(sql) {
+      db.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+  };
+}
+
+function seedSession(db, { id, email, name, role, mfaEnrolled = true }) {
+  const now = Date.now();
+  const token = `tok_${crypto.randomBytes(24).toString('hex')}`;
+  db.prepare(
+    `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status)
+     VALUES (?, ?, ?, 1, ?, ?, ?, ?, 'active')`
+  ).run(id, name, email, now, now, mfaEnrolled ? 1 : 0, role);
+
+  db.prepare(
+    `INSERT INTO session (id, expiresAt, token, createdAt, updatedAt, userId, stepUpVerifiedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(`sess_${id}`, now + 3600_000, token, now, now, id, now);
+
+  // Better Auth uses signed cookie format `<token>.<hmac>` verified against BETTER_AUTH_SECRET,
+  // or we can sign it with HMAC-SHA256 using the exact Better Auth cookie signer.
+  return token;
+}
+
+function signCookieToken(token, secret) {
+  const sig = crypto.createHmac('sha256', secret).update(token).digest('base64');
+  return encodeURIComponent(`${token}.${sig}`);
+}
+
+async function main() {
+  const workerPath = compileWorker();
+  const workerMod = await import(pathToFileURL(workerPath).href);
+  const worker = workerMod.default?.default || workerMod.default;
+
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = ON;');
+  const schemaSql = fs.readFileSync(path.join(ROOT, 'src/database/d1_schema.sql'), 'utf8');
+  db.exec(schemaSql);
+
+  const secret = 'test-better-auth-secret-with-more-than-32-chars!!';
+  const env = {
+    DB: createD1Adapter(db),
+    BETTER_AUTH_SECRET: secret,
+    BETTER_AUTH_URL: 'http://localhost:8787',
+    ALLOW_LOCALHOST_CORS: 'true',
+  };
+
+  const ctx = { waitUntil() {}, passThroughOnException() {} };
+
+  const adminToken = seedSession(db, {
+    id: 'usr_admin',
+    email: 'admin@test.org',
+    name: 'Root Admin',
+    role: 'admin',
+  });
+  const coordToken = seedSession(db, {
+    id: 'usr_coord',
+    email: 'coord@test.org',
+    name: 'Sam Coordinator',
+    role: 'penpal_coordinator',
+  });
+  const viewerToken = seedSession(db, {
+    id: 'usr_viewer',
+    email: 'viewer@test.org',
+    name: 'Vic Viewer',
+    role: 'viewer',
+  });
+  const penpalAToken = seedSession(db, {
+    id: 'usr_penpal_a',
+    email: 'jane@test.org',
+    name: 'Jane Volunteer',
+    role: 'penpal',
+  });
+  const penpalBToken = seedSession(db, {
+    id: 'usr_penpal_b',
+    email: 'bob@test.org',
+    name: 'Bob Volunteer',
+    role: 'penpal',
+  });
+
+  async function api(token, method, urlPath, body) {
+    const cookieVal = signCookieToken(token, secret);
+    const headers = {
+      Origin: 'http://localhost:8081',
+      Cookie: `better-auth.session_token=${cookieVal}`,
+    };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const req = new Request(`http://localhost:8787${urlPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const res = await worker.fetch(req, env, ctx);
+    const json = await res.json().catch(() => ({}));
+    return { status: res.status, json };
+  }
+
+  // Seed detainees & detentions
+  db.prepare(`INSERT INTO facilities (id, name) VALUES (1, 'Origin Fac'), (2, 'Transfer Fac')`).run();
+  db.prepare(`INSERT INTO agencies (id, name) VALUES (1, 'ICE ERO')`).run();
+  db.prepare(
+    `INSERT INTO detainees (id, jacket_number, name, age, race, sex, country, ice_case_number)
+     VALUES
+       ('det_1', 'J100', 'Alice Detainee', '30', 'H', 'F', 'Mexico', 'A123456789'),
+       ('det_2', 'J200', 'Carlos Detainee', '35', 'H', 'M', 'Guatemala', 'A987654321'),
+       ('det_3', 'J300', '=FORMULA(1+1)', '28', 'B', 'M', 'Haiti', 'A555555555')`
+  ).run();
+  db.prepare(
+    `INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, came_from, sent_to, delivering_agency)
+     VALUES
+       ('dt_1', 'det_1', 'roster.xlsx', '2026-10-01', NULL, 'A-12', 1, NULL, 1),
+       ('dt_2', 'det_2', 'roster.xlsx', '2026-09-01', '2026-11-15', 'B-04', 1, 2, 1),
+       ('dt_3', 'det_3', 'roster.xlsx', '2026-11-01', NULL, 'C-09', 1, NULL, 1)`
+  ).run();
+  // Legacy free-text penpal on det_2 & prior inactive penpal on det_1
+  db.prepare(
+    `INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at, ended_at)
+     VALUES
+       ('det_1', 'Prior Volunteer', NULL, 'Old note', 0, '2026-10-02', '2026-10-10'),
+       ('det_2', 'Jane Legacy', NULL, 'Transferred to Transfer Fac', 1, '2026-09-05', NULL)`
+  ).run();
+
+  console.log('1. Testing Admin invite & role validation for penpal and penpal_coordinator...');
+  const invRes = await api(adminToken, 'POST', '/api/auth/invite', {
+    email: 'newpenpal@test.org',
+    name: 'New Penpal',
+    role: 'penpal',
+  });
+  assert.equal(invRes.status, 201, `Expected 201, got ${invRes.status}: ${JSON.stringify(invRes.json)}`);
+  assert.equal(invRes.json.role, 'penpal');
+  assert.equal(invRes.json.name, 'New Penpal');
+
+  const badRoleRes = await api(adminToken, 'PATCH', '/api/admin/users/usr_viewer/role', { role: 'superuser' });
+  assert.equal(badRoleRes.status, 400);
+
+  console.log('2. Testing Coordinator RBAC boundaries (allowed vs blocked routes)...');
+  assert.equal((await api(coordToken, 'GET', '/api/stats')).status, 200);
+  assert.equal((await api(coordToken, 'GET', '/api/analytics/options')).status, 200);
+  assert.equal((await api(coordToken, 'POST', '/api/analytics/summary', {})).status, 200);
+  assert.equal((await api(coordToken, 'GET', '/api/penpals/volunteers')).status, 200);
+
+  // Blocked routes for coordinator
+  assert.equal((await api(coordToken, 'GET', '/api/records')).status, 403);
+  assert.equal((await api(coordToken, 'POST', '/api/records/analyze', { category: 'x', rows: [] })).status, 403);
+  assert.equal((await api(coordToken, 'POST', '/api/export', {})).status, 403);
+  assert.equal((await api(coordToken, 'GET', '/api/admin/users')).status, 403);
+  assert.equal((await api(coordToken, 'POST', '/api/auth/invite', { email: 'x@test.org', role: 'penpal' })).status, 403);
+
+  // Coordinator cannot edit non-correspondence detainee fields
+  const forbiddenEdit = await api(coordToken, 'PATCH', '/api/detainees/det_1', {
+    penpal: 'Jane Volunteer',
+    name: 'Hacked Name',
+  });
+  assert.equal(forbiddenEdit.status, 403);
+
+  console.log('3. Testing Coordinator assigning linked penpal user + rotation...');
+  const assignRes = await api(coordToken, 'PATCH', '/api/detainees/det_1', {
+    penpal_user_id: 'usr_penpal_a',
+    loc_note: 'Cell A-12 verified',
+  });
+  assert.equal(assignRes.status, 200, JSON.stringify(assignRes.json));
+
+  // Assign det_3 to penpal B, then rotate to penpal A so penpal B has a former match
+  assert.equal(
+    (await api(coordToken, 'PATCH', '/api/detainees/det_3', { penpal_user_id: 'usr_penpal_b' })).status,
+    200
+  );
+  assert.equal(
+    (await api(coordToken, 'PATCH', '/api/detainees/det_3', { penpal_user_id: 'usr_penpal_a' })).status,
+    200
+  );
+
+  console.log('4. Testing Coordinator legacy free-text linking...');
+  const volDirBefore = await api(coordToken, 'GET', '/api/penpals/volunteers');
+  assert.equal(volDirBefore.status, 200);
+  assert.ok(volDirBefore.json.unlinkedNames.some(u => u.penpalName === 'Jane Legacy'));
+
+  const linkRes = await api(coordToken, 'POST', '/api/penpals/link-legacy', {
+    penpalName: 'Jane Legacy',
+    penpalUserId: 'usr_penpal_a',
+    includeHistory: true,
+  });
+  assert.equal(linkRes.status, 200);
+  assert.equal(linkRes.json.updatedRows, 1);
+
+  console.log('5. Testing Penpal Volunteer strict scoping, prior history, and active-only notes...');
+  // Blocked endpoints for penpal
+  assert.equal((await api(penpalAToken, 'GET', '/api/stats')).status, 403);
+  assert.equal((await api(penpalAToken, 'GET', '/api/records/categories')).status, 403);
+  assert.equal((await api(penpalAToken, 'GET', '/api/analytics/options')).status, 403);
+  assert.equal((await api(penpalAToken, 'GET', '/api/penpals/volunteers')).status, 403);
+  assert.equal((await api(penpalAToken, 'POST', '/api/penpals/export', {})).status, 403);
+  assert.equal((await api(penpalAToken, 'PATCH', '/api/detainees/det_1', { loc_note: 'nope' })).status, 403);
+
+  // Penpal B only has a FORMER match on det_3, and ZERO access to det_1 / det_2
+  const penpalBAll = await api(penpalBToken, 'GET', '/api/detainees');
+  assert.equal(penpalBAll.status, 200);
+  assert.equal(penpalBAll.json.total, 1);
+  assert.equal(penpalBAll.json.results[0].id, 'det_3');
+  assert.equal(Number(penpalBAll.json.results[0].my_match_active), 0);
+
+  const penpalBActive = await api(penpalBToken, 'GET', '/api/detainees?matchStatus=active');
+  assert.equal(penpalBActive.json.total, 0);
+  const penpalBFormer = await api(penpalBToken, 'GET', '/api/detainees?matchStatus=former');
+  assert.equal(penpalBFormer.json.total, 1);
+
+  // Penpal B gets 404 on non-matched det_1 (no ID enumeration)
+  assert.equal((await api(penpalBToken, 'GET', '/api/detainees/det_1')).status, 404);
+  // Penpal B CAN view former match det_3 (with full fields + prior correspondence)
+  const penpalBDet3 = await api(penpalBToken, 'GET', '/api/detainees/det_3');
+  assert.equal(penpalBDet3.status, 200);
+  assert.equal(penpalBDet3.json.canAddCorrespondenceNote, false);
+  // Penpal B CANNOT log note on former match (403) or non-matched detainee (404)
+  assert.equal(
+    (await api(penpalBToken, 'POST', '/api/detainees/det_3/correspondence-notes', { note: 'Former note' })).status,
+    403
+  );
+  assert.equal(
+    (await api(penpalBToken, 'POST', '/api/detainees/det_1/correspondence-notes', { note: 'Unauthorized' })).status,
+    404
+  );
+
+  // Penpal A has active matches on det_1, det_2, det_3 and CAN see prior correspondence + log notes
+  const penpalADet1 = await api(penpalAToken, 'GET', '/api/detainees/det_1');
+  assert.equal(penpalADet1.status, 200);
+  assert.equal(penpalADet1.json.canAddCorrespondenceNote, true);
+  assert.ok(penpalADet1.json.correspondence.some(c => c.penpal === 'Prior Volunteer'), 'Should include prior correspondence row');
+
+  const noteRes = await api(penpalAToken, 'POST', '/api/detainees/det_1/correspondence-notes', {
+    note: 'Sent intro letter today.',
+  });
+  assert.equal(noteRes.status, 201);
+  assert.equal(noteRes.json.note.note, 'Sent intro letter today.');
+
+  // Viewer cannot log notes or access coordinator endpoints
+  assert.equal(
+    (await api(viewerToken, 'POST', '/api/detainees/det_1/correspondence-notes', { note: 'Viewer note' })).status,
+    403
+  );
+  assert.equal((await api(viewerToken, 'GET', '/api/penpals/volunteers')).status, 403);
+
+  console.log('6. Testing Coordinator audited CSV export with formula-injection protection...');
+  const exportRes = await api(coordToken, 'POST', '/api/penpals/export', { scope: 'active_matches' });
+  assert.equal(exportRes.status, 200);
+  assert.equal(exportRes.json.rowCount, 2); // det_1 and det_3 are in custody with active penpals
+  assert.ok(exportRes.json.csv.includes("'=FORMULA(1+1)"), 'Expected formula-injection prefix on =FORMULA(1+1)');
+
+  console.log('7. Testing Auto-End on Suspend & Delete...');
+  const suspRes = await api(adminToken, 'PATCH', '/api/admin/users/usr_penpal_a/status', { status: 'suspended' });
+  assert.equal(suspRes.status, 200);
+  assert.equal(suspRes.json.autoEndedMatches, 3);
+
+  const remainingActiveA = db
+    .prepare('SELECT COUNT(*) as c FROM correspondence WHERE penpal_user_id = ? AND COALESCE(is_active, 1) = 1')
+    .get('usr_penpal_a');
+  assert.equal(Number(remainingActiveA.c), 0, 'All active matches for suspended penpal must be ended');
+
+  // Re-assign det_1 to penpal B and delete penpal B to test auto-end on DELETE
+  assert.equal(
+    (await api(coordToken, 'PATCH', '/api/detainees/det_1', { penpal_user_id: 'usr_penpal_b' })).status,
+    200
+  );
+  const delRes = await api(adminToken, 'DELETE', '/api/admin/users/usr_penpal_b');
+  assert.equal(delRes.status, 200, JSON.stringify(delRes.json));
+  assert.equal(delRes.json.autoEndedMatches, 1);
+
+  const det1ActiveAfterDel = db
+    .prepare('SELECT COUNT(*) as c FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1')
+    .get('det_1');
+  assert.equal(Number(det1ActiveAfterDel.c), 0, 'Active match for deleted penpal must be deactivated before user delete');
+
+  console.log('8. Verifying immutable audit logs recorded all new actions...');
+  const auditActions = db
+    .prepare('SELECT DISTINCT action FROM audit_logs')
+    .all()
+    .map(r => r.action);
+  for (const expected of [
+    'CORRESPONDENCE_MODIFIED',
+    'CORRESPONDENCE_NOTE_ADDED',
+    'PENPAL_ACCOUNT_LINKED',
+    'PENPAL_ROSTER_EXPORTED',
+    'CORRESPONDENCE_AUTO_ENDED',
+    'STATUS_CHANGED',
+    'USER_DELETED',
+  ]) {
+    assert.ok(auditActions.includes(expected), `Missing expected audit log action: ${expected}`);
+  }
+
+  console.log('✅ ALL PENPAL & COORDINATOR RBAC / WORKFLOW TESTS PASSED!');
+}
+
+try {
+  await main();
+} finally {
+  fs.rmSync(TMP_DIR, { recursive: true, force: true });
+}

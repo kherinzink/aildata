@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, TextInput, View, Modal, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { DatePickerModal } from './DatePicker';
-import { updateDetainee, getDetaineeDetail, getAuthUser } from '../services/dataService';
+import { updateDetainee, getDetaineeDetail, getAuthUser, addCorrespondenceNote, CorrespondenceNote } from '../services/dataService';
 
 export interface CorrespondenceHistoryItem {
   id?: number | string;
   penpal?: string | null;
+  penpal_user_id?: string | null;
+  penpal_user_name?: string | null;
+  penpal_user_email?: string | null;
   loc_note?: string | null;
   is_active?: number | boolean | null;
   assigned_at?: string | null;
@@ -124,6 +127,8 @@ export interface DetaineeDetailRecord {
   penpal?: string;
   loc_note?: string;
   correspondenceHistory?: CorrespondenceHistoryItem[];
+  correspondenceNotes?: CorrespondenceNote[];
+  canAddCorrespondenceNote?: boolean;
   // Raw Data fallback
   rawAttributes?: Record<string, any>;
 }
@@ -157,14 +162,20 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [staysList, setStaysList] = useState<DetentionStayDetail[]>([]);
   const [selectedStayIndex, setSelectedStayIndex] = useState<number>(0);
 
-  // Penpal editing & history state
+  // Penpal editing, history & check-in notes state
   const [activePenpal, setActivePenpal] = useState<string>('');
   const [correspondenceHistory, setCorrespondenceHistory] = useState<CorrespondenceHistoryItem[]>([]);
+  const [correspondenceNotes, setCorrespondenceNotes] = useState<CorrespondenceNote[]>([]);
+  const [canAddNote, setCanAddNote] = useState<boolean>(false);
+  const [noteDraft, setNoteDraft] = useState<string>('');
+  const [savingNote, setSavingNote] = useState<boolean>(false);
   const [editingPenpal, setEditingPenpal] = useState<boolean>(false);
   const [penpalDraft, setPenpalDraft] = useState<string>('');
 
   const authUser = getAuthUser();
   const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
+  const canEditCorrespondence =
+    authUser?.role === 'admin' || authUser?.role === 'analyst' || authUser?.role === 'penpal_coordinator';
 
   useEffect(() => {
     if (detainee) {
@@ -179,6 +190,13 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       });
       setActivePenpal(detainee.penpal || '');
       setCorrespondenceHistory(detainee.correspondenceHistory || []);
+      setCorrespondenceNotes(detainee.correspondenceNotes || []);
+      setCanAddNote(
+        typeof detainee.canAddCorrespondenceNote === 'boolean'
+          ? detainee.canAddCorrespondenceNote
+          : canEditCorrespondence
+      );
+      setNoteDraft('');
       setEditingPenpal(false);
       setPenpalDraft(detainee.penpal || '');
       setToastMessage(null);
@@ -204,7 +222,19 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setCorrespondenceHistory(detainee.correspondenceHistory);
       setActivePenpal(detainee.penpal || '');
     }
-  }, [detainee?.stays, detainee?.correspondenceHistory, detainee?.penpal]);
+    if (Array.isArray(detainee.correspondenceNotes)) {
+      setCorrespondenceNotes(detainee.correspondenceNotes);
+    }
+    if (typeof detainee.canAddCorrespondenceNote === 'boolean') {
+      setCanAddNote(detainee.canAddCorrespondenceNote);
+    }
+  }, [
+    detainee?.stays,
+    detainee?.correspondenceHistory,
+    detainee?.correspondenceNotes,
+    detainee?.canAddCorrespondenceNote,
+    detainee?.penpal
+  ]);
 
   if (!detainee) return null;
 
@@ -281,6 +311,27 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setTimeout(() => setToastMessage(null), 4000);
     } finally {
       setSavingField(null);
+    }
+  };
+
+  const handleAddCorrespondenceNote = async () => {
+    if (!detainee.id) return;
+    const cleaned = noteDraft.trim();
+    if (!cleaned) return;
+    setSavingNote(true);
+    try {
+      const created = await addCorrespondenceNote(detainee.id, cleaned);
+      setCorrespondenceNotes(prev => [created, ...prev]);
+      detainee.correspondenceNotes = [created, ...(detainee.correspondenceNotes || [])];
+      setNoteDraft('');
+      setToastMessage('✓ Correspondence note logged');
+      setTimeout(() => setToastMessage(null), 3500);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      setToastMessage(`⚠️ Failed to log note: ${e.message}`);
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -595,7 +646,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                           <Text style={styles.activePillText}>ACTIVE</Text>
                         </View>
                       )}
-                      {canEdit && Boolean(detainee.id) && (
+                      {canEditCorrespondence && Boolean(detainee.id) && (
                         <View style={styles.penpalActionRow}>
                           <TouchableOpacity
                             style={styles.penpalEditBtn}
@@ -640,7 +691,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     return (
                       <View key={String(entry.id ?? idx)} style={styles.historyRow}>
                         <View style={{ flex: 1 }}>
-                          <Text style={styles.historyPenpalName}>{entry.penpal}</Text>
+                          <Text style={styles.historyPenpalName}>
+                            {entry.penpal}
+                            {entry.penpal_user_email ? ` (${entry.penpal_user_email})` : ''}
+                          </Text>
                           {(start || end) && (
                             <Text style={styles.historyDates}>
                               {start ? `Assigned ${start}` : ''}
@@ -655,6 +709,53 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                       </View>
                     );
                   })}
+                </View>
+              )}
+
+              {/* Chronological Outreach & Check-In Notes */}
+              {(correspondenceNotes.length > 0 || (canAddNote && Boolean(detainee.id))) && (
+                <View style={styles.notesLogBox}>
+                  <Text style={styles.notesLogTitle}>
+                    Correspondence Updates & Check-In Notes ({correspondenceNotes.length})
+                  </Text>
+
+                  {canAddNote && Boolean(detainee.id) && (
+                    <View style={styles.noteComposerRow}>
+                      <TextInput
+                        style={styles.noteComposerInput}
+                        multiline
+                        numberOfLines={2}
+                        placeholder="Log an outreach update (e.g., letter sent, reply received, mail returned)..."
+                        placeholderTextColor="#94a3b8"
+                        value={noteDraft}
+                        onChangeText={setNoteDraft}
+                        maxLength={2000}
+                      />
+                      <TouchableOpacity
+                        style={[styles.noteSubmitBtn, (!noteDraft.trim() || savingNote) && { opacity: 0.5 }]}
+                        disabled={!noteDraft.trim() || savingNote}
+                        onPress={handleAddCorrespondenceNote}
+                      >
+                        <Text style={styles.noteSubmitBtnText}>{savingNote ? 'Saving...' : 'Log Note'}</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {correspondenceNotes.length === 0 ? (
+                    <Text style={styles.notesEmptyText}>No outreach notes logged yet.</Text>
+                  ) : (
+                    correspondenceNotes.map((entry, idx) => (
+                      <View key={String(entry.id ?? idx)} style={styles.noteEntryRow}>
+                        <View style={styles.noteEntryHeader}>
+                          <Text style={styles.noteEntryAuthor}>
+                            {entry.author_name || entry.author_email || 'Team Member'}
+                          </Text>
+                          <Text style={styles.noteEntryDate}>{formatShortDate(entry.created_at) || ''}</Text>
+                        </View>
+                        <Text style={styles.noteEntryBody}>{entry.note}</Text>
+                      </View>
+                    ))
+                  )}
                 </View>
               )}
             </View>
@@ -1095,5 +1196,76 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: '#64748b',
+  },
+  notesLogBox: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    gap: 8,
+  },
+  notesLogTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  noteComposerRow: {
+    gap: 8,
+  },
+  noteComposerInput: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 13,
+    color: '#0f172a',
+    minHeight: 60,
+    textAlignVertical: 'top',
+  },
+  noteSubmitBtn: {
+    alignSelf: 'flex-end',
+    backgroundColor: '#15803d',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  noteSubmitBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  notesEmptyText: {
+    fontSize: 12,
+    color: '#94a3b8',
+    fontStyle: 'italic',
+  },
+  noteEntryRow: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 8,
+    padding: 10,
+    gap: 4,
+  },
+  noteEntryHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  noteEntryAuthor: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1e293b',
+  },
+  noteEntryDate: {
+    fontSize: 11,
+    color: '#64748b',
+  },
+  noteEntryBody: {
+    fontSize: 13,
+    color: '#334155',
+    lineHeight: 18,
   },
 });

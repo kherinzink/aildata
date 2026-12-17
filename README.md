@@ -15,12 +15,14 @@
 - **🔐 Hardened Authentication & Session Security (Better Auth):**
   - **Out-of-Band CLI Admin Bootstrap & Zero Public Signup:** Public self-registration (including first-use web setup and uninvited Google sign-ins) is permanently disabled even on an empty database. Initial root administrators on new environments are bootstrapped out-of-band via authenticated Wrangler CLI (`node scripts/bootstrap_admin.mjs <email> --remote`).
   - **First-Party `HttpOnly` Cookie Sessions:** Powered by **Better Auth** on D1 (`worker/src/auth.ts`) behind a same-origin Cloudflare Pages Function `/api/*` Service Binding proxy (`functions/api/[[path]].ts`, with public `workers_dev` disabled), eliminating `localStorage` bearer tokens. Every request validates the session cookie against live D1 `session` and `user` tables with exact-origin CSRF enforcement and immediate revocation on suspension, demotion, password reset, or deletion.
-  - **Mandatory MFA on All Roles (Passkeys & Offline QR TOTP 2FA) + Optional Google SSO:** Every account (`viewer`, `analyst`, `admin`) must enroll either a 1-click **WebAuthn Passkey** (Touch ID / Face ID / Windows Hello / YubiKey) or **Authenticator App 2FA (TOTP)** (rendered via an offline local SVG QR code with recovery backup codes) before accessing any data or admin endpoint (`403 MFA_ENROLLMENT_REQUIRED`), plus optional Sign in with Google when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are configured.
+  - **Mandatory MFA on All Roles (Passkeys & Offline QR TOTP 2FA) + Optional Google SSO:** Every account (`penpal`, `viewer`, `penpal_coordinator`, `analyst`, `admin`) must enroll either a 1-click **WebAuthn Passkey** (Touch ID / Face ID / Windows Hello / YubiKey) or **Authenticator App 2FA (TOTP)** (rendered via an offline local SVG QR code with recovery backup codes) before accessing any data or admin endpoint (`403 MFA_ENROLLMENT_REQUIRED`), plus optional Sign in with Google when `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` are configured.
   - **10-Minute Step-Up Re-Authentication & Hashed Fragment Invites:** High-risk admin mutations (database reset, category deletion, creating/inviting/promoting/demoting/suspending an `admin`, user deletion, and credential/password resets) enforce a 10-minute session freshness window with in-place verification (`POST /api/auth/step-up`). Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; passwords use Web Crypto PBKDF2-SHA256 (100k iterations) with Better Auth D1 rate limiting.
 - **🛡️ Strict Role-Based Access Control (RBAC):**
-  - **Admin:** Full access via the **🛡️ Admin** tab — invite/manage users, view immutable audit logs with before/after diffs, execute 1-year retention purges, and run scoped staging/relational deletions.
-  - **Analyst:** Access to **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), cell editing in **📊 Spreadsheet Grid** (centered large-text editor modal), raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
+  - **Admin:** Full access via the **🛡️ Admin** tab — invite/manage users (auto-ending active penpal matches on suspend/delete), view immutable audit logs with before/after diffs, execute 1-year retention purges, and run scoped staging/relational deletions.
+  - **Analyst:** Access to **✉️ Penpals**, **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), cell editing in **📊 Spreadsheet Grid** (centered large-text editor modal), raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
+  - **Penpal Coordinator:** Senior non-admin role with **📈 Dashboard**, **✉️ Penpals** (unassigned in-custody queue, volunteer caseloads, account & free-text matching, legacy free-text linking, audited formula-safe mailing CSV export), **🔬 Analytics**, and correspondence-only edits (`Penpal`, `LocNote / Fmr. Penpal`) in **📊 Spreadsheet Grid**; blocked from imports, legal/booking edits, and admin routes.
   - **Viewer:** Read-only access to **📈 Dashboard** (with point-in-time `asOf` cutoff and `Current (In Custody)` / `All` card toggles) and **📊 Spreadsheet Grid** (normalized detainee profiles & detail modal).
+  - **Penpal:** Volunteer role with a dedicated **✉️ My Penpals** workspace strictly scoped server-side to their active and former matches, full detainee/correspondence visibility on those matches, and logging dated correspondence notes on **active matches only** (blocked from Dashboard, Analytics, Spreadsheet Grid, and unmatched records).
 - **📊 Deterministic Relational Normalization & Formula Sanitization:**
   - Client-side header scanner (`xlsx@0.20.3`) detects headers across rows `0..4` and strips `=TODAY()` departure formulas as active custody.
   - Worker pipeline populates raw staging (`dynamic_records`) alongside normalized relational tables (`detainees`, `facilities`, `agencies`, `habeas`, `detentions`, `charges`, `legal_proceedings`, `correspondence`), sanitizing Excel cross-sheet errors (`#REF!`, `#N/A`, `"Unclear: ..."`, `0`, `FALSE`), facility match suffixes (`A#match w/...`), A-number/prompt placeholders, and computing `days_in_gcj` and `day_wait` (`Departure Date − Decision Date`) dynamically in SQL.
@@ -46,7 +48,7 @@
 +-------------------------------------------------------------------------+
 | Active Deployment (Closed Team Access)                                  |
 | -> Admins invite colleagues via /#invite=... (SHA-256 hashed in D1)     |
-| -> All roles (viewer/analyst/admin) must enroll Passkey or TOTP 2FA     |
+| -> All roles (penpal/viewer/coordinator/analyst/admin) must enroll MFA  |
 | -> Destructive & admin-privilege mutations require 10-min Step-Up auth  |
 +-------------------------------------------------------------------------+
 ```
@@ -66,8 +68,8 @@ aildata/
 │   ├── components/             # AccountSecurityModal, QrCodeSvg, DetaineeDetailModal, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
-│   └── views/                  # DashboardView, AnalyticsView, SpreadsheetView, ImportFileView,
-│                               # AddRecordView, AdminView, AuthView
+│   └── views/                  # DashboardView, MyPenpalsView, PenpalCoordinatorView, AnalyticsView,
+│                               # SpreadsheetView, ImportFileView, AddRecordView, AdminView, AuthView
 ├── worker/
 │   ├── index.ts                # Cloudflare Worker API gateway (Auth, RBAC, REST endpoints, Cron Trigger)
 │   └── src/
@@ -80,7 +82,7 @@ aildata/
 │       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, and period comparison engine
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       └── retention.ts        # 1-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0017_*.sql)
+├── migrations/                 # D1 SQL migrations (0002_ through 0018_*.sql)
 ├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
@@ -107,27 +109,31 @@ aildata/
 | `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
 | `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
-| `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `viewer`), revokes active sessions, last-admin guard |
-| `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates account, revokes active sessions & pending invites, self/sole-admin safeguards |
+| `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `penpal_coordinator`, `viewer`, `penpal`), revokes active sessions, last-admin guard |
+| `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates account, revokes active sessions & pending invites, auto-ends active penpal matches on suspend, self/sole-admin safeguards |
 | `POST /api/admin/users/:id/unlock` | **Admin** | Clears 2FA lockout and auth/step-up D1 rate-limit buckets (`ACCOUNT_UNLOCKED`) |
 | `POST /api/admin/users/:id/reset-invite` | **Admin** (+ Step-Up) | Issues a fresh hashed activation link and revokes passwords, OAuth accounts, passkeys & sessions (`INVITE_RESET`) |
 | `POST /api/admin/users/:id/password` | **Admin** (+ Step-Up) | Direct password reset (>= 8 chars) and session revocation (`PASSWORD_RESET`) |
-| `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
-| `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
-| `GET /api/detainees` | Viewer | Returns paginated normalized detainees (`limit` `1..1000`) with latest stay, computed `days_in_gcj`/`day_wait`, and `loc_note` |
-| `GET /api/detainees/:id` | Viewer | Returns full master-detail relational profile |
-| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD`) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
+| `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Auto-ends active penpal matches then permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
+| `GET /api/records/categories` | Viewer+ (blocked for `penpal`) | Returns category breakdown with staging and relational counts |
+| `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized detainees (`limit` `1..1000`); `penpal` scoped to active/former matches; coordinator+ supports custody & penpal filters |
+| `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile, correspondence history & check-in notes (`404` for `penpal` on unmatched IDs) |
+| `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`) |
+| `GET /api/stats` | Viewer+ (blocked for `penpal`) | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD`) and live row counts for all normalized relational tables |
 | `GET /api/records` | **Analyst** | Returns paginated raw staging snapshots (`limit` `1..500`, optional `?category=`) |
-| `PATCH /api/detainees/:id` | **Analyst** | Updates detainee, stay-owned detention/charges, correspondence (`penpal`/`loc_note`), and stay-scoped legal/habeas fields |
+| `PATCH /api/detainees/:id` | **Coordinator** (corr-only) / **Analyst+** | `penpal_coordinator` edits `penpal`/`penpal_user_id`/`loc_note` only; `analyst`/`admin` edit all fields |
+| `GET /api/penpals/volunteers` | **Coordinator+** | Active `penpal` user directory with caseloads, unlinked legacy names, and coverage summary |
+| `POST /api/penpals/link-legacy` | **Coordinator+** | Batch-links legacy free-text penpal names to registered `penpal` user accounts (`PENPAL_ACCOUNT_LINKED`) |
+| `POST /api/penpals/export` | **Coordinator+** | Audited, formula-safe CSV export of scoped penpal/mailing rosters (`PENPAL_ROSTER_EXPORTED`) |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (up to 50,000 rows / 100 MB) |
 | `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification (up to 50,000 combined rows / 100 MB) |
 | `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (up to 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
-| `GET /api/analytics/options` | **Analyst** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
-| `POST /api/analytics/summary` | **Analyst** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
-| `POST /api/analytics/drilldown` | **Analyst** | Paginated detainee drill-down for clicked analytics slices |
-| `POST /api/analytics/timeseries` | **Analyst** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
-| `POST /api/analytics/compare` | **Analyst** | Side-by-side custom date window comparison with metric deltas |
+| `GET /api/analytics/options` | **Coordinator+** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
+| `POST /api/analytics/summary` | **Coordinator+** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
+| `POST /api/analytics/drilldown` | **Coordinator+** | Paginated detainee drill-down for clicked analytics slices |
+| `POST /api/analytics/timeseries` | **Coordinator+** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
+| `POST /api/analytics/compare` | **Coordinator+** | Side-by-side custom date window comparison with metric deltas |
 | `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped category deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
 | `DELETE /api/records` | **Admin** (+ Step-Up) | Scoped database reset (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Triggers 1-year retention rollup and ephemeral purge on demand |

@@ -26,7 +26,7 @@ Run typecheck (`npx tsc --noEmit`) and web export validation (`npm run build:web
 ## Navigation & Views
 
 - This project uses tab-based navigation inside `App.tsx` (it does **not** use `expo-router` or `src/app/`).
-- Screens/views live in `src/views/` (`DashboardView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`), reusable UI in `src/components/`, and API/storage helpers in `src/services/dataService.ts`.
+- Screens/views live in `src/views/` (`DashboardView`, `MyPenpalsView`, `PenpalCoordinatorView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`), reusable UI in `src/components/`, and API/storage helpers in `src/services/dataService.ts`.
 
 ## Building with EAS
 

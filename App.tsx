@@ -9,6 +9,8 @@ import { AddRecordView } from './src/views/AddRecordView';
 import { AuthView } from './src/views/AuthView';
 import { AdminView } from './src/views/AdminView';
 import { AnalyticsView } from './src/views/AnalyticsView';
+import { MyPenpalsView } from './src/views/MyPenpalsView';
+import { PenpalCoordinatorView } from './src/views/PenpalCoordinatorView';
 import { AccountSecurityModal } from './src/components/AccountSecurityModal';
 
 export default function App() {
@@ -38,19 +40,24 @@ export default function App() {
     hydrateSession();
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'my_penpals' | 'dashboard' | 'penpals' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
   const [dbStatus, setDbStatus] = useState<string>('Initializing...');
   const [storageMode, setStorageMode] = useState<string>('');
   const [tables, setTables] = useState<string[]>([]);
   const [refreshKey, setRefreshKey] = useState<number>(0);
 
-  const loadData = async () => {
+  const loadData = async (roleOverride?: string) => {
     try {
       await initializeDatabase();
       setStorageMode(getStorageMode());
       setDbStatus('Connected & Secured');
-      const tableList = await getTableNames();
-      setTables(tableList);
+      const effectiveRole = (roleOverride || currentUser?.role || '').toLowerCase();
+      if (effectiveRole !== 'penpal') {
+        const tableList = await getTableNames();
+        setTables(tableList);
+      } else {
+        setTables([]);
+      }
       setRefreshKey(prev => prev + 1);
     } catch (error: any) {
       setDbStatus(`Error: ${error.message}`);
@@ -61,9 +68,15 @@ export default function App() {
 
   useEffect(() => {
     if (isAuthenticated && mfaEnrolled) {
-      loadData();
+      const userRole = (currentUser?.role || 'viewer').toLowerCase();
+      if (userRole === 'penpal') {
+        setActiveTab('my_penpals');
+      } else if (activeTab === 'my_penpals') {
+        setActiveTab('dashboard');
+      }
+      loadData(userRole);
     }
-  }, [isAuthenticated, mfaEnrolled]);
+  }, [isAuthenticated, mfaEnrolled, currentUser?.role]);
 
   const handleLoginSuccess = async () => {
     await hydrateSession();
@@ -112,12 +125,22 @@ export default function App() {
   }
 
   const role = (currentUser?.role || 'viewer').toLowerCase();
+  const isPenpal = role === 'penpal';
   const isAdmin = role === 'admin';
   const canModify = role === 'admin' || role === 'analyst';
+  const canManagePenpals = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+  const canAccessAnalytics = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+
+  const formatRoleLabel = (userRole: string) => {
+    if (userRole === 'penpal_coordinator') return 'PENPAL COORDINATOR';
+    return userRole.toUpperCase();
+  };
 
   const getRoleBadgeStyle = (userRole: string) => {
     if (userRole === 'admin') return { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c' };
     if (userRole === 'analyst') return { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' };
+    if (userRole === 'penpal_coordinator') return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
+    if (userRole === 'penpal') return { bg: '#f0fdfa', border: '#99f6e4', text: '#0f766e' };
     return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
   };
 
@@ -142,7 +165,7 @@ export default function App() {
               accessibilityLabel="Account Security Settings"
             >
               <Text style={[styles.userText, { color: roleStyle.text }]} numberOfLines={1}>
-                🔐 {currentUser.email} • {role.toUpperCase()}
+                🔐 {currentUser.email} • {formatRoleLabel(role)}
               </Text>
             </TouchableOpacity>
           )}
@@ -164,70 +187,99 @@ export default function App() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.tabBarScroll}
         >
-          <TouchableOpacity 
-            style={[styles.tab, activeTab === 'dashboard' && styles.activeTab]} 
-            onPress={() => {
-              setActiveTab('dashboard');
-              loadData();
-            }}
-          >
-            <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
-          </TouchableOpacity>
-
-          {canModify && (
-            <TouchableOpacity 
-              style={[styles.tab, activeTab === 'analytics' && styles.activeTab]} 
-              onPress={() => setActiveTab('analytics')}
-            >
-              <Text style={[styles.tabText, activeTab === 'analytics' && styles.activeTabText]}>🔬 Analytics</Text>
-            </TouchableOpacity>
-          )}
-
-          <TouchableOpacity 
-            style={[styles.tab, activeTab === 'spreadsheet' && styles.activeTab]} 
-            onPress={() => {
-              setActiveTab('spreadsheet');
-              loadData();
-            }}
-          >
-            <Text style={[styles.tabText, activeTab === 'spreadsheet' && styles.activeTabText]}>📊 Spreadsheet Grid</Text>
-          </TouchableOpacity>
-
-          {canModify && (
-            <TouchableOpacity 
-              style={[styles.tab, activeTab === 'import' && styles.activeTab]} 
-              onPress={() => setActiveTab('import')}
-            >
-              <Text style={[styles.tabText, activeTab === 'import' && styles.activeTabText]}>📂 Import File</Text>
-            </TouchableOpacity>
-          )}
-
-          {canModify && (
-            <TouchableOpacity 
-              style={[styles.tab, activeTab === 'insert' && styles.activeTab]} 
-              onPress={() => setActiveTab('insert')}
-            >
-              <Text style={[styles.tabText, activeTab === 'insert' && styles.activeTabText]}>➕ Add Record</Text>
-            </TouchableOpacity>
-          )}
-
-          {isAdmin && (
-            <TouchableOpacity 
-              style={[styles.tab, activeTab === 'admin' && styles.activeTab]} 
+          {isPenpal ? (
+            <TouchableOpacity
+              style={[styles.tab, activeTab === 'my_penpals' && styles.activeTab]}
               onPress={() => {
-                setActiveTab('admin');
-                loadData();
+                setActiveTab('my_penpals');
+                loadData('penpal');
               }}
             >
-              <Text style={[styles.tabText, activeTab === 'admin' && styles.activeTabText]}>🛡️ Admin</Text>
+              <Text style={[styles.tabText, activeTab === 'my_penpals' && styles.activeTabText]}>✉️ My Penpals</Text>
             </TouchableOpacity>
+          ) : (
+            <>
+              <TouchableOpacity 
+                style={[styles.tab, activeTab === 'dashboard' && styles.activeTab]} 
+                onPress={() => {
+                  setActiveTab('dashboard');
+                  loadData();
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
+              </TouchableOpacity>
+
+              {canManagePenpals && (
+                <TouchableOpacity
+                  style={[styles.tab, activeTab === 'penpals' && styles.activeTab]}
+                  onPress={() => {
+                    setActiveTab('penpals');
+                    loadData();
+                  }}
+                >
+                  <Text style={[styles.tabText, activeTab === 'penpals' && styles.activeTabText]}>✉️ Penpals</Text>
+                </TouchableOpacity>
+              )}
+
+              {canAccessAnalytics && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'analytics' && styles.activeTab]} 
+                  onPress={() => setActiveTab('analytics')}
+                >
+                  <Text style={[styles.tabText, activeTab === 'analytics' && styles.activeTabText]}>🔬 Analytics</Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity 
+                style={[styles.tab, activeTab === 'spreadsheet' && styles.activeTab]} 
+                onPress={() => {
+                  setActiveTab('spreadsheet');
+                  loadData();
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'spreadsheet' && styles.activeTabText]}>📊 Spreadsheet Grid</Text>
+              </TouchableOpacity>
+
+              {canModify && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'import' && styles.activeTab]} 
+                  onPress={() => setActiveTab('import')}
+                >
+                  <Text style={[styles.tabText, activeTab === 'import' && styles.activeTabText]}>📂 Import File</Text>
+                </TouchableOpacity>
+              )}
+
+              {canModify && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'insert' && styles.activeTab]} 
+                  onPress={() => setActiveTab('insert')}
+                >
+                  <Text style={[styles.tabText, activeTab === 'insert' && styles.activeTabText]}>➕ Add Record</Text>
+                </TouchableOpacity>
+              )}
+
+              {isAdmin && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'admin' && styles.activeTab]} 
+                  onPress={() => {
+                    setActiveTab('admin');
+                    loadData();
+                  }}
+                >
+                  <Text style={[styles.tabText, activeTab === 'admin' && styles.activeTabText]}>🛡️ Admin</Text>
+                </TouchableOpacity>
+              )}
+            </>
           )}
         </ScrollView>
       </View>
 
       {/* Active View Content */}
       <View style={styles.contentContainer}>
-        {activeTab === 'dashboard' && (
+        {isPenpal && (
+          <MyPenpalsView currentUser={currentUser} refreshKey={refreshKey} />
+        )}
+        {!isPenpal && activeTab === 'dashboard' && (
           <DashboardView 
             refreshKey={refreshKey}
             storageMode={storageMode} 
@@ -236,10 +288,13 @@ export default function App() {
             onDataChanged={loadData} 
           />
         )}
-        {activeTab === 'analytics' && canModify && <AnalyticsView onDataChanged={loadData} />}
-        {activeTab === 'spreadsheet' && <SpreadsheetView refreshKey={refreshKey} />}
-        {activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} />}
-        {activeTab === 'admin' && isAdmin && (
+        {!isPenpal && activeTab === 'penpals' && canManagePenpals && (
+          <PenpalCoordinatorView refreshKey={refreshKey} onDataChanged={loadData} />
+        )}
+        {!isPenpal && activeTab === 'analytics' && canAccessAnalytics && <AnalyticsView onDataChanged={loadData} />}
+        {!isPenpal && activeTab === 'spreadsheet' && <SpreadsheetView refreshKey={refreshKey} />}
+        {!isPenpal && activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} />}
+        {!isPenpal && activeTab === 'admin' && isAdmin && (
           <AdminView 
             currentUser={currentUser}
             storageMode={storageMode}
@@ -247,7 +302,7 @@ export default function App() {
             onForceRelogin={handleLogout}
           />
         )}
-        {activeTab === 'insert' && canModify && (
+        {!isPenpal && activeTab === 'insert' && canModify && (
           <AddRecordView
             onRecordSaved={async (navigateToGrid) => {
               await loadData();

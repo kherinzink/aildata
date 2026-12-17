@@ -8,10 +8,10 @@ This document provides a comprehensive technical specification of the **Aildata*
 
 Aildata is built as a cloud-native application running on a pure serverless edge architecture powered by **Cloudflare D1** and **Cloudflare Workers**:
 
-- **Frontend Application:** React Native (Expo SDK 58 / React Native Web) providing responsive desktop and mobile workspaces (`DashboardView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`).
+- **Frontend Application:** React Native (Expo SDK 58 / React Native Web) providing responsive desktop and mobile workspaces (`DashboardView`, `MyPenpalsView`, `PenpalCoordinatorView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`).
 - **Backend Edge Gateway:** Cloudflare Worker (`worker/index.ts`) handling REST endpoints, RBAC security middleware, D1 batch transactions, and scheduled cron jobs.
 - **Database Engine:** Serverless SQLite at the edge via **Cloudflare D1** (`aildata-db`).
-- **Security & RBAC:** **Better Auth** (`worker/src/auth.ts`, `worker/src/authSchema.ts`) with same-origin `HttpOnly` cookies via Cloudflare Pages Function proxy (`functions/api/[[path]].ts`), PBKDF2 Web Crypto password hashing, TOTP 2FA, WebAuthn Passkeys, optional Google OAuth, initial admin bootstrapping with permanent closed-registration enforcement, and live D1 role enforcement (`viewer`, `analyst`, `admin`).
+- **Security & RBAC:** **Better Auth** (`worker/src/auth.ts`, `worker/src/authSchema.ts`) with same-origin `HttpOnly` cookies via Cloudflare Pages Function proxy (`functions/api/[[path]].ts`), PBKDF2 Web Crypto password hashing, TOTP 2FA, WebAuthn Passkeys, optional Google OAuth, initial admin bootstrapping with permanent closed-registration enforcement, and live D1 role enforcement (`penpal`, `viewer`, `penpal_coordinator`, `analyst`, `admin`).
 - **Data Lifecycle Governance:** Ephemeral 1-year retention policy with daily summary metric rollups and cascading deletion of expired custody detentions.
 
 ---
@@ -32,7 +32,8 @@ Structured relational tables populated deterministically during batch/curated in
 - **`detentions`:** Facility stays and bookings (`id`, `detainee_id`, `category`, `book_date_gcj`, `departure_date`, `cell`, `days_prior_facility`, `came_from` FK → `facilities`, `sent_to` FK → `facilities`, `delivering_agency` FK → `agencies`).
 - **`charges`:** Child offenses linked to detentions (`id`, `detention_id`, `charge_description`).
 - **`legal_proceedings`:** Judicial rulings and orders linked to detentions (`id`, `detention_id`, `habeus_id` FK → `habeas`, `judge_ordered`, `decision_date`).
-- **`correspondence`:** Active penpal assignments (`penpal`, `is_active = 1`, `assigned_at`), disabled former penpal history (`is_active = 0`, `ended_at`, added in `migrations/0016_correspondence_history.sql`), and prior-facility location / former penpal notes (`loc_note`, added in `migrations/0011_correspondence_loc_note.sql`). Changing or clearing a penpal automatically deactivates the prior row into history while keeping `"Current with Penpal"` metrics strictly scoped to `is_active = 1`.
+- **`correspondence`:** Active penpal assignments (`penpal`, nullable `penpal_user_id` FK → `user(id)` added in `migrations/0018_penpal_roles_and_notes.sql`, `is_active = 1`, `assigned_at`), disabled former penpal history (`is_active = 0`, `ended_at`, added in `migrations/0016_correspondence_history.sql`), and prior-facility location / former penpal notes (`loc_note`, added in `migrations/0011_correspondence_loc_note.sql`). Changing or clearing a penpal automatically deactivates the prior row into history while keeping `"Current with Penpal"` metrics strictly scoped to `is_active = 1`.
+- **`correspondence_notes`:** Dated correspondence check-in and outreach notes (`id`, `detainee_id`, `correspondence_id`, `author_user_id`, `author_email`, `author_name`, `note`, `created_at`, added in `migrations/0018_penpal_roles_and_notes.sql`) enabling `penpal` volunteers (on active matches) and coordinators/analysts/admins to log updates without overwriting legacy `loc_note` values.
 
 ### Tier 3 — Better Auth Identity, Sessions & Retention Rollups
 - **`user`, `session`, `account`, `verification`, `twoFactor`, `passkey`, `rateLimit`:** Better Auth relational tables (`migrations/0013_better_auth.sql`, Drizzle schema in `worker/src/authSchema.ts`) storing accounts (`role`, `status`, `invite_token` [SHA-256 hash], `invite_expires_at`, `last_login`, `twoFactorEnabled`), D1-backed sessions, PBKDF2 credential & Google OAuth links, TOTP secrets/backup codes, WebAuthn passkeys, and cross-edge rate-limit counters.
@@ -56,9 +57,9 @@ Structured relational tables populated deterministically during batch/curated in
 - **No Admin-Managed Passwords:** Administrators use `POST /api/auth/invite` to generate a 7-day cryptographically secure activation token. Only the `SHA-256` hash of the token is stored in `user.invite_token`.
 - The administrator copies the activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so the token is never sent in HTTP requests or logged in access logs.
 - Invited users either open the link to set their own password (`>= 8` chars via `POST /api/auth/activate`) or immediately click **Sign in with Google** (when configured) to link their Google account automatically.
-- **Mandatory MFA (All Roles):** Every signed-in user (`viewer`, `analyst`, `admin`) must enroll either a **Passkey (WebAuthn)** (1-click, no phone needed) or **TOTP 2FA** (rendered via an offline local SVG QR code in `QrCodeSvg.tsx` with manual fallback and recovery backup codes) before any data/admin API endpoint unlocks (`403 MFA_ENROLLMENT_REQUIRED`; frontend displays a non-dismissible enrollment gate in `AccountSecurityModal`).
-- **Step-Up Re-Authentication (`POST /api/auth/step-up`):** High-risk admin mutations (database reset, category delete, creating/inviting/suspending/promoting/demoting an `admin`, deleting users, resetting credentials/passwords) enforce a 10-minute authentication freshness window (`max(session.createdAt, session.stepUpVerifiedAt) <= 10m`, returning `403 STEP_UP_REQUIRED` and prompting in-place re-verification). Regular `viewer`/`analyst` invites stay friction-free.
-- Admin role changes, suspensions, invite resets, password resets, and deletions immediately revoke all D1 `session` rows for that user (`revokeAllUserSessions`).
+- **Mandatory MFA (All Roles):** Every signed-in user (`penpal`, `viewer`, `penpal_coordinator`, `analyst`, `admin`) must enroll either a **Passkey (WebAuthn)** (1-click, no phone needed) or **TOTP 2FA** (rendered via an offline local SVG QR code in `QrCodeSvg.tsx` with manual fallback and recovery backup codes) before any data/admin API endpoint unlocks (`403 MFA_ENROLLMENT_REQUIRED`; frontend displays a non-dismissible enrollment gate in `AccountSecurityModal`).
+- **Step-Up Re-Authentication (`POST /api/auth/step-up`):** High-risk admin mutations (database reset, category delete, creating/inviting/suspending/promoting/demoting an `admin`, deleting users, resetting credentials/passwords) enforce a 10-minute authentication freshness window (`max(session.createdAt, session.stepUpVerifiedAt) <= 10m`, returning `403 STEP_UP_REQUIRED` and prompting in-place re-verification). Regular non-admin (`penpal`/`viewer`/`penpal_coordinator`/`analyst`) invites stay friction-free.
+- Admin role changes, suspensions, invite resets, password resets, and deletions immediately revoke all D1 `session` rows for that user (`revokeAllUserSessions`). Suspending or deleting a user also automatically ends any active `correspondence` rows linked to `penpal_user_id` (`is_active = 0`, `ended_at = CURRENT_TIMESTAMP`, audit-logged as `CORRESPONDENCE_AUTO_ENDED`).
 
 ---
 
@@ -101,23 +102,27 @@ To balance historical data retention with privacy and storage efficiency:
 | `POST /api/auth/activate` | Public | Allows invited users to choose their own password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
 | `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
-| `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `viewer`), revokes active sessions, enforces last-admin guard |
-| `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates user account, revokes active sessions & pending invites, enforces self/sole-admin safeguards |
+| `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `penpal_coordinator`, `viewer`, `penpal`), revokes active sessions, enforces last-admin guard |
+| `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates user account, revokes active sessions & pending invites, auto-ends active penpal matches on suspend (`CORRESPONDENCE_AUTO_ENDED`), enforces self/sole-admin safeguards |
 | `POST /api/admin/users/:id/unlock` | **Admin** | Clears 2FA lockout and auth/step-up D1 rate-limit entries for a user (audit-logged `ACCOUNT_UNLOCKED`) |
 | `POST /api/admin/users/:id/reset-invite` | **Admin** (+ Step-Up) | Generates new 7-day hashed activation link and revokes passwords, OAuth links, passkeys & sessions (audit-logged `INVITE_RESET`) |
 | `POST /api/admin/users/:id/password` | **Admin** (+ Step-Up) | Direct manual password reset (>= 8 chars) and session revocation (audit-logged `PASSWORD_RESET`) |
-| `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Permanently deletes user account with self/sole-admin protections (audit-logged `USER_DELETED`) |
+| `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Auto-ends active penpal matches (`CORRESPONDENCE_AUTO_ENDED`) then permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
 | `GET /api/records` | **Analyst** | Returns paginated raw dynamic staging snapshots (`limit` 1..500, optional `?category=`) |
-| `GET /api/records/categories` | Viewer | Returns category breakdown with staging and relational counts |
-| `GET /api/detainees` | Viewer | Returns paginated normalized subjects (`limit` 1..1000) joined with latest detention summary |
-| `GET /api/detainees/:id` | Viewer | Returns full master-detail relational profile |
-| `PATCH /api/detainees/:id` | **Analyst** | Updates detainee, stay-owned detention/charges, correspondence, and stay-scoped legal/habeas fields |
-| `GET /api/stats` | Viewer | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
-| `GET /api/analytics/options` | **Analyst** | Returns distinct filter dropdown values for the Advanced Analytics tab |
-| `POST /api/analytics/summary` | **Analyst** | Computes filtered cohort summary, allowlisted cross-tab pivot, LOS percentiles, facility flows, and legal/charge/habeas breakdowns |
-| `POST /api/analytics/drilldown` | **Analyst** | Returns paginated detainee/detention rows for a clicked analytics slice |
-| `POST /api/analytics/timeseries` | **Analyst** | Computes daily/weekly/monthly active census, bookings vs. departures net flow, and repeat-booking metrics (stitched with `aggregate_rollups`) |
-| `POST /api/analytics/compare` | **Analyst** | Compares two custom date windows side-by-side with exact metric deltas |
+| `GET /api/records/categories` | Viewer+ (blocked for `penpal`) | Returns category breakdown with staging and relational counts |
+| `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized subjects (`limit` 1..1000); `penpal` is strictly scoped server-side to active/former matches (`?matchStatus=active\|former\|all`); coordinator+ supports `?custody=`, `?penpalFilter=`, `?penpalUserId=` |
+| `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile including `correspondence` history & `correspondenceNotes`; returns `404` for `penpal` on non-matched IDs |
+| `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`); `penpal` restricted to active matches only (`403` on former, `404` on non-matched) |
+| `PATCH /api/detainees/:id` | **Coordinator** (corr-only) / **Analyst+** | `penpal_coordinator` may update ONLY `penpal`, `penpal_user_id`, and `loc_note` (`403` on any other field); `analyst`/`admin` may edit all profile, stay, charge, legal, and correspondence fields |
+| `GET /api/stats` | Viewer+ (blocked for `penpal`) | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
+| `GET /api/analytics/options` | **Coordinator+** | Returns distinct filter dropdown values for the Advanced Analytics tab (`penpal_coordinator`, `analyst`, `admin`) |
+| `POST /api/analytics/summary` | **Coordinator+** | Computes filtered cohort summary, allowlisted cross-tab pivot, LOS percentiles, facility flows, and legal/charge/habeas breakdowns |
+| `POST /api/analytics/drilldown` | **Coordinator+** | Returns paginated detainee/detention rows for a clicked analytics slice |
+| `POST /api/analytics/timeseries` | **Coordinator+** | Computes daily/weekly/monthly active census, bookings vs. departures net flow, and repeat-booking metrics (stitched with `aggregate_rollups`) |
+| `POST /api/analytics/compare` | **Coordinator+** | Compares two custom date windows side-by-side with exact metric deltas |
+| `GET /api/penpals/volunteers` | **Coordinator+** | Returns active `penpal` user directory with caseload counts, unlinked legacy free-text names, and in-custody penpal coverage summary |
+| `POST /api/penpals/link-legacy` | **Coordinator+** | Batch-links legacy free-text `correspondence.penpal` names to an active `penpal` user account (`PENPAL_ACCOUNT_LINKED`) |
+| `POST /api/penpals/export` | **Coordinator+** | Audited, formula-safe CSV export of scoped penpal/mailing rosters (`PENPAL_ROSTER_EXPORTED`) |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (capped at 50,000 rows / 100 MB) |
 | `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, per-field manual overrides (audit-logged per record as `IMPORT_MANUAL_OVERRIDE` with before/after diffs), and 50,000-row / 100 MB cap |
 | `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables (capped at 50,000 rows / 100 MB) |
@@ -125,3 +130,71 @@ To balance historical data retention with privacy and storage efficiency:
 | `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Deletes category records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all`) |
 | `DELETE /api/records` | **Admin** (+ Step-Up) | Clears database records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Manually triggers the 1-year rollup snapshot and purge job |
+
+---
+
+## 7. Frontend Views & Role-Based UI Access Matrix
+
+Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC in `worker/index.ts` — hiding a tab is strictly a UX convenience, while every underlying API endpoint enforces the same role and row-scoping rules on the server.
+
+### Quick Access Matrix
+
+| View | `penpal` | `viewer` | `penpal_coordinator` | `analyst` | `admin` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `src/views/AuthView.tsx` | Pre-auth | Pre-auth | Pre-auth | Pre-auth | Pre-auth |
+| `src/views/MyPenpalsView.tsx` | **Primary tab** | Hidden | Hidden | Hidden | Hidden |
+| `src/views/DashboardView.tsx` | Blocked (`403`) | Read-only | Read-only | Read-only | Read-only |
+| `src/views/PenpalCoordinatorView.tsx` | Blocked (`403`) | Blocked (`403`) | **Full access** | **Full access** | **Full access** |
+| `src/views/AnalyticsView.tsx` | Blocked (`403`) | Blocked (`403`) | **Full access** | **Full access** | **Full access** |
+| `src/views/SpreadsheetView.tsx` | Hidden | Read-only | **Correspondence edits only** | **Full edits** | **Full edits** |
+| `src/views/ImportFileView.tsx` | Blocked (`403`) | Blocked (`403`) | Blocked (`403`) | **Full access** | **Full access** |
+| `src/views/AddRecordView.tsx` | Blocked (`403`) | Blocked (`403`) | Blocked (`403`) | **Full access** | **Full access** |
+| `src/views/AdminView.tsx` | Blocked (`403`) | Blocked (`403`) | Blocked (`403`) | Blocked (`403`) | **Full access** |
+
+### View-by-View Role Behavior
+
+1. **`src/views/AuthView.tsx` (Sign-In & Invite Activation)**
+   - **All roles (pre-auth):** Handles email/password sign-in, TOTP 2FA / backup-code verification, 1-click Passkey sign-in, optional Google OAuth (closed to pre-invited emails only), and `/#invite=...` activation links (displaying the assigned role before setting a password).
+   - Once authenticated, `App.tsx` enforces mandatory MFA enrollment across all 5 roles via `AccountSecurityModal` before any workspace view unlocks.
+2. **`src/views/MyPenpalsView.tsx` (`✉️ My Penpals`)**
+   - **`penpal` only:** The sole workspace tab shown to `penpal` accounts. Displays Active Matches, Former Matches, and All Matches tabs with search — strictly scoped server-side via `GET /api/detainees` to rows where `correspondence.penpal_user_id = currentUser.id`.
+   - Displays full detainee/custody fields and opens `DetaineeDetailModal` (including prior correspondence history and outreach notes). Allows logging dated outreach notes (`POST /api/detainees/:id/correspondence-notes`) on **active matches only**; former matches are read-only (`403` enforced server-side).
+   - **`viewer`, `penpal_coordinator`, `analyst`, `admin`:** Tab hidden.
+3. **`src/views/DashboardView.tsx` (`📈 Dashboard`)**
+   - **`viewer`, `penpal_coordinator`, `analyst`, `admin`:** Identical read-only executive view backed by `GET /api/stats` (point-in-time `asOf` date cutoff, `Current (In Custody)` / `All` toggles, penpal coverage %, world heat map, removals, intake velocity, and demographic/agency charts).
+   - **`penpal`:** Tab hidden; `GET /api/stats` and `GET /api/records/categories` return `403`.
+4. **`src/views/PenpalCoordinatorView.tsx` (`✉️ Penpals`)**
+   - **`penpal_coordinator`, `analyst`, `admin`:** Full access to all 4 sub-tabs:
+     - **Roster & Matching:** Unassigned in-custody queue, assigned/unlinked/volunteer filters, and assignment modal to assign registered `penpal` user accounts or free-text names, edit `LocNote`, or end active matches (preserving disabled history).
+     - **Volunteers:** Read-only directory of active `penpal`-role user accounts with active/total match counts and quick roster filtering (account invites/suspensions remain `admin`-only).
+     - **Legacy Linker:** Batch-links unlinked spreadsheet free-text penpal names to registered `penpal` accounts (`POST /api/penpals/link-legacy`, audited).
+     - **Export CSV:** Audited, formula-safe mailing/assignment CSV export (`POST /api/penpals/export`).
+   - **`penpal`, `viewer`:** Tab hidden; all `/api/penpals/*` routes return `403`.
+5. **`src/views/AnalyticsView.tsx` (`🔬 Analytics`)**
+   - **`penpal_coordinator`, `analyst`, `admin`:** Full access to cohort filters, allowlisted cross-tab pivots, length-of-stay and post-decision wait percentiles, facility transfer flows, legal/charge/habeas breakdowns, historical time-series, period comparisons, and detainee drill-down.
+   - Inside drill-down modals (`DetaineeDetailModal`), `penpal_coordinator` can only edit correspondence fields and log notes, whereas `analyst`/`admin` can also edit dates.
+   - **`penpal`, `viewer`:** Tab hidden; all `/api/analytics/*` routes return `403`.
+6. **`src/views/SpreadsheetView.tsx` (`📊 Spreadsheet Grid`)**
+   - **`viewer`:** Strictly read-only — clicking any cell opens the detail modal; `PATCH /api/detainees/:id` returns `403`.
+   - **`penpal_coordinator`:** All columns readable; **only `Penpal` and `LocNote / Fmr. Penpal` cells are editable** (enforced server-side — any other field in `PATCH /api/detainees/:id` returns `403`).
+   - **`analyst`, `admin`:** All non-derived columns are editable via the centered multiline editor modal (derived columns `Days in GCJ`, `Day Wait`, and `Returned?` stay read-only).
+   - **`penpal`:** Tab hidden.
+7. **`src/views/ImportFileView.tsx` (`📂 Import File`)**
+   - **`analyst`, `admin`:** Full access to upload XLSX/ODS/CSV files, run pre-flight deduplication (`POST /api/records/analyze`), review matches/conflicts with manual per-field overrides (`IngestionReviewModal`), and commit (`POST /api/records/commit`).
+   - **`penpal`, `viewer`, `penpal_coordinator`:** Tab hidden; ingestion and raw staging routes return `403`.
+8. **`src/views/AddRecordView.tsx` (`➕ Add Record`)**
+   - **`analyst`, `admin`:** Full access to manually enter a detainee/detention/charge/legal/correspondence record with pre-flight duplicate review and commit.
+   - **`penpal`, `viewer`, `penpal_coordinator`:** Tab hidden; ingestion APIs return `403`.
+9. **`src/views/AdminView.tsx` (`🛡️ Admin`)**
+   - **`admin` only:** Exclusive access to invite or directly provision users across all 5 roles, change roles, suspend/reactivate or delete accounts (auto-ending active penpal matches on suspend/delete), unlock 2FA/rate-limit lockouts, reset invites/passwords, inspect immutable paginated audit logs, view normalized entity counts, run scoped staging/relational deletions, and trigger 1-year retention purges (with 10-minute Step-Up re-authentication on high-risk actions).
+   - **`penpal`, `viewer`, `penpal_coordinator`, `analyst`:** Tab hidden; all `/api/admin/*`, `/api/auth/invite`, `/api/auth/register`, `DELETE /api/records*`, and `/api/maintenance/purge` routes return `403`.
+
+### Shared Role-Aware Modals
+
+- **`src/components/DetaineeDetailModal.tsx`:**
+  - `viewer`: Read-only profile, stays, legal/charges, correspondence history, and outreach notes.
+  - `penpal`: Same read-only profile (for matched detainees only), plus an outreach note composer enabled **only on active matches**.
+  - `penpal_coordinator`: Profile/dates are read-only; **Penpal change/disable** and **outreach note logging** are enabled.
+  - `analyst` / `admin`: Date pickers (`Book Date`, `Departure Date`, `Decision Date`), **Penpal change/disable**, and **outreach note logging** are all enabled.
+- **`src/components/AccountSecurityModal.tsx`:**
+  - **All 5 roles:** Manage own TOTP 2FA (offline QR + backup codes), WebAuthn Passkeys, and active device sessions, and enforces the non-dismissible MFA enrollment gate until a factor is registered.

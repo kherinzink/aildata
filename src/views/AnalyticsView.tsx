@@ -352,7 +352,9 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               notes: stay?.notes ?? prev.notes,
               penpal: activeCorr?.penpal ?? '',
               loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
-              correspondenceHistory: corrList
+              correspondenceHistory: corrList,
+              correspondenceNotes: full.correspondenceNotes || [],
+              canAddCorrespondenceNote: Boolean(full.canAddCorrespondenceNote)
             };
           });
         })

@@ -258,7 +258,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           <View style={styles.inviteBadge}>
             <Text style={styles.inviteBadgeText}>
               Account: <Text style={{ fontWeight: '700' }}>{inviteEmail}</Text> • Role:{' '}
-              <Text style={{ fontWeight: '700' }}>{(inviteRole || 'viewer').toUpperCase()}</Text>
+              <Text style={{ fontWeight: '700' }}>{(inviteRole || 'viewer').replace(/_/g, ' ').toUpperCase()}</Text>
             </Text>
           </View>
 

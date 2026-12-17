@@ -283,7 +283,7 @@ export function AccountSecurityModal({
                 {mandatoryEnrollment ? '🛡️ MFA Enrollment Required' : '🔐 Account Security'}
               </Text>
               <Text style={styles.modalSubtitle}>
-                {user?.email} • {(user?.role || 'viewer').toUpperCase()}
+                {user?.email} • {(user?.role || 'viewer').replace(/_/g, ' ').toUpperCase()}
               </Text>
             </View>
             {mandatoryEnrollment ? (

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView } from 'react-native';
-import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee } from '../services/dataService';
+import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 
@@ -36,6 +36,7 @@ const COLUMN_FIELD_MAP: Record<string, string> = {
 };
 
 const READ_ONLY_COLUMNS = new Set(['Days in GCJ', 'Day Wait', 'Returned?']);
+const COORDINATOR_EDITABLE_COLUMNS = new Set(['Penpal', 'LocNote / Fmr. Penpal']);
 
 function isDateColumn(colName: string): boolean {
   const lower = colName.toLowerCase();
@@ -88,6 +89,17 @@ const PAGE_SIZE = 100;
 const EMPTY_RECORDS: DynamicRecord[] = [];
 
 export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: SpreadsheetViewProps) {
+  const authUser = getAuthUser();
+  const userRole = (authUser?.role || 'viewer').toLowerCase();
+  const isFullEditor = userRole === 'admin' || userRole === 'analyst';
+  const isCoordinator = userRole === 'penpal_coordinator';
+  const canEditColumn = (col: string) => {
+    if (READ_ONLY_COLUMNS.has(col)) return false;
+    if (isFullEditor) return true;
+    if (isCoordinator) return COORDINATOR_EDITABLE_COLUMNS.has(col);
+    return false;
+  };
+
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [sortField, setSortField] = useState<string | null>(null);
@@ -447,7 +459,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 notes: latestStay?.notes ?? prev.notes,
                 penpal: activeCorr?.penpal ?? '',
                 loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
-                correspondenceHistory: corrList
+                correspondenceHistory: corrList,
+                correspondenceNotes: full.correspondenceNotes || [],
+                canAddCorrespondenceNote: Boolean(full.canAddCorrespondenceNote)
               };
             });
           })
@@ -542,7 +556,13 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       {/* Inline Editing Hint Bar */}
       <View style={styles.inlineEditHintBar}>
         <Text style={styles.inlineEditHintText}>
-          💡 Click any cell (or ✎) to open the editor. Press <Text style={{ fontWeight: 'bold' }}>Ctrl/Cmd+Enter</Text> or <Text style={{ fontWeight: 'bold' }}>Save</Text> to save. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> for full history.
+          {isFullEditor ? (
+            <>💡 Click any cell (or ✎) to open the editor. Press <Text style={{ fontWeight: 'bold' }}>Ctrl/Cmd+Enter</Text> or <Text style={{ fontWeight: 'bold' }}>Save</Text> to save. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> for full history.</>
+          ) : isCoordinator ? (
+            <>💡 Penpal Coordinator mode: click <Text style={{ fontWeight: 'bold' }}>Penpal</Text> or <Text style={{ fontWeight: 'bold' }}>LocNote / Fmr. Penpal</Text> cells to edit correspondence. Other columns are read-only.</>
+          ) : (
+            <>👁️ Read-only mode. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> on any row to inspect the full case history.</>
+          )}
         </Text>
         {toastMessage && (
           <View style={styles.toastBadge}>
@@ -591,7 +611,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                     const val = String(row[col] ?? '');
                     const colWidth = getColumnWidth(col);
 
-                    if (READ_ONLY_COLUMNS.has(col)) {
+                    if (!canEditColumn(col)) {
                       return (
                         <TouchableOpacity
                           key={col}

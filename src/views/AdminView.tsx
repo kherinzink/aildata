@@ -15,6 +15,7 @@ import {
   AdminUser,
   AuditLogEntry,
   DashboardStats,
+  UserRole,
   getAdminUsers,
   getAuditLogs,
   getDashboardStats,
@@ -71,6 +72,9 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'CHARGE_MODIFIED',
       'LEGAL_PROCEEDING_MODIFIED',
       'CORRESPONDENCE_MODIFIED',
+      'CORRESPONDENCE_NOTE_ADDED',
+      'CORRESPONDENCE_AUTO_ENDED',
+      'PENPAL_ACCOUNT_LINKED',
     ],
   },
   {
@@ -81,6 +85,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'IMPORT_MANUAL_OVERRIDE',
       'BATCH_INGESTION',
       'DATA_EXPORTED',
+      'PENPAL_ROSTER_EXPORTED',
     ],
   },
   {
@@ -155,12 +160,13 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
   // State: Filter & Search
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [roleFilter, setRoleFilter] = useState<'ALL' | 'admin' | 'analyst' | 'viewer'>('ALL');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'active' | 'suspended' | 'pending' | 'locked'>('ALL');
 
   // State: Invite Team Member
   const [inviteEmail, setInviteEmail] = useState<string>('');
-  const [inviteRole, setInviteRole] = useState<'viewer' | 'analyst' | 'admin'>('analyst');
+  const [inviteName, setInviteName] = useState<string>('');
+  const [inviteRole, setInviteRole] = useState<UserRole>('analyst');
   const [inviteLoading, setInviteLoading] = useState<boolean>(false);
   const [generatedInviteLink, setGeneratedInviteLink] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
@@ -168,8 +174,9 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   // State: Direct Provisioning Modal
   const [showDirectModal, setShowDirectModal] = useState<boolean>(false);
   const [directEmail, setDirectEmail] = useState<string>('');
+  const [directName, setDirectName] = useState<string>('');
   const [directPassword, setDirectPassword] = useState<string>('');
-  const [directRole, setDirectRole] = useState<'viewer' | 'analyst' | 'admin'>('viewer');
+  const [directRole, setDirectRole] = useState<UserRole>('viewer');
   const [directLoading, setDirectLoading] = useState<boolean>(false);
 
   // State: Manual Password Reset Modal
@@ -426,11 +433,13 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     const total = users.length;
     const admins = users.filter(u => u.role === 'admin' && u.status === 'active').length;
     const analysts = users.filter(u => u.role === 'analyst' && u.status === 'active').length;
+    const coordinators = users.filter(u => u.role === 'penpal_coordinator' && u.status === 'active').length;
     const viewers = users.filter(u => u.role === 'viewer' && u.status === 'active').length;
+    const penpals = users.filter(u => u.role === 'penpal' && u.status === 'active').length;
     const pending = users.filter(u => Boolean(u.is_pending_invite)).length;
     const lockedOrSuspended = users.filter(u => u.status === 'suspended' || Boolean(u.is_locked)).length;
 
-    return { total, admins, analysts, viewers, pending, lockedOrSuspended };
+    return { total, admins, analysts, coordinators, viewers, penpals, pending, lockedOrSuspended };
   }, [users]);
 
   // Filtered users list
@@ -439,7 +448,9 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       // Search
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase().trim();
-        if (!user.email.toLowerCase().includes(query)) return false;
+        const matchesEmail = user.email.toLowerCase().includes(query);
+        const matchesName = (user.name || '').toLowerCase().includes(query);
+        if (!matchesEmail && !matchesName) return false;
       }
 
       // Role filter
@@ -471,14 +482,15 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
     setInviteLoading(true);
     try {
-      const res = await inviteUser(inviteEmail.trim(), inviteRole);
+      const res = await inviteUser(inviteEmail.trim(), inviteRole, inviteName.trim() || undefined);
       const origin = (typeof window !== 'undefined' && window.location?.origin)
         ? window.location.origin
         : 'https://aildata-web.pages.dev';
       const fullLink = `${origin}/#invite=${res.inviteToken}`;
       setGeneratedInviteLink(fullLink);
-      setSuccessMessage(`Invitation link created for ${res.email} (${res.role.toUpperCase()}). Valid for 7 days.`);
+      setSuccessMessage(`Invitation link created for ${res.email} (${formatRoleLabel(res.role)}). Valid for 7 days.`);
       setInviteEmail('');
+      setInviteName('');
       await loadUsers(true);
     } catch (err: any) {
       if (err instanceof StepUpRequiredError) {
@@ -514,9 +526,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
     setDirectLoading(true);
     try {
-      await registerUser(directEmail.trim(), directPassword, directRole);
+      await registerUser(directEmail.trim(), directPassword, directRole, directName.trim() || undefined);
       setShowDirectModal(false);
       setDirectEmail('');
+      setDirectName('');
       setDirectPassword('');
       setSuccessMessage(`Account directly provisioned for ${directEmail.trim()}.`);
       await loadUsers(true);
@@ -532,18 +545,18 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   };
 
   // Role Change Handler
-  const handleChangeRole = async (user: AdminUser, newRole: 'viewer' | 'analyst' | 'admin') => {
+  const handleChangeRole = async (user: AdminUser, newRole: UserRole) => {
     if (user.role === newRole) return;
     setBusy(user.id, 'role');
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
       await updateUserRole(user.id, newRole);
-      setSuccessMessage(`Updated ${user.email} role to ${newRole.toUpperCase()}.`);
+      setSuccessMessage(`Updated ${user.email} role to ${formatRoleLabel(newRole)}.`);
       await loadUsers(true);
     } catch (err: any) {
       if (err instanceof StepUpRequiredError) {
-        openStepUpModal(`Change ${user.email} role to ${newRole.toUpperCase()}`, () => handleChangeRole(user, newRole));
+        openStepUpModal(`Change ${user.email} role to ${formatRoleLabel(newRole)}`, () => handleChangeRole(user, newRole));
       } else {
         setErrorMessage(err.message || 'Failed to change role.');
       }
@@ -556,9 +569,13 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const handleToggleStatus = async (user: AdminUser) => {
     const nextStatus = user.status === 'active' ? 'suspended' : 'active';
     const actionLabel = nextStatus === 'suspended' ? 'Deactivate' : 'Reactivate';
+    const activeMatchesNote =
+      nextStatus === 'suspended' && Number(user.active_penpal_matches || 0) > 0
+        ? `\n\nThis will also automatically end ${user.active_penpal_matches} active penpal match(es).`
+        : '';
 
     if (Platform.OS === 'web') {
-      const confirmed = window.confirm(`Are you sure you want to ${actionLabel.toLowerCase()} account ${user.email}?`);
+      const confirmed = window.confirm(`Are you sure you want to ${actionLabel.toLowerCase()} account ${user.email}?${activeMatchesNote}`);
       if (!confirmed) return;
     }
 
@@ -567,8 +584,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       setErrorMessage(null);
       setSuccessMessage(null);
       try {
-        await updateUserStatus(user.id, nextStatus);
-        setSuccessMessage(`Account ${user.email} is now ${nextStatus.toUpperCase()}.`);
+        const res = await updateUserStatus(user.id, nextStatus);
+        const endedNote = res.autoEndedMatches
+          ? ` (${res.autoEndedMatches} active penpal match(es) automatically ended.)`
+          : '';
+        setSuccessMessage(`Account ${user.email} is now ${nextStatus.toUpperCase()}.${endedNote}`);
         await loadUsers(true);
       } catch (err: any) {
         if (err instanceof StepUpRequiredError) {
@@ -658,7 +678,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       return;
     }
 
-    const message = `Are you sure you want to permanently delete user "${user.email}"? This action cannot be undone.`;
+    const activeMatchesNote =
+      Number(user.active_penpal_matches || 0) > 0
+        ? `\n\nThis will also automatically end ${user.active_penpal_matches} active penpal match(es).`
+        : '';
+    const message = `Are you sure you want to permanently delete user "${user.email}"? This action cannot be undone.${activeMatchesNote}`;
     if (Platform.OS === 'web') {
       const confirmed = window.confirm(message);
       if (!confirmed) return;
@@ -669,8 +693,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       setErrorMessage(null);
       setSuccessMessage(null);
       try {
-        await deleteUserAccount(user.id);
-        setSuccessMessage(`User ${user.email} was permanently deleted.`);
+        const res = await deleteUserAccount(user.id);
+        const endedNote = res.autoEndedMatches
+          ? ` (${res.autoEndedMatches} active penpal match(es) automatically ended.)`
+          : '';
+        setSuccessMessage(`User ${user.email} was permanently deleted.${endedNote}`);
         await loadUsers(true);
       } catch (err: any) {
         if (err instanceof StepUpRequiredError) {
@@ -781,12 +808,21 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     await runFullReset();
   };
 
+  const formatRoleLabel = (role: string) => {
+    if (role === 'penpal_coordinator') return 'COORDINATOR';
+    return role.toUpperCase();
+  };
+
   const getRoleBadgeStyle = (role: string) => {
     switch (role.toLowerCase()) {
       case 'admin':
         return { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c' };
       case 'analyst':
         return { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' };
+      case 'penpal_coordinator':
+        return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
+      case 'penpal':
+        return { bg: '#f0fdfa', border: '#99f6e4', text: '#0f766e' };
       default:
         return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
     }
@@ -882,10 +918,20 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           <Text style={[styles.metricValue, { color: '#1d4ed8' }]}>{metrics.analysts}</Text>
           <Text style={styles.metricSub}>Data Ingestion & Edit</Text>
         </View>
+        <View style={[styles.metricCard, { borderLeftColor: '#7c3aed' }]}>
+          <Text style={styles.metricLabel}>Coordinators</Text>
+          <Text style={[styles.metricValue, { color: '#6d28d9' }]}>{metrics.coordinators}</Text>
+          <Text style={styles.metricSub}>Penpal Coordination</Text>
+        </View>
         <View style={[styles.metricCard, { borderLeftColor: '#22c55e' }]}>
           <Text style={styles.metricLabel}>Viewers</Text>
           <Text style={[styles.metricValue, { color: '#15803d' }]}>{metrics.viewers}</Text>
           <Text style={styles.metricSub}>Read-Only Access</Text>
+        </View>
+        <View style={[styles.metricCard, { borderLeftColor: '#14b8a6' }]}>
+          <Text style={styles.metricLabel}>Penpals</Text>
+          <Text style={[styles.metricValue, { color: '#0f766e' }]}>{metrics.penpals}</Text>
+          <Text style={styles.metricSub}>Volunteer Matches</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#f59e0b' }]}>
           <Text style={styles.metricLabel}>Pending Invites</Text>
@@ -918,7 +964,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
         <View style={styles.provisionForm}>
           <View style={styles.formRow}>
-            <View style={{ flex: 2, minWidth: 220, maxWidth: '100%' }}>
+            <View style={{ flex: 2, minWidth: 200, maxWidth: '100%' }}>
               <Text style={styles.inputLabel}>Team Member Email</Text>
               <TextInput
                 style={styles.textInput}
@@ -931,17 +977,28 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               />
             </View>
 
-            <View style={{ flex: 1.5, minWidth: 220, maxWidth: '100%' }}>
+            <View style={{ flex: 1.5, minWidth: 160, maxWidth: '100%' }}>
+              <Text style={styles.inputLabel}>Display Name (Optional)</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="e.g., Jane Doe"
+                placeholderTextColor="#94a3b8"
+                value={inviteName}
+                onChangeText={setInviteName}
+              />
+            </View>
+
+            <View style={{ flex: 2, minWidth: 240, maxWidth: '100%' }}>
               <Text style={styles.inputLabel}>Assigned Role</Text>
               <View style={styles.rolePickerRow}>
-                {(['viewer', 'analyst', 'admin'] as const).map(r => (
+                {(['penpal', 'viewer', 'penpal_coordinator', 'analyst', 'admin'] as const).map(r => (
                   <TouchableOpacity
                     key={r}
                     style={[styles.rolePill, inviteRole === r && styles.rolePillActive]}
                     onPress={() => setInviteRole(r)}
                   >
                     <Text style={[styles.rolePillText, inviteRole === r && styles.rolePillTextActive]}>
-                      {r.toUpperCase()}
+                      {formatRoleLabel(r)}
                     </Text>
                   </TouchableOpacity>
                 ))}
@@ -1000,14 +1057,14 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           {/* Role Filter Pills */}
           <View style={styles.filterGroup}>
             <Text style={styles.filterLabel}>Role:</Text>
-            {(['ALL', 'admin', 'analyst', 'viewer'] as const).map(f => (
+            {(['ALL', 'admin', 'analyst', 'penpal_coordinator', 'viewer', 'penpal'] as const).map(f => (
               <TouchableOpacity
                 key={f}
                 style={[styles.filterPill, roleFilter === f && styles.filterPillActive]}
                 onPress={() => setRoleFilter(f)}
               >
                 <Text style={[styles.filterPillText, roleFilter === f && styles.filterPillTextActive]}>
-                  {f.toUpperCase()}
+                  {f === 'ALL' ? 'ALL' : formatRoleLabel(f)}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -1056,7 +1113,9 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   {/* Left Column: User Identity & Badges */}
                   <View style={styles.userInfoCol}>
                     <View style={styles.userEmailRow}>
-                      <Text style={[styles.userEmail, isSuspended && styles.textMuted]}>{user.email}</Text>
+                      <Text style={[styles.userEmail, isSuspended && styles.textMuted]}>
+                        {user.name && user.name !== user.email ? `${user.name} (${user.email})` : user.email}
+                      </Text>
                       {isSelf && (
                         <View style={styles.selfBadge}>
                           <Text style={styles.selfBadgeText}>YOU</Text>
@@ -1068,9 +1127,17 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                       {/* Role Badge */}
                       <View style={[styles.badgePill, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}>
                         <Text style={[styles.badgePillText, { color: roleStyle.text }]}>
-                          {user.role.toUpperCase()}
+                          {formatRoleLabel(user.role)}
                         </Text>
                       </View>
+
+                      {Number(user.active_penpal_matches || 0) > 0 && (
+                        <View style={[styles.badgePill, { backgroundColor: '#f0fdfa', borderColor: '#99f6e4' }]}>
+                          <Text style={[styles.badgePillText, { color: '#0f766e' }]}>
+                            ✉️ {user.active_penpal_matches} ACTIVE MATCH{Number(user.active_penpal_matches) === 1 ? '' : 'ES'}
+                          </Text>
+                        </View>
+                      )}
 
                       {/* Status Badges */}
                       {isPending ? (
@@ -1125,7 +1192,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   <View style={styles.roleCol}>
                     <Text style={styles.colLabel}>Change Role:</Text>
                     <View style={styles.miniRoleRow}>
-                      {(['viewer', 'analyst', 'admin'] as const).map(r => (
+                      {(['penpal', 'viewer', 'penpal_coordinator', 'analyst', 'admin'] as const).map(r => (
                         <TouchableOpacity
                           key={r}
                           disabled={busyAction !== undefined || (isSelf && user.role === 'admin' && r !== 'admin')}
@@ -1137,7 +1204,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                           onPress={() => handleChangeRole(user, r)}
                         >
                           <Text style={[styles.miniRoleText, user.role === r && styles.miniRoleTextActive]}>
-                            {r.toUpperCase()}
+                            {formatRoleLabel(r)}
                           </Text>
                         </TouchableOpacity>
                       ))}
@@ -1758,6 +1825,15 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               autoCapitalize="none"
             />
 
+            <Text style={[styles.inputLabel, { marginTop: 12 }]}>Display Name (Optional)</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="e.g., Jane Doe"
+              placeholderTextColor="#94a3b8"
+              value={directName}
+              onChangeText={setDirectName}
+            />
+
             <Text style={[styles.inputLabel, { marginTop: 12 }]}>Initial Password (Min 8 chars)</Text>
             <TextInput
               style={styles.textInput}
@@ -1770,14 +1846,14 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
             <Text style={[styles.inputLabel, { marginTop: 12 }]}>Role</Text>
             <View style={styles.rolePickerRow}>
-              {(['viewer', 'analyst', 'admin'] as const).map(r => (
+              {(['penpal', 'viewer', 'penpal_coordinator', 'analyst', 'admin'] as const).map(r => (
                 <TouchableOpacity
                   key={r}
                   style={[styles.rolePill, directRole === r && styles.rolePillActive]}
                   onPress={() => setDirectRole(r)}
                 >
                   <Text style={[styles.rolePillText, directRole === r && styles.rolePillTextActive]}>
-                    {r.toUpperCase()}
+                    {formatRoleLabel(r)}
                   </Text>
                 </TouchableOpacity>
               ))}

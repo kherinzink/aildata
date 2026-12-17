@@ -1,11 +1,13 @@
 import { Platform } from 'react-native';
 import { API_URL, authClient } from './authClient';
 
+export type UserRole = 'penpal' | 'viewer' | 'penpal_coordinator' | 'analyst' | 'admin';
+
 export interface AuthUser {
   id: string;
   email: string;
   name?: string;
-  role: 'viewer' | 'analyst' | 'admin';
+  role: UserRole;
   status?: 'active' | 'suspended';
   twoFactorEnabled?: boolean;
   passkeyCount?: number;
@@ -67,7 +69,23 @@ export interface DetaineeSummary {
   day_wait?: number | null;
   habeas_notes?: string;
   penpal?: string;
+  penpal_user_id?: string | null;
   loc_note?: string;
+  note_count?: number;
+  my_match_active?: number | boolean;
+  my_assigned_at?: string | null;
+  my_ended_at?: string | null;
+}
+
+export interface CorrespondenceNote {
+  id: number;
+  detainee_id: string;
+  correspondence_id?: number | null;
+  author_user_id?: string | null;
+  author_email?: string | null;
+  author_name?: string | null;
+  note: string;
+  created_at: string;
 }
 
 export interface DetaineeDetail {
@@ -76,6 +94,36 @@ export interface DetaineeDetail {
   charges: Record<string, any>[];
   legalProceedings: Record<string, any>[];
   correspondence: Record<string, any>[];
+  correspondenceNotes?: CorrespondenceNote[];
+  canAddCorrespondenceNote?: boolean;
+  hasActivePenpalMatch?: boolean;
+}
+
+export interface PenpalVolunteer {
+  id: string;
+  name: string;
+  email: string;
+  activeMatches: number;
+  totalMatches: number;
+  createdAt?: string | null;
+}
+
+export interface UnlinkedPenpalName {
+  penpalName: string;
+  activeCount: number;
+  totalCount: number;
+}
+
+export interface PenpalDirectoryResponse {
+  volunteers: PenpalVolunteer[];
+  unlinkedNames: UnlinkedPenpalName[];
+  summary: {
+    inCustodyTotal: number;
+    inCustodyWithPenpal: number;
+    inCustodyUnassigned: number;
+    activeVolunteerCount: number;
+    unlinkedActiveCount: number;
+  };
 }
 
 export interface DashboardStats {
@@ -114,8 +162,9 @@ export interface DashboardStats {
 
 export interface AdminUser {
   id: string;
+  name?: string;
   email: string;
-  role: 'viewer' | 'analyst' | 'admin';
+  role: UserRole;
   status: 'active' | 'suspended';
   created_at: string;
   last_login?: string | null;
@@ -128,6 +177,7 @@ export interface AdminUser {
   passkey_count?: number;
   has_google?: boolean | number;
   active_sessions?: number;
+  active_penpal_matches?: number;
 }
 
 export interface AuditLogEntry {
@@ -331,11 +381,11 @@ export async function getCurrentSessionUser(): Promise<AuthUser | null> {
   }
 }
 
-export async function inviteUser(email: string, role: string = 'viewer'): Promise<{ success: boolean; inviteToken: string; email: string; role: string; expiresAt: string }> {
+export async function inviteUser(email: string, role: string = 'viewer', name?: string): Promise<{ success: boolean; inviteToken: string; email: string; name?: string; role: string; expiresAt: string }> {
   const res = await apiFetch(`${API_URL}/api/auth/invite`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.toLowerCase().trim(), role })
+    body: JSON.stringify({ email: email.toLowerCase().trim(), role, ...(name?.trim() ? { name: name.trim() } : {}) })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to create invitation link');
@@ -367,11 +417,11 @@ export async function activateAccount(token: string, password: string): Promise<
   return data;
 }
 
-export async function registerUser(email: string, password: string, role: string = 'viewer') {
+export async function registerUser(email: string, password: string, role: string = 'viewer', name?: string) {
   const res = await apiFetch(`${API_URL}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.toLowerCase().trim(), password, role })
+    body: JSON.stringify({ email: email.toLowerCase().trim(), password, role, ...(name?.trim() ? { name: name.trim() } : {}) })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Registration failed');
@@ -510,7 +560,7 @@ export async function verifyStepUp(password: string): Promise<{ success: boolean
   return data;
 }
 
-export async function updateUserRole(userId: string, role: 'viewer' | 'analyst' | 'admin'): Promise<{ id: string; email: string; role: string }> {
+export async function updateUserRole(userId: string, role: UserRole): Promise<{ id: string; email: string; role: string }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/role`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -521,7 +571,7 @@ export async function updateUserRole(userId: string, role: 'viewer' | 'analyst' 
   return data.user;
 }
 
-export async function updateUserStatus(userId: string, status: 'active' | 'suspended'): Promise<{ id: string; email: string; status: string }> {
+export async function updateUserStatus(userId: string, status: 'active' | 'suspended'): Promise<{ id: string; email: string; status: string; autoEndedMatches?: number }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/status`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -529,7 +579,7 @@ export async function updateUserStatus(userId: string, status: 'active' | 'suspe
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to update user status');
-  return data.user;
+  return { ...data.user, autoEndedMatches: data.autoEndedMatches };
 }
 
 export async function unlockUserAccount(userId: string): Promise<void> {
@@ -559,12 +609,13 @@ export async function resetUserPasswordDirect(userId: string, password: string):
   if (!res.ok) throwApiError(data, 'Failed to reset user password');
 }
 
-export async function deleteUserAccount(userId: string): Promise<void> {
+export async function deleteUserAccount(userId: string): Promise<{ autoEndedMatches?: number }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}`, {
     method: 'DELETE'
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to delete user');
+  return { autoEndedMatches: data.autoEndedMatches };
 }
 
 export async function initializeDatabase() {
@@ -635,13 +686,27 @@ export interface DetaineeListResponse {
   total: number;
 }
 
-export async function getDetainees(params?: { search?: string; limit?: number; offset?: number; sortBy?: string; sortOrder?: 'asc' | 'desc' }): Promise<DetaineeListResponse> {
+export async function getDetainees(params?: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+  sortBy?: string;
+  sortOrder?: 'asc' | 'desc';
+  matchStatus?: 'active' | 'former' | 'all';
+  custody?: 'active' | 'released' | 'all';
+  penpalFilter?: 'unassigned' | 'assigned' | 'linked' | 'unlinked' | 'all';
+  penpalUserId?: string;
+}): Promise<DetaineeListResponse> {
   const query = new URLSearchParams();
   if (params?.search) query.set('search', params.search);
   if (params?.limit) query.set('limit', String(params.limit));
   if (params?.offset) query.set('offset', String(params.offset));
   if (params?.sortBy) query.set('sortBy', params.sortBy);
   if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+  if (params?.matchStatus && params.matchStatus !== 'all') query.set('matchStatus', params.matchStatus);
+  if (params?.custody && params.custody !== 'all') query.set('custody', params.custody);
+  if (params?.penpalFilter && params.penpalFilter !== 'all') query.set('penpalFilter', params.penpalFilter);
+  if (params?.penpalUserId) query.set('penpalUserId', params.penpalUserId);
 
   const url = `${API_URL}/api/detainees${query.toString() ? '?' + query.toString() : ''}`;
   const res = await apiFetch(url);
@@ -664,6 +729,53 @@ export async function getDetaineeDetail(id: string): Promise<DetaineeDetail> {
   const res = await apiFetch(`${API_URL}/api/detainees/${encodeURIComponent(id)}`);
   if (!res.ok) throw new Error('Failed to fetch detainee detail');
   return await res.json();
+}
+
+export async function addCorrespondenceNote(detaineeId: string, note: string): Promise<CorrespondenceNote> {
+  const res = await apiFetch(`${API_URL}/api/detainees/${encodeURIComponent(detaineeId)}/correspondence-notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to add correspondence note');
+  return data.note;
+}
+
+export async function getPenpalVolunteers(): Promise<PenpalDirectoryResponse> {
+  const res = await apiFetch(`${API_URL}/api/penpals/volunteers`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load penpal volunteers');
+  return data;
+}
+
+export async function linkLegacyPenpal(
+  penpalName: string,
+  penpalUserId: string,
+  includeHistory: boolean = true
+): Promise<{ success: boolean; updatedRows: number; linkedDisplayName: string }> {
+  const res = await apiFetch(`${API_URL}/api/penpals/link-legacy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ penpalName, penpalUserId, includeHistory })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to link legacy penpal name');
+  return data;
+}
+
+export async function exportPenpalRosterCsv(
+  scope: 'active_matches' | 'unassigned_in_custody' | 'all_in_custody' | 'all_matches' = 'active_matches',
+  penpalUserId?: string
+): Promise<{ success: boolean; filename: string; rowCount: number; csv: string }> {
+  const res = await apiFetch(`${API_URL}/api/penpals/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope, ...(penpalUserId ? { penpalUserId } : {}) })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to export penpal roster');
+  return data;
 }
 
 export async function updateDetainee(id: string, updates: Record<string, any>): Promise<any> {

@@ -227,6 +227,91 @@ function formatClientAuthUser(user: AuthenticatedUser) {
   };
 }
 
+const VALID_ROLES = new Set(['admin', 'analyst', 'penpal_coordinator', 'viewer', 'penpal']);
+type AppRole = 'admin' | 'analyst' | 'penpal_coordinator' | 'viewer' | 'penpal';
+
+function isValidRole(role: unknown): role is AppRole {
+  return typeof role === 'string' && VALID_ROLES.has(role);
+}
+
+function canManagePenpals(role: string): boolean {
+  return role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+}
+
+function canAccessAnalytics(role: string): boolean {
+  return role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+}
+
+const PENPAL_COORDINATOR_EDITABLE_FIELDS = new Set(['penpal', 'penpal_user_id', 'loc_note']);
+
+// Shared SQL predicate for a detention stay that is currently active (in custody) as of a YYYY-MM-DD date.
+// Expects 2 bound parameters: (asOfDate, asOfDate) referencing table alias `dt`.
+const ACTIVE_CUSTODY_DETENTION_SQL = `(
+  (
+    dt.book_date_gcj IS NULL
+    OR TRIM(dt.book_date_gcj) = ''
+    OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+    OR substr(dt.book_date_gcj, 1, 10) <= ?
+  )
+  AND (
+    dt.departure_date IS NULL
+    OR TRIM(dt.departure_date) = ''
+    OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+    OR dt.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+    OR substr(dt.departure_date, 1, 10) > ?
+  )
+)`;
+
+const VALID_PENPAL_NAME_SQL = `(
+  cp.penpal IS NOT NULL
+  AND TRIM(cp.penpal) != ''
+  AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')
+)`;
+
+function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+async function autoEndPenpalAssignments(
+  db: D1Database,
+  actor: AuthenticatedUser,
+  targetUser: { id: string; email: string; role: string },
+  reason: 'user_suspended' | 'user_deleted',
+  request: Request
+): Promise<number> {
+  const activeRows = (await db.prepare(
+    'SELECT id, detainee_id, penpal FROM correspondence WHERE penpal_user_id = ? AND COALESCE(is_active, 1) = 1'
+  ).bind(targetUser.id).all<{ id: number; detainee_id: string; penpal: string | null }>()).results || [];
+
+  if (activeRows.length === 0) return 0;
+
+  await db.prepare(
+    'UPDATE correspondence SET is_active = 0, ended_at = CURRENT_TIMESTAMP WHERE penpal_user_id = ? AND COALESCE(is_active, 1) = 1'
+  ).bind(targetUser.id).run();
+
+  await recordAuditLog(
+    db,
+    actor,
+    'CORRESPONDENCE_AUTO_ENDED',
+    targetUser.id,
+    {
+      reason,
+      targetEmail: targetUser.email,
+      targetRole: targetUser.role,
+      endedCount: activeRows.length,
+      detaineeIds: activeRows.map(r => r.detainee_id).slice(0, 50)
+    },
+    request
+  );
+
+  return activeRows.length;
+}
+
 export default {
   // Cloudflare Workers Scheduled Cron Trigger Handler (Daily at 03:00 UTC)
   async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
@@ -349,7 +434,7 @@ export default {
         }
 
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
-        const { email, password, role } = body || {};
+        const { email, password, role, name } = body || {};
 
         if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
           return new Response(JSON.stringify({ error: 'Email and password are required' }), { status: 400, headers: corsHeaders });
@@ -359,7 +444,8 @@ export default {
         }
 
         const cleanEmail = email.toLowerCase().trim();
-        const assignedRole = (role === 'admin' || role === 'analyst') ? role : 'viewer';
+        const displayName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : cleanEmail;
+        const assignedRole = isValidRole(role) ? role : 'viewer';
         if (assignedRole === 'admin') {
           const stepUpErr = requireStepUpResponse(caller, corsHeaders);
           if (stepUpErr) return stepUpErr;
@@ -374,7 +460,7 @@ export default {
             env.DB.prepare(
               `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status)
                VALUES (?, ?, ?, 1, ?, ?, 0, ?, 'active')`
-            ).bind(userId, cleanEmail, cleanEmail, nowMs, nowMs, assignedRole),
+            ).bind(userId, displayName, cleanEmail, nowMs, nowMs, assignedRole),
             env.DB.prepare(
               `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
                VALUES (?, ?, 'credential', ?, ?, ?, ?)`
@@ -386,14 +472,14 @@ export default {
             caller,
             'USER_REGISTERED',
             userId,
-            { email: cleanEmail, role: assignedRole },
+            { email: cleanEmail, name: displayName, role: assignedRole },
             request
           );
 
           return new Response(
             JSON.stringify({
               success: true,
-              user: { id: userId, email: cleanEmail, role: assignedRole, status: 'active' }
+              user: { id: userId, email: cleanEmail, name: displayName, role: assignedRole, status: 'active' }
             }),
             { status: 201, headers: corsHeaders }
           );
@@ -668,18 +754,19 @@ export default {
         }
 
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
-        const { email, role } = body || {};
+        const { email, role, name } = body || {};
 
         if (typeof email !== 'string' || !email.trim()) {
           return new Response(JSON.stringify({ error: 'Email is required' }), { status: 400, headers: corsHeaders });
         }
 
-        const assignedRole = (role === 'admin' || role === 'analyst') ? role : 'viewer';
+        const assignedRole = isValidRole(role) ? role : 'viewer';
         if (assignedRole === 'admin') {
           const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
           if (stepUpErr) return stepUpErr;
         }
         const cleanEmail = email.toLowerCase().trim();
+        const displayName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : cleanEmail;
 
         const existing: any = await env.DB.prepare(
           `SELECT u.id, (SELECT COUNT(*) FROM account a WHERE a.userId = u.id) as accountCount
@@ -700,22 +787,23 @@ export default {
         const targetId = existing ? existing.id : newUserId;
         if (existing) {
           await env.DB.prepare(
-            'UPDATE user SET role = ?, inviteToken = ?, inviteExpiresAt = ?, updatedAt = ? WHERE id = ?'
-          ).bind(assignedRole, inviteTokenHash, expiresMs, nowMs, existing.id).run();
+            'UPDATE user SET name = ?, role = ?, inviteToken = ?, inviteExpiresAt = ?, updatedAt = ? WHERE id = ?'
+          ).bind(displayName, assignedRole, inviteTokenHash, expiresMs, nowMs, existing.id).run();
           await revokeAllUserSessions(env.DB, existing.id);
         } else {
           await env.DB.prepare(
             `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status, inviteToken, inviteExpiresAt)
              VALUES (?, ?, ?, 0, ?, ?, 0, ?, 'active', ?, ?)`
-          ).bind(targetId, cleanEmail, cleanEmail, nowMs, nowMs, assignedRole, inviteTokenHash, expiresMs).run();
+          ).bind(targetId, displayName, cleanEmail, nowMs, nowMs, assignedRole, inviteTokenHash, expiresMs).run();
         }
 
-        await recordAuditLog(env.DB, authUser, 'USER_INVITED', targetId, { email: cleanEmail, role: assignedRole }, request);
+        await recordAuditLog(env.DB, authUser, 'USER_INVITED', targetId, { email: cleanEmail, name: displayName, role: assignedRole }, request);
 
         return new Response(JSON.stringify({
           success: true,
           inviteToken,
           email: cleanEmail,
+          name: displayName,
           role: assignedRole,
           expiresAt
         }), { status: 201, headers: corsHeaders });
@@ -735,6 +823,7 @@ export default {
         const { results } = await env.DB.prepare(`
           SELECT
             u.id,
+            u.name,
             u.email,
             u.role,
             COALESCE(u.status, 'active') as status,
@@ -747,7 +836,8 @@ export default {
             (SELECT COUNT(*) FROM account a WHERE a.userId = u.id AND a.providerId = 'google') as has_google,
             (SELECT COUNT(*) FROM passkey p WHERE p.userId = u.id) as passkey_count,
             (SELECT COUNT(*) FROM session s WHERE s.userId = u.id AND s.expiresAt > ?) as active_sessions,
-            (SELECT tf.lockedUntil FROM twoFactor tf WHERE tf.userId = u.id LIMIT 1) as two_factor_locked_until
+            (SELECT tf.lockedUntil FROM twoFactor tf WHERE tf.userId = u.id LIMIT 1) as two_factor_locked_until,
+            (SELECT COUNT(*) FROM correspondence cp WHERE cp.penpal_user_id = u.id AND COALESCE(cp.is_active, 1) = 1) as active_penpal_matches
           FROM user u
           ORDER BY u.createdAt DESC;
         `).bind(nowMs).all();
@@ -757,6 +847,7 @@ export default {
           const isLocked = tfLockedUntil !== null && tfLockedUntil > nowMs ? 1 : 0;
           return {
             id: r.id,
+            name: r.name || r.email,
             email: r.email,
             role: r.role,
             status: r.status || 'active',
@@ -770,7 +861,8 @@ export default {
             two_factor_enabled: Boolean(r.two_factor_enabled),
             passkey_count: Number(r.passkey_count || 0),
             has_google: Number(r.has_google || 0) > 0,
-            active_sessions: Number(r.active_sessions || 0)
+            active_sessions: Number(r.active_sessions || 0),
+            active_penpal_matches: Number(r.active_penpal_matches || 0)
           };
         });
 
@@ -826,8 +918,8 @@ export default {
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const { role: newRole } = body || {};
 
-        if (!['admin', 'analyst', 'viewer'].includes(newRole)) {
-          return new Response(JSON.stringify({ error: 'Invalid role specified. Must be admin, analyst, or viewer.' }), { status: 400, headers: corsHeaders });
+        if (!isValidRole(newRole)) {
+          return new Response(JSON.stringify({ error: 'Invalid role specified. Must be admin, analyst, penpal_coordinator, viewer, or penpal.' }), { status: 400, headers: corsHeaders });
         }
 
         const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM user WHERE id = ?').bind(userId).first();
@@ -894,19 +986,23 @@ export default {
           }
         }
 
+        let autoEndedMatches = 0;
         if (newStatus === 'suspended') {
           // Immediately revoke any unused invite/reset link so a suspended user cannot self-reactivate
           await env.DB.prepare(
             'UPDATE user SET status = ?, inviteToken = NULL, inviteExpiresAt = NULL, updatedAt = ? WHERE id = ?'
           ).bind(newStatus, Date.now(), userId).run();
+          // Automatically deactivate any active penpal assignments linked to the suspended user
+          autoEndedMatches = await autoEndPenpalAssignments(env.DB, authUser, targetUser, 'user_suspended', request);
         } else {
           await env.DB.prepare('UPDATE user SET status = ?, updatedAt = ? WHERE id = ?').bind(newStatus, Date.now(), userId).run();
         }
         await revokeAllUserSessions(env.DB, userId);
-        await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, { field: 'status', before: targetUser.status, after: newStatus, previousStatus: targetUser.status, newStatus }, request);
+        await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, { field: 'status', before: targetUser.status, after: newStatus, previousStatus: targetUser.status, newStatus, autoEndedMatches }, request);
 
         return new Response(JSON.stringify({
           success: true,
+          autoEndedMatches,
           user: { id: userId, email: targetUser.email, status: newStatus }
         }), { status: 200, headers: corsHeaders });
       }
@@ -1059,11 +1155,15 @@ export default {
           }
         }
 
+        // Auto-end any active penpal matches BEFORE deleting user (ON DELETE SET NULL would clear penpal_user_id)
+        const autoEndedMatches = await autoEndPenpalAssignments(env.DB, authUser, targetUser, 'user_deleted', request);
+
         await env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId).run();
-        await recordAuditLog(env.DB, authUser, 'USER_DELETED', userId, { email: targetUser.email, role: targetUser.role }, request);
+        await recordAuditLog(env.DB, authUser, 'USER_DELETED', userId, { email: targetUser.email, role: targetUser.role, autoEndedMatches }, request);
 
         return new Response(JSON.stringify({
           success: true,
+          autoEndedMatches,
           message: `User ${targetUser.email} has been permanently deleted.`
         }), { status: 200, headers: corsHeaders });
       }
@@ -1093,9 +1193,12 @@ export default {
         return new Response(JSON.stringify(results), { status: 200, headers: corsHeaders });
       }
 
-      // 7b. Imported Spreadsheet Staging Categories Breakdown (Viewer+)
+      // 7b. Imported Spreadsheet Staging Categories Breakdown (Viewer+ — blocked for penpal)
       // Only returns categories currently present in dynamic_records staging.
       if (path === '/api/records/categories' && method === 'GET') {
+        if (authUser.role === 'penpal') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal accounts cannot access dataset categories' }), { status: 403, headers: corsHeaders });
+        }
         const query = `
           SELECT 
             dr.category,
@@ -1121,13 +1224,20 @@ export default {
         return new Response(JSON.stringify(mapped), { status: 200, headers: corsHeaders });
       }
 
-      // 8. Detainees: Get Normalized Detainees list with latest detention summary (Viewer+)
+      // 8. Detainees: Get Normalized Detainees list with latest detention summary
+      // - `penpal`: strictly scoped server-side to detainees with an active or former match for authUser.id
+      // - `viewer` / `penpal_coordinator` / `analyst` / `admin`: full roster with optional custody & penpal filters
       if (path === '/api/detainees' && method === 'GET') {
         const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 1000);
         const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
         const search = url.searchParams.get('search')?.toLowerCase().trim();
         const sortBy = url.searchParams.get('sortBy');
         const sortOrder = url.searchParams.get('sortOrder')?.toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+        const matchStatus = (url.searchParams.get('matchStatus') || 'all').toLowerCase().trim();
+        const custodyFilter = (url.searchParams.get('custody') || 'all').toLowerCase().trim();
+        const penpalFilter = (url.searchParams.get('penpalFilter') || 'all').toLowerCase().trim();
+        const penpalUserIdFilter = url.searchParams.get('penpalUserId')?.trim() || '';
+        const isPenpalRole = authUser.role === 'penpal';
 
         const today = new Date().toISOString().split('T')[0];
 
@@ -1172,6 +1282,17 @@ export default {
           LEFT JOIN agencies a ON a.id = dt.delivering_agency
         `;
 
+        const selectParams: any[] = [today];
+        const penpalSelectExtra = isPenpalRole
+          ? `,
+            EXISTS (SELECT 1 FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? AND COALESCE(cp_me.is_active, 1) = 1) as my_match_active,
+            (SELECT cp_me.assigned_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_assigned_at,
+            (SELECT cp_me.ended_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_ended_at`
+          : '';
+        if (isPenpalRole) {
+          selectParams.push(authUser.id, authUser.id, authUser.id);
+        }
+
         let query = `
           SELECT 
             d.id, d.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
@@ -1208,12 +1329,53 @@ export default {
             END as day_wait,
             (SELECT h.notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL LIMIT 1) as habeas_notes,
             (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY cp.id DESC LIMIT 1) as penpal,
-            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note
+            (SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_user_id,
+            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
+            (SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count${penpalSelectExtra}
           ${fromJoins}
         `;
 
-        let searchWhere = '';
-        const searchParams: string[] = [];
+        const whereParts: string[] = [];
+        const whereParams: any[] = [];
+
+        // Mandatory server-side row scoping for `penpal` accounts
+        if (isPenpalRole) {
+          if (matchStatus === 'active') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 1)`);
+            whereParams.push(authUser.id);
+          } else if (matchStatus === 'former') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 0) AND NOT EXISTS (SELECT 1 FROM correspondence cp_scope2 WHERE cp_scope2.detainee_id = d.id AND cp_scope2.penpal_user_id = ? AND COALESCE(cp_scope2.is_active, 1) = 1)`);
+            whereParams.push(authUser.id, authUser.id);
+          } else {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ?)`);
+            whereParams.push(authUser.id);
+          }
+        } else {
+          // Optional roster filters for coordinators / analysts / admins / viewers
+          if (custodyFilter === 'active') {
+            whereParts.push(`(dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL})`);
+            whereParams.push(today, today);
+          } else if (custodyFilter === 'released') {
+            whereParts.push(`(dt.id IS NOT NULL AND NOT ${ACTIVE_CUSTODY_DETENTION_SQL})`);
+            whereParams.push(today, today);
+          }
+
+          if (penpalFilter === 'unassigned') {
+            whereParts.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+          } else if (penpalFilter === 'assigned') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+          } else if (penpalFilter === 'linked') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id IS NOT NULL)`);
+          } else if (penpalFilter === 'unlinked') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} AND cp.penpal_user_id IS NULL)`);
+          }
+
+          if (penpalUserIdFilter) {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
+            whereParams.push(penpalUserIdFilter);
+          }
+        }
+
         if (search) {
           const likePattern = `%${search}%`;
           const clauses = [
@@ -1235,40 +1397,137 @@ export default {
             `EXISTS (SELECT 1 FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND (LOWER(COALESCE(lp.judge_ordered, '')) LIKE ? OR LOWER(COALESCE(lp.decision_date, '')) LIKE ? OR LOWER(COALESCE(h.notes, '')) LIKE ?))`,
             `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
           ];
-          for (let i = 0; i < 20; i++) searchParams.push(likePattern);
+          for (let i = 0; i < 20; i++) whereParams.push(likePattern);
 
           // Also match displayed "In Custody" label when user searches for "in custody" / "custody"
           if ('in custody'.includes(search)) {
             clauses.push(`(dt.departure_date IS NULL OR TRIM(dt.departure_date) = '' OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current'))`);
           }
 
-          searchWhere = ` WHERE ${clauses.join(' OR ')}`;
+          whereParts.push(`(${clauses.join(' OR ')})`);
         }
 
-        const countQuery = search
-          ? `SELECT COUNT(*) as total ${fromJoins} ${searchWhere};`
+        const whereSql = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '';
+
+        const countQuery = whereParts.length > 0
+          ? `SELECT COUNT(*) as total ${fromJoins} ${whereSql};`
           : `SELECT COUNT(*) as total FROM detainees d;`;
-        const countStmt = search
-          ? env.DB.prepare(countQuery).bind(...searchParams)
+        const countStmt = whereParts.length > 0
+          ? env.DB.prepare(countQuery).bind(...whereParams)
           : env.DB.prepare(countQuery);
         const countRes = await countStmt.first<{ total: number }>();
         const total = countRes?.total || 0;
 
         const secondaryOrder = sortBy === 'departure_date' ? 'days_in_gcj DESC, d.created_at DESC' : 'd.created_at DESC';
-        query += `${searchWhere} ORDER BY ${sortCol} ${sortOrder}, ${secondaryOrder} LIMIT ? OFFSET ?;`;
-        const stmt = search
-          ? env.DB.prepare(query).bind(today, ...searchParams, limit, offset)
-          : env.DB.prepare(query).bind(today, limit, offset);
+        query += `${whereSql} ORDER BY ${sortCol} ${sortOrder}, ${secondaryOrder} LIMIT ? OFFSET ?;`;
+        const stmt = env.DB.prepare(query).bind(...selectParams, ...whereParams, limit, offset);
 
         const { results } = await stmt.all();
         return new Response(JSON.stringify({ results, total }), { status: 200, headers: corsHeaders });
       }
 
-      // 9. Detainees: Master-Detail by ID (Viewer+)
+      // 8b. Detainees: Log Correspondence Note (Active matched penpal, or penpal_coordinator / analyst / admin)
+      if (path.startsWith('/api/detainees/') && path.endsWith('/correspondence-notes') && method === 'POST') {
+        if (authUser.role === 'viewer') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Viewers cannot log correspondence notes' }), { status: 403, headers: corsHeaders });
+        }
+
+        const detaineeId = path.slice('/api/detainees/'.length, -'/correspondence-notes'.length);
+        if (!detaineeId || detaineeId.includes('/')) {
+          return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const existingDetainee = await env.DB.prepare('SELECT id, name FROM detainees WHERE id = ?').bind(detaineeId).first<{ id: string; name: string | null }>();
+        if (!existingDetainee) {
+          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        let linkedCorrId: number | null = null;
+        if (authUser.role === 'penpal') {
+          const activeMatch = await env.DB.prepare(
+            'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          ).bind(detaineeId, authUser.id).first<{ id: number }>();
+
+          if (!activeMatch) {
+            const anyMatch = await env.DB.prepare(
+              'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? LIMIT 1'
+            ).bind(detaineeId, authUser.id).first<{ id: number }>();
+            if (!anyMatch) {
+              return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+            }
+            return new Response(
+              JSON.stringify({ error: 'Forbidden: Correspondence notes can only be logged on your active penpal matches.' }),
+              { status: 403, headers: corsHeaders }
+            );
+          }
+          linkedCorrId = activeMatch.id;
+        } else if (canManagePenpals(authUser.role)) {
+          const activeCorr = await env.DB.prepare(
+            'SELECT id FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          ).bind(detaineeId).first<{ id: number }>();
+          linkedCorrId = activeCorr?.id ?? null;
+        } else {
+          return new Response(JSON.stringify({ error: 'Forbidden: Insufficient permissions to log correspondence notes' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const rawNote = typeof body?.note === 'string' ? body.note.trim() : '';
+        if (!rawNote) {
+          return new Response(JSON.stringify({ error: 'Note text is required' }), { status: 400, headers: corsHeaders });
+        }
+        if (rawNote.length > 2000) {
+          return new Response(JSON.stringify({ error: 'Note must be 2000 characters or fewer' }), { status: 400, headers: corsHeaders });
+        }
+
+        const inserted = await env.DB.prepare(
+          `INSERT INTO correspondence_notes (detainee_id, correspondence_id, author_user_id, author_email, author_name, note)
+           VALUES (?, ?, ?, ?, ?, ?)
+           RETURNING id, detainee_id, correspondence_id, author_user_id, author_email, author_name, note, created_at`
+        ).bind(
+          detaineeId,
+          linkedCorrId,
+          authUser.id,
+          authUser.email,
+          authUser.name || authUser.email,
+          rawNote
+        ).first<any>();
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'CORRESPONDENCE_NOTE_ADDED',
+          detaineeId,
+          {
+            noteId: inserted?.id ?? null,
+            correspondenceId: linkedCorrId,
+            authorRole: authUser.role,
+            notePreview: rawNote.slice(0, 120)
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({ success: true, note: inserted }), { status: 201, headers: corsHeaders });
+      }
+
+      // 9. Detainees: Master-Detail by ID (All roles; `penpal` strictly scoped to active/former matches)
       if (path.startsWith('/api/detainees/') && method === 'GET') {
         const detaineeId = path.split('/api/detainees/')[1];
-        if (!detaineeId) {
+        if (!detaineeId || detaineeId.includes('/')) {
           return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        let hasActivePenpalMatch = false;
+        if (authUser.role === 'penpal') {
+          const matchRow = await env.DB.prepare(
+            `SELECT MAX(CASE WHEN COALESCE(is_active, 1) = 1 THEN 1 ELSE 0 END) as has_active, COUNT(*) as match_count
+             FROM correspondence
+             WHERE detainee_id = ? AND penpal_user_id = ?`
+          ).bind(detaineeId, authUser.id).first<{ has_active: number | null; match_count: number }>();
+
+          if (!matchRow || Number(matchRow.match_count || 0) === 0) {
+            return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+          }
+          hasActivePenpalMatch = Number(matchRow.has_active || 0) === 1;
         }
 
         const detainee = await env.DB.prepare(
@@ -1313,31 +1572,61 @@ export default {
           ).bind(...detentionIds).all()).results || [];
         }
 
-        const correspondence = (await env.DB.prepare(
-          'SELECT * FROM correspondence WHERE detainee_id = ? ORDER BY COALESCE(is_active, 1) DESC, id DESC'
-        ).bind(detaineeId).all()).results || [];
+        const correspondence = (await env.DB.prepare(`
+          SELECT c.*, u.name AS penpal_user_name, u.email AS penpal_user_email
+          FROM correspondence c
+          LEFT JOIN user u ON u.id = c.penpal_user_id
+          WHERE c.detainee_id = ?
+          ORDER BY COALESCE(c.is_active, 1) DESC, c.id DESC
+        `).bind(detaineeId).all()).results || [];
+
+        const correspondenceNotes = (await env.DB.prepare(`
+          SELECT id, detainee_id, correspondence_id, author_user_id, author_email, author_name, note, created_at
+          FROM correspondence_notes
+          WHERE detainee_id = ?
+          ORDER BY created_at DESC, id DESC
+        `).bind(detaineeId).all()).results || [];
+
+        const canAddCorrespondenceNote = authUser.role === 'penpal'
+          ? hasActivePenpalMatch
+          : canManagePenpals(authUser.role);
 
         return new Response(JSON.stringify({
           detainee,
           detentions,
           charges,
           legalProceedings,
-          correspondence
+          correspondence,
+          correspondenceNotes,
+          canAddCorrespondenceNote,
+          hasActivePenpalMatch
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 9b. Detainees: Update Detainee & Detention In-Place (Analyst+)
+      // 9b. Detainees: Update Detainee & Detention In-Place (Analyst+ full edit; penpal_coordinator correspondence-only)
       if (path.startsWith('/api/detainees/') && (method === 'PATCH' || method === 'PUT')) {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Editing detainee records requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Editing detainee records requires coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
         const detaineeId = path.split('/api/detainees/')[1];
-        if (!detaineeId) {
+        if (!detaineeId || detaineeId.includes('/')) {
           return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
         }
 
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        if (authUser.role === 'penpal_coordinator') {
+          const submittedKeys = Object.keys(body || {}).filter(k => body[k] !== undefined);
+          const forbiddenKeys = submittedKeys.filter(k => !PENPAL_COORDINATOR_EDITABLE_FIELDS.has(k));
+          if (forbiddenKeys.length > 0) {
+            return new Response(
+              JSON.stringify({
+                error: `Forbidden: Penpal coordinators can only edit correspondence fields (penpal, penpal_user_id, loc_note). Disallowed fields: ${forbiddenKeys.join(', ')}`
+              }),
+              { status: 403, headers: corsHeaders }
+            );
+          }
+        }
         const statements: D1PreparedStatement[] = [];
         const changedFields: string[] = [];
 
@@ -1379,7 +1668,7 @@ export default {
           : null;
         const existingCharges = targetDetentionId ? (await env.DB.prepare('SELECT charge_description FROM charges WHERE detention_id = ?').bind(targetDetentionId).all()).results?.map((c: any) => c.charge_description) || [] : [];
         const existingCorr = await env.DB.prepare(
-          'SELECT id, penpal, loc_note, is_active, assigned_at, ended_at FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          'SELECT id, penpal, penpal_user_id, loc_note, is_active, assigned_at, ended_at FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
         ).bind(detaineeId).first<any>();
         const existingProc = targetDetentionId
           ? await env.DB.prepare(
@@ -1518,22 +1807,78 @@ export default {
         }
 
         let correspondenceModified = false;
-        // 3. Correspondence (penpal & loc_note) updates — preserve old penpal as disabled history when changed/cleared
+        // 3. Correspondence (penpal, penpal_user_id & loc_note) updates — preserve old penpal as disabled history when changed/cleared
         const hasPenpal = body.penpal !== undefined;
+        const hasPenpalUserId = body.penpal_user_id !== undefined;
         const hasLocNote = body.loc_note !== undefined;
-        if (hasPenpal || hasLocNote) {
+        if (hasPenpal || hasPenpalUserId || hasLocNote) {
           correspondenceModified = true;
           const oldPenpal: string | null = existingCorr?.penpal?.trim() ? String(existingCorr.penpal).trim() : null;
+          const oldPenpalUserId: string | null = existingCorr?.penpal_user_id?.trim() ? String(existingCorr.penpal_user_id).trim() : null;
           const oldLocNote: string | null = existingCorr?.loc_note?.trim() ? String(existingCorr.loc_note).trim() : null;
 
-          const nextPenpal: string | null = hasPenpal ? (normalizePenpal(body.penpal) ?? null) : oldPenpal;
+          let nextPenpalUserId: string | null = oldPenpalUserId;
+          let resolvedLinkedUserName: string | null = null;
+
+          if (hasPenpalUserId) {
+            const rawUserId = body.penpal_user_id !== null && String(body.penpal_user_id).trim() !== ''
+              ? String(body.penpal_user_id).trim()
+              : null;
+            if (rawUserId) {
+              const targetPenpalUser = await env.DB.prepare(
+                "SELECT id, name, email, role, COALESCE(status, 'active') as status FROM user WHERE id = ?"
+              ).bind(rawUserId).first<{ id: string; name: string | null; email: string; role: string; status: string }>();
+              if (!targetPenpalUser) {
+                return new Response(JSON.stringify({ error: 'Selected penpal user account was not found' }), { status: 400, headers: corsHeaders });
+              }
+              if (targetPenpalUser.status !== 'active') {
+                return new Response(JSON.stringify({ error: 'Cannot assign a suspended user as penpal' }), { status: 400, headers: corsHeaders });
+              }
+              if (targetPenpalUser.role !== 'penpal') {
+                return new Response(JSON.stringify({ error: 'Only accounts with the penpal role can be linked as penpal assignments' }), { status: 400, headers: corsHeaders });
+              }
+              nextPenpalUserId = targetPenpalUser.id;
+              resolvedLinkedUserName = (targetPenpalUser.name && targetPenpalUser.name.trim()) ? targetPenpalUser.name.trim() : targetPenpalUser.email;
+            } else {
+              nextPenpalUserId = null;
+            }
+          }
+
+          let nextPenpal: string | null;
+          if (hasPenpal) {
+            const normalizedIncoming = normalizePenpal(body.penpal) ?? null;
+            if (normalizedIncoming !== null) {
+              nextPenpal = normalizedIncoming;
+              // If caller changed free-text penpal without specifying penpal_user_id, unlink previous user ID if name changed
+              if (!hasPenpalUserId && oldPenpal && normalizedIncoming.toLowerCase() !== oldPenpal.toLowerCase()) {
+                nextPenpalUserId = null;
+              }
+            } else if (hasPenpalUserId && resolvedLinkedUserName) {
+              nextPenpal = resolvedLinkedUserName;
+            } else {
+              nextPenpal = null;
+              if (!hasPenpalUserId) {
+                nextPenpalUserId = null;
+              }
+            }
+          } else if (hasPenpalUserId) {
+            nextPenpal = nextPenpalUserId ? resolvedLinkedUserName : null;
+          } else {
+            nextPenpal = oldPenpal;
+          }
+
           const nextLocNote: string | null = hasLocNote ? (normalizeLocNote(body.loc_note) ?? null) : oldLocNote;
 
-          if (hasPenpal && String(oldPenpal ?? '') !== String(nextPenpal ?? '')) {
+          if ((hasPenpal || hasPenpalUserId) && String(oldPenpal ?? '') !== String(nextPenpal ?? '')) {
             changedFields.push('penpal');
             diffs.push({ field: 'penpal', before: oldPenpal, after: nextPenpal });
           } else if (hasPenpal) {
             changedFields.push('penpal');
+          }
+
+          if ((hasPenpalUserId || hasPenpal) && String(oldPenpalUserId ?? '') !== String(nextPenpalUserId ?? '')) {
+            changedFields.push('penpal_user_id');
+            diffs.push({ field: 'penpal_user_id', before: oldPenpalUserId, after: nextPenpalUserId });
           }
 
           if (hasLocNote && String(oldLocNote ?? '') !== String(nextLocNote ?? '')) {
@@ -1543,10 +1888,17 @@ export default {
             changedFields.push('loc_note');
           }
 
-          const penpalChanged =
-            hasPenpal &&
+          const penpalNameChanged =
+            (hasPenpal || hasPenpalUserId) &&
             oldPenpal !== null &&
             (nextPenpal === null || oldPenpal.toLowerCase() !== nextPenpal.toLowerCase());
+          const penpalUserRotated =
+            (hasPenpal || hasPenpalUserId) &&
+            oldPenpalUserId !== null &&
+            oldPenpalUserId !== nextPenpalUserId;
+          // If linking an unlinked free-text penpal (oldPenpalUserId === null) to a user account whose name matches or differs,
+          // treat it as rotation only if the person is changing or a previous linked user is being replaced/cleared.
+          const penpalChanged = penpalNameChanged || penpalUserRotated;
 
           if (penpalChanged) {
             // Deactivate current penpal row(s) so previous penpal remains preserved as disabled history
@@ -1556,20 +1908,22 @@ export default {
               ).bind(detaineeId)
             );
             // Insert a new active row if there is a new penpal or a loc_note to carry forward
-            if (nextPenpal !== null || nextLocNote !== null) {
+            if (nextPenpal !== null || nextPenpalUserId !== null || nextLocNote !== null) {
               statements.push(
                 env.DB.prepare(
-                  'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
-                ).bind(detaineeId, nextPenpal, nextLocNote)
+                  'INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
+                ).bind(detaineeId, nextPenpal, nextPenpalUserId, nextLocNote)
               );
             }
           } else if (existingCorr?.id) {
-            // Same penpal (or activating first penpal on a loc_note-only row, or updating loc_note only)
+            // Same penpal (or activating first penpal on a loc_note-only row, or linking free-text to account, or updating loc_note only)
             const corrUpdates: string[] = [];
             const corrParams: any[] = [];
-            if (hasPenpal) {
+            if (hasPenpal || hasPenpalUserId) {
               corrUpdates.push('penpal = ?');
               corrParams.push(nextPenpal);
+              corrUpdates.push('penpal_user_id = ?');
+              corrParams.push(nextPenpalUserId);
               if (nextPenpal !== null && oldPenpal === null) {
                 corrUpdates.push('assigned_at = CURRENT_TIMESTAMP');
               }
@@ -1586,11 +1940,11 @@ export default {
                 ).bind(...corrParams)
               );
             }
-          } else if (nextPenpal !== null || nextLocNote !== null) {
+          } else if (nextPenpal !== null || nextPenpalUserId !== null || nextLocNote !== null) {
             statements.push(
               env.DB.prepare(
-                'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
-              ).bind(detaineeId, nextPenpal, nextLocNote)
+                'INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
+              ).bind(detaineeId, nextPenpal, nextPenpalUserId, nextLocNote)
             );
           }
         }
@@ -1708,7 +2062,7 @@ export default {
             await recordAuditLog(env.DB, authUser, 'LEGAL_PROCEEDING_MODIFIED', detaineeId, { changedFields, diffs: lgDiffs }, request);
           }
           if (correspondenceModified) {
-            const corrDiffs = diffs.filter(d => d.field === 'penpal' || d.field === 'loc_note');
+            const corrDiffs = diffs.filter(d => d.field === 'penpal' || d.field === 'penpal_user_id' || d.field === 'loc_note');
             await recordAuditLog(env.DB, authUser, 'CORRESPONDENCE_MODIFIED', detaineeId, { changedFields, diffs: corrDiffs }, request);
           }
         }
@@ -1716,8 +2070,11 @@ export default {
         return new Response(JSON.stringify({ success: true, detaineeId }), { status: 200, headers: corsHeaders });
       }
 
-      // 10. Stats: Server-side SQL Aggregations (Viewer+)
+      // 10. Stats: Server-side SQL Aggregations (Viewer+ — blocked for penpal)
       if (path === '/api/stats' && method === 'GET') {
+        if (authUser.role === 'penpal') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal accounts cannot access organization-wide statistics' }), { status: 403, headers: corsHeaders });
+        }
         const today = new Date().toISOString().split('T')[0];
         const rawAsOf = url.searchParams.get('asOf')?.trim();
         const asOf = rawAsOf && /^\d{4}-\d{2}-\d{2}$/.test(rawAsOf) && !isNaN(Date.parse(rawAsOf))
@@ -2037,19 +2394,19 @@ export default {
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 10a. Advanced Analytics: Filter Options (Analyst & Admin ONLY)
+      // 10a. Advanced Analytics: Filter Options (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/options' && method === 'GET') {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const options = await getAnalyticsFilterOptions(env.DB);
         return new Response(JSON.stringify(options), { status: 200, headers: corsHeaders });
       }
 
-      // 10a2. Advanced Analytics: Cohort Summary, Pivot, LOS, Facility Flows, Legal & Charges (Analyst & Admin ONLY)
+      // 10a2. Advanced Analytics: Cohort Summary, Pivot, LOS, Facility Flows, Legal & Charges (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/summary' && method === 'POST') {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -2060,10 +2417,10 @@ export default {
         return new Response(JSON.stringify(summary), { status: 200, headers: corsHeaders });
       }
 
-      // 10a3. Advanced Analytics: Paginated Cohort Drill-Down (Analyst & Admin ONLY, audit-logged)
+      // 10a3. Advanced Analytics: Paginated Cohort Drill-Down (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/drilldown' && method === 'POST') {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -2076,10 +2433,10 @@ export default {
         return new Response(JSON.stringify(drilldown), { status: 200, headers: corsHeaders });
       }
 
-      // 10a4. Advanced Analytics: Historical Census & Net-Flow Time Series (Analyst & Admin ONLY)
+      // 10a4. Advanced Analytics: Historical Census & Net-Flow Time Series (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/timeseries' && method === 'POST') {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -2094,10 +2451,10 @@ export default {
         return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
       }
 
-      // 10a5. Advanced Analytics: Period-over-Period Comparison (Analyst & Admin ONLY)
+      // 10a5. Advanced Analytics: Period-over-Period Comparison (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/compare' && method === 'POST') {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -2106,6 +2463,281 @@ export default {
 
         const result = await runAnalyticsPeriodCompare(env.DB, filter, periodA, periodB);
         return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
+      }
+
+      // ======================================================================
+      // Penpal Coordination Endpoints (penpal_coordinator | analyst | admin)
+      // ======================================================================
+
+      // 10a6. Penpal Volunteers Directory, Legacy Unlinked Names & Summary Counts
+      if (path === '/api/penpals/volunteers' && method === 'GET') {
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal coordination requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        const today = new Date().toISOString().split('T')[0];
+
+        const volunteersRes = await env.DB.prepare(`
+          SELECT
+            u.id,
+            u.name,
+            u.email,
+            u.createdAt,
+            (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id AND COALESCE(cp.is_active, 1) = 1) as activeMatches,
+            (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id) as totalMatches
+          FROM user u
+          WHERE u.role = 'penpal' AND COALESCE(u.status, 'active') = 'active'
+          ORDER BY LOWER(COALESCE(u.name, u.email)) ASC;
+        `).all();
+
+        const unlinkedRes = await env.DB.prepare(`
+          SELECT
+            TRIM(cp.penpal) as penpalName,
+            SUM(CASE WHEN COALESCE(cp.is_active, 1) = 1 THEN 1 ELSE 0 END) as activeCount,
+            COUNT(*) as totalCount
+          FROM correspondence cp
+          WHERE cp.penpal_user_id IS NULL AND ${VALID_PENPAL_NAME_SQL}
+          GROUP BY LOWER(TRIM(cp.penpal))
+          ORDER BY activeCount DESC, totalCount DESC, penpalName ASC;
+        `).all();
+
+        const inCustodyTotal = (await env.DB.prepare(`
+          SELECT COUNT(DISTINCT dt.detainee_id) as c
+          FROM detentions dt
+          WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
+        `).bind(today, today).first<{ c: number }>())?.c ?? 0;
+
+        const inCustodyWithPenpal = (await env.DB.prepare(`
+          SELECT COUNT(DISTINCT dt.detainee_id) as c
+          FROM detentions dt
+          WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
+            AND EXISTS (
+              SELECT 1 FROM correspondence cp
+              WHERE cp.detainee_id = dt.detainee_id
+                AND COALESCE(cp.is_active, 1) = 1
+                AND ${VALID_PENPAL_NAME_SQL}
+            )
+        `).bind(today, today).first<{ c: number }>())?.c ?? 0;
+
+        const unlinkedActiveCount = (await env.DB.prepare(`
+          SELECT COUNT(*) as c
+          FROM correspondence cp
+          WHERE cp.penpal_user_id IS NULL
+            AND COALESCE(cp.is_active, 1) = 1
+            AND ${VALID_PENPAL_NAME_SQL}
+        `).first<{ c: number }>())?.c ?? 0;
+
+        const volunteers = (volunteersRes.results || []).map((v: any) => ({
+          id: v.id,
+          name: v.name || v.email,
+          email: v.email,
+          activeMatches: Number(v.activeMatches || 0),
+          totalMatches: Number(v.totalMatches || 0),
+          createdAt: v.createdAt ? new Date(Number(v.createdAt)).toISOString() : null
+        }));
+
+        const unlinkedNames = (unlinkedRes.results || []).map((r: any) => ({
+          penpalName: r.penpalName,
+          activeCount: Number(r.activeCount || 0),
+          totalCount: Number(r.totalCount || 0)
+        }));
+
+        return new Response(JSON.stringify({
+          volunteers,
+          unlinkedNames,
+          summary: {
+            inCustodyTotal,
+            inCustodyWithPenpal,
+            inCustodyUnassigned: Math.max(0, inCustodyTotal - inCustodyWithPenpal),
+            activeVolunteerCount: volunteers.length,
+            unlinkedActiveCount
+          }
+        }), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a7. Batch-Link Legacy Free-Text Penpal Name to a Registered Penpal User Account
+      if (path === '/api/penpals/link-legacy' && method === 'POST') {
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal coordination requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const penpalName = typeof body?.penpalName === 'string' ? body.penpalName.trim() : '';
+        const penpalUserId = typeof body?.penpalUserId === 'string' ? body.penpalUserId.trim() : '';
+        const includeHistory = body?.includeHistory !== false;
+
+        if (!penpalName || !penpalUserId) {
+          return new Response(JSON.stringify({ error: 'penpalName and penpalUserId are required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const targetUser = await env.DB.prepare(
+          "SELECT id, name, email, role, COALESCE(status, 'active') as status FROM user WHERE id = ?"
+        ).bind(penpalUserId).first<{ id: string; name: string | null; email: string; role: string; status: string }>();
+
+        if (!targetUser) {
+          return new Response(JSON.stringify({ error: 'Target penpal user not found' }), { status: 404, headers: corsHeaders });
+        }
+        if (targetUser.status !== 'active' || targetUser.role !== 'penpal') {
+          return new Response(JSON.stringify({ error: 'Target account must be an active user with the penpal role' }), { status: 400, headers: corsHeaders });
+        }
+
+        const displayName = (targetUser.name && targetUser.name.trim()) ? targetUser.name.trim() : targetUser.email;
+        const activeFilterSql = includeHistory ? '' : ' AND COALESCE(is_active, 1) = 1';
+        const updateRes = await env.DB.prepare(
+          `UPDATE correspondence
+           SET penpal_user_id = ?, penpal = ?
+           WHERE penpal_user_id IS NULL
+             AND LOWER(TRIM(penpal)) = LOWER(TRIM(?))${activeFilterSql}`
+        ).bind(targetUser.id, displayName, penpalName).run();
+
+        const updatedRows = updateRes.meta?.changes ?? 0;
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'PENPAL_ACCOUNT_LINKED',
+          targetUser.id,
+          {
+            legacyPenpalName: penpalName,
+            linkedUserEmail: targetUser.email,
+            linkedDisplayName: displayName,
+            includeHistory,
+            updatedRows
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({
+          success: true,
+          updatedRows,
+          linkedDisplayName: displayName
+        }), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a8. Scoped Penpal / Mailing Roster CSV Export (penpal_coordinator | analyst | admin — strictly audited)
+      if (path === '/api/penpals/export' && method === 'POST') {
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal roster export requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const scope = typeof body?.scope === 'string' ? body.scope.trim() : 'active_matches';
+        const penpalUserId = typeof body?.penpalUserId === 'string' ? body.penpalUserId.trim() : '';
+        const today = new Date().toISOString().split('T')[0];
+
+        const whereParts: string[] = [];
+        const params: any[] = [];
+
+        if (scope === 'unassigned_in_custody') {
+          whereParts.push(`dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL}`);
+          params.push(today, today);
+          whereParts.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+        } else if (scope === 'all_in_custody') {
+          whereParts.push(`dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL}`);
+          params.push(today, today);
+        } else if (scope === 'all_matches') {
+          whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+        } else {
+          // Default: active_matches (currently in custody with an active penpal)
+          whereParts.push(`dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL}`);
+          params.push(today, today);
+          whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+        }
+
+        if (penpalUserId) {
+          whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
+          params.push(penpalUserId);
+        }
+
+        const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+        const rowsRes = await env.DB.prepare(`
+          SELECT
+            d.name,
+            d.jacket_number,
+            d.ice_case_number,
+            d.country,
+            d.sex,
+            d.age,
+            dt.cell,
+            dt.book_date_gcj,
+            dt.departure_date,
+            f_to.name as sent_to,
+            (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} ORDER BY cp.id DESC LIMIT 1) as penpal,
+            (SELECT u.email FROM correspondence cp LEFT JOIN user u ON u.id = cp.penpal_user_id WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_email,
+            (SELECT cp.loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
+            (SELECT cp.assigned_at FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} ORDER BY cp.id DESC LIMIT 1) as assigned_at
+          FROM detainees d
+          LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
+            SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
+          )
+          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+          ${whereSql}
+          ORDER BY COALESCE(d.name, '') ASC
+          LIMIT 10000;
+        `).bind(...params).all();
+
+        const rows = rowsRes.results || [];
+        const headers = [
+          'Name',
+          'Jacket #',
+          'ICE Case #',
+          'Country',
+          'Sex',
+          'Age',
+          'Cell',
+          'Book Date',
+          'Departure Date',
+          'Sent To',
+          'Active Penpal',
+          'Penpal Email',
+          'LocNote / Fmr. Penpal',
+          'Assigned At'
+        ];
+        const lines = [
+          headers.map(escapeCsvCell).join(','),
+          ...rows.map((r: any) =>
+            [
+              r.name,
+              r.jacket_number,
+              r.ice_case_number,
+              r.country,
+              r.sex,
+              r.age,
+              r.cell,
+              r.book_date_gcj,
+              r.departure_date || 'In Custody',
+              r.sent_to,
+              r.penpal,
+              r.penpal_email,
+              r.loc_note,
+              r.assigned_at
+            ].map(escapeCsvCell).join(',')
+          )
+        ];
+
+        const csv = lines.join('\r\n');
+        const filename = `aildata_penpals_${scope}_${today}.csv`;
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'PENPAL_ROSTER_EXPORTED',
+          null,
+          {
+            scope,
+            penpalUserId: penpalUserId || null,
+            rowCount: rows.length,
+            filename
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({
+          success: true,
+          filename,
+          rowCount: rows.length,
+          csv
+        }), { status: 200, headers: corsHeaders });
       }
 
       // 10b. Pre-Flight Analysis for Curation & Deduplication (Analyst+)
@@ -2424,6 +3056,7 @@ export default {
           return new Response(JSON.stringify({ success: true, scope: 'staging', orphanedRelational: true }), { status: 200, headers: corsHeaders });
         } else if (scope === 'relational') {
           await env.DB.batch([
+            env.DB.prepare('DELETE FROM correspondence_notes;'),
             env.DB.prepare('DELETE FROM correspondence;'),
             env.DB.prepare('DELETE FROM legal_proceedings;'),
             env.DB.prepare('DELETE FROM habeas;'),
@@ -2440,6 +3073,7 @@ export default {
           // Full Reset (scope === 'all')
           await env.DB.batch([
             env.DB.prepare('DELETE FROM dynamic_records;'),
+            env.DB.prepare('DELETE FROM correspondence_notes;'),
             env.DB.prepare('DELETE FROM correspondence;'),
             env.DB.prepare('DELETE FROM legal_proceedings;'),
             env.DB.prepare('DELETE FROM habeas;'),
@@ -2502,7 +3136,11 @@ export default {
             `),
             // 3. Delete detentions in this category
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
-            // 4. Delete correspondence for detainees who no longer have detentions
+            // 4. Delete correspondence & notes for detainees who no longer have detentions
+            env.DB.prepare(`
+              DELETE FROM correspondence_notes
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
             env.DB.prepare(`
               DELETE FROM correspondence 
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
@@ -2545,6 +3183,10 @@ export default {
               WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
             `),
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
+            env.DB.prepare(`
+              DELETE FROM correspondence_notes
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
             env.DB.prepare(`
               DELETE FROM correspondence 
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
