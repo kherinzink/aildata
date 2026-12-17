@@ -1,0 +1,94 @@
+# Aildata — Organization & Leadership Guide
+
+**Audience:** Non-profit directors, board members, legal partners, and volunteer coordinators  
+**Purpose:** A plain-English overview of how Aildata is structured, how it manages detention and penpal records, and how it protects sensitive data.
+
+*(For technical specifications, schemas, and deployment commands, see [TECHNICAL_ARCHITECTURE.md](TECHNICAL_ARCHITECTURE.md) and [SECURITY_REVIEW.md](SECURITY_REVIEW.md).)*
+
+---
+
+## 1. Overview
+
+**Aildata** is a cloud-hosted workspace for desktop computers and mobile phones that manages detention, legal, transfer, and penpal records. It pairs the familiarity of a spreadsheet view with structured profiles, strict access controls, tamper-proof accountability, and automatic privacy cleanup.
+
+---
+
+## 2. How the System Works
+
+Every action in Aildata passes through three layers:
+
+```mermaid
+flowchart LR
+    L1["1. Workspace"] --> L2["2. Security Gatekeeper"]
+    L2 --> L3["3. Cloud Database"]
+```
+
+1. **Workspace:** The web and mobile interface (**My Penpals**, **Dashboard**, **Penpals**, **Analytics**, **Spreadsheet Grid**, **Import File**, **Add Record**, and **Admin**). Each user only sees the screens permitted by their role.
+2. **Security Gatekeeper:** A private cloud server that checks the user's sign-in status, multi-factor authentication, and role before any request touches the database.
+3. **Cloud Database:** A centralized, structured vault holding case records, user accounts, and security logs—replacing scattered spreadsheet files.
+
+---
+
+## 3. How Information Is Organized
+
+Rather than storing everything in one wide table, the database separates data into three parts:
+
+1. **Original Import Archive:** Saves an exact copy of every imported spreadsheet row (Excel, ODS, or CSV) so unusual columns or side notes are never lost.
+2. **Connected Case Profiles:** Automatically organizes each row into linked records:
+   - **Detainee Profile:** Full name, federal **ICE A-Number** (a lifetime 7-to-9-digit identifier), local county jail **Jacket Number**, country of origin, age, sex, and race.
+   - **Detention Stays:** Arrival/booking date, departure date, housing cell, prior facility days, transfer origin/destination, and delivering agency. Multiple stays for the same person are tracked separately under one profile.
+   - **Charges & Legal Outcomes:** Individual charges, immigration judge orders, decision dates, and habeas notes—with days detained and post-decision wait times calculated automatically.
+   - **Penpals & Correspondence:** Active penpal assignment (linked to a registered volunteer account or recorded as a free-text name), former/disabled penpal history, chronological outreach check-in notes, and prior-facility notes. Reassigning or clearing a penpal preserves the previous volunteer in history rather than overwriting them.
+3. **Accounts, Audit Logs & Anonymous Summaries:** Stores team credentials, the permanent activity log, and anonymous daily count snapshots.
+
+---
+
+## 4. Keeping Imports Accurate
+
+When staff upload an updated spreadsheet, Aildata runs four steps before saving:
+
+1. **Column & Formula Cleanup:** Maps varied header names automatically (e.g., `COO` or `Country of Origin` → Country) and strips broken spreadsheet artifacts (`#REF!`, `#N/A`, `"Unclear: ..."`, and rolling `=TODAY()` dates).
+2. **Person Matching:** Matches people primarily by **ICE A-Number + Full Name**, falling back to **Full Name + Country** when an A-Number is absent. Local jail **Jacket Numbers** are never used alone to merge records, preventing mix-ups when a jail recycles numbers between different people.
+3. **Active-Stay Awareness:** If a person currently has an open stay (no departure date), newer roster uploads update that existing stay instead of creating a duplicate detention.
+4. **Side-by-Side Human Review:** Potential updates, repeat stays, and A-Number/name conflicts pause for a side-by-side comparison (Current Database vs. Incoming File). Analysts choose whether to keep the existing record, merge updates, create a separate person, or manually edit individual fields—with every manual override permanently logged.
+
+---
+
+## 5. Access, Security & Accountability
+
+### Closed, Invite-Only Access
+- **No public sign-up:** Unauthenticated visitors cannot create accounts or claim administrator access, even on a brand-new installation. The very first administrator is provisioned offline through direct infrastructure access.
+- **Private invitation links:** Administrators invite teammates by email and role, generating a 7-day, single-use link whose secret token is stripped from browser history and never written to server logs. Administrators never see or manage another user's password.
+
+### Role Separation
+Every account has one server-enforced role:
+
+| Role | Access | Restrictions |
+| :--- | :--- | :--- |
+| **Penpal** | Dedicated **My Penpals** workspace showing only their active and former matches, plus logging outreach check-in notes on active matches. | Cannot view unmatched detainees, Dashboard stats, Spreadsheet Grid, Analytics, imports, or exports. |
+| **Viewer** | Read-only **Dashboard** and **Spreadsheet Grid**. | Cannot edit records, log notes, import files, view raw imports, open Analytics, or run exports. |
+| **Penpal Coordinator** | **Dashboard**, **Penpals** coordination workbench (matching, volunteer caseloads, legacy name linking, audited mailing CSV export), **Analytics**, and **Spreadsheet Grid** (correspondence columns editable). | Cannot import files, add records, edit legal/booking fields, manage user accounts, or view audit logs. |
+| **Analyst** | Coordinator access plus **Import File**, **Add/Edit Records** (all fields), raw imports, and full audited **Exports**. | Cannot manage users, view security audit logs, delete datasets, or reset data. |
+| **Administrator** | Full access, including **Team Directory**, **Audit Logs**, **Data Cleanup**, and **Retention Maintenance**. | Safeguards prevent deleting or locking out the last active administrator. |
+
+### Mandatory Multi-Factor Authentication (MFA)
+Every user—regardless of role—must enroll a second login factor before accessing any record:
+- **Passkey (1 Click):** Uses the fingerprint, Face ID, or PIN already on a laptop or phone—no separate app or code entry required.
+- **Authenticator App (QR Code):** Works with any standard 6-digit authenticator app on desktop or mobile (Apple Passwords, Bitwarden, 1Password, Microsoft Authenticator, Authy, Google Authenticator, etc.—no Google account needed). The QR code is generated offline inside the browser so the setup secret never leaves the device.
+- *(Optional)* **Sign in with Google** can be enabled alongside password/Passkey login while remaining restricted to invited emails.
+
+### High-Risk Confirmations & Offboarding
+- **Step-Up Re-Authentication:** High-impact administrative actions (database resets, dataset deletion, removing users, resetting credentials, or creating/modifying Administrator accounts) require fresh identity confirmation within the last 10 minutes. Routine tasks such as inviting Viewers or Analysts do not trigger this prompt.
+- **Instant Offboarding:** Suspending or deleting an account immediately ends all active sessions, cancels any unused invitation links, and automatically ends any active penpal matches linked to that account.
+
+### Tamper-Proof Activity Log
+Aildata records sign-ins, failed login attempts, lockouts, role/status changes, exports, import overrides, and exact **before-and-after field edits**. Database rules block any modification or deletion of past log entries—even by an administrator.
+
+---
+
+## 6. Automatic 1-Year Data Retention
+
+To limit how long sensitive personal data is held:
+- **Daily Anonymous Rollup:** Every night at 3:00 AM UTC, Aildata saves anonymous aggregate totals (headcount, releases, active penpals, and demographic/agency breakdowns) so multi-year trends remain available for reporting.
+- **365-Day Purge:** Departed stays older than one year—along with their charges, legal notes, raw import rows, and profiles with no remaining recent stays—are automatically deleted.
+- **Active Protection:** People currently in custody, or departed less than a year ago, are never removed by the automated sweep.

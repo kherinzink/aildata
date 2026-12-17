@@ -1,24 +1,76 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator } from 'react-native';
-import { DynamicRecord, getDetainees, DetaineeSummary, updateDetainee } from '../services/dataService';
-import { DetaineeDetailModal, DetaineeDetailRecord } from '../components/DetaineeDetailModal';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView } from 'react-native';
+import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
+import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
+import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 
 interface SpreadsheetViewProps {
-  records: DynamicRecord[];
+  records?: DynamicRecord[];
+  refreshKey?: number;
 }
 
 const COLUMN_FIELD_MAP: Record<string, string> = {
   Name: 'name',
   'Jacket #': 'jacket_number',
+  'ICE Case #': 'ice_case_number',
   Country: 'country',
   Age: 'age',
+  Race: 'race',
   Sex: 'sex',
   'Book Date': 'book_date_gcj',
-  'Departure Date': 'departure_date',
+  'Depart Date': 'departure_date',
+  'Days in GCJ': 'days_in_gcj',
+  Cell: 'cell',
+  'Days Prior': 'days_prior_facility',
+  'Came From': 'came_from',
+  'Sent To': 'sent_to',
   Agency: 'delivering_agency',
+  'Returned?': 'stay_count',
   Charges: 'charges',
-  Penpal: 'penpal'
+  'Judge Ordered': 'judge_ordered',
+  'Decision Date': 'decision_date',
+  'Day Wait': 'day_wait',
+  'Habeas Notes': 'habeas_notes',
+  Penpal: 'penpal',
+  'LocNote / Fmr. Penpal': 'loc_note'
 };
+
+const READ_ONLY_COLUMNS = new Set(['Days in GCJ', 'Day Wait', 'Returned?']);
+const COORDINATOR_EDITABLE_COLUMNS = new Set(['Penpal', 'LocNote / Fmr. Penpal']);
+
+function isDateColumn(colName: string): boolean {
+  const lower = colName.toLowerCase();
+  return lower.includes('date') || lower === 'book date' || lower === 'depart date';
+}
+
+function getColumnWidth(colName: string): number {
+  switch (colName) {
+    case 'Age':
+    case 'Sex':
+    case 'Race':
+    case 'Day Wait':
+    case 'Days Prior':
+    case 'Days in GCJ':
+    case 'Returned?':
+      return 85;
+    case 'Jacket #':
+    case 'Cell':
+    case 'Book Date':
+    case 'Depart Date':
+    case 'Decision Date':
+      return 105;
+    case 'ICE Case #':
+    case 'Country':
+    case 'Judge Ordered':
+    case 'Penpal':
+      return 135;
+    case 'Charges':
+    case 'Habeas Notes':
+      return 230;
+    default:
+      return 175;
+  }
+}
 
 function formatCell(val: any): string {
   if (val === null || val === undefined) return '';
@@ -32,15 +84,29 @@ function formatCell(val: any): string {
   return String(val);
 }
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 100;
 
-export function SpreadsheetView({ records }: SpreadsheetViewProps) {
-  // Mode: 'normalized' or 'all' or 'import_<sheetName>'
-  const [selectedDataset, setSelectedDataset] = useState<string>('normalized');
+const EMPTY_RECORDS: DynamicRecord[] = [];
+
+export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: SpreadsheetViewProps) {
+  const authUser = getAuthUser();
+  const userRole = (authUser?.role || 'viewer').toLowerCase();
+  const isFullEditor = userRole === 'admin' || userRole === 'analyst';
+  const isCoordinator = userRole === 'penpal_coordinator';
+  const canEditColumn = (col: string) => {
+    if (READ_ONLY_COLUMNS.has(col)) return false;
+    if (isFullEditor) return true;
+    if (isCoordinator) return COORDINATOR_EDITABLE_COLUMNS.has(col);
+    return false;
+  };
+
   const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [sortField, setSortField] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const latestRequestIdRef = useRef(0);
   
   // Normalized Detainees from API
   const [normalizedDetainees, setNormalizedDetainees] = useState<DetaineeSummary[]>([]);
@@ -57,143 +123,162 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
     value: string;
     originalValue: string;
   } | null>(null);
+  const [cellDatePickerVisible, setCellDatePickerVisible] = useState(false);
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Debounce search input so typing doesn't flood D1 with concurrent queries per keystroke
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   // Fetch normalized detainees
-  const loadNormalizedDetainees = async () => {
+  const loadNormalizedDetainees = async (page = currentPage, query = debouncedSearchQuery, field = sortField, asc = sortAsc) => {
+    const reqId = ++latestRequestIdRef.current;
     try {
       setNormalizedLoading(true);
-      const data = await getDetainees({ limit: 10000 });
-      setNormalizedDetainees(data);
+      const sortBy = field ? COLUMN_FIELD_MAP[field] || field : undefined;
+      const sortOrder = asc ? 'asc' : 'desc';
+      const res = await getDetainees({
+        limit: PAGE_SIZE,
+        offset: (page - 1) * PAGE_SIZE,
+        search: query || undefined,
+        sortBy,
+        sortOrder
+      });
+      if (reqId !== latestRequestIdRef.current) return;
+      const results = Array.isArray(res?.results) ? res.results : [];
+      setNormalizedDetainees(results);
+      setTotalCount(typeof res?.total === 'number' ? res.total : results.length);
     } catch {
-      // Fallback
+      if (reqId !== latestRequestIdRef.current) return;
+      setNormalizedDetainees([]);
+      setTotalCount(0);
     } finally {
-      setNormalizedLoading(false);
+      if (reqId === latestRequestIdRef.current) {
+        setNormalizedLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (records.length === 0) {
-      setNormalizedDetainees([]);
-      setSelectedDataset('normalized');
-    } else {
-      loadNormalizedDetainees();
-    }
-  }, [records]);
+    loadNormalizedDetainees(currentPage, debouncedSearchQuery, sortField, sortAsc);
+  }, [refreshKey, records, currentPage, debouncedSearchQuery, sortField, sortAsc]);
 
-  // Extract unique categories for filter pills
-  const categories = useMemo(() => {
-    const cats = new Set<string>();
-    records.forEach(r => cats.add(r.category));
-    return Array.from(cats);
-  }, [records]);
-
-  // Clean up stale category selection if category was deleted
-  useEffect(() => {
-    if (selectedDataset !== 'normalized' && selectedDataset !== 'all' && !categories.includes(selectedDataset)) {
-      setSelectedDataset('normalized');
-    }
-  }, [categories, selectedDataset]);
-
-  // Rows when in Normalized mode
-  const normalizedRows = useMemo(() => {
-    return normalizedDetainees.map(d => ({
-      id: d.id,
-      Name: d.name || 'UNKNOWN',
-      'Jacket #': d.jacket_number || 'N/A',
-      Country: d.country || 'Unknown',
-      Age: d.age || '',
-      Sex: d.sex || '',
-      'Book Date': d.book_date_gcj || '',
-      'Departure Date': d.departure_date || 'In Custody',
-      Agency: d.delivering_agency || '',
-      Charges: d.charges_summary || '',
-      Penpal: d.penpal || '',
+  // Normalized rows
+  const activeRows = useMemo(() => {
+    const list = Array.isArray(normalizedDetainees) ? normalizedDetainees : [];
+    return list.map(d => ({
+      id: d?.id || '',
+      Name: d?.name || 'UNKNOWN',
+      'Jacket #': d?.jacket_number || 'N/A',
+      'ICE Case #': d?.ice_case_number || '',
+      Country: d?.country || 'Unknown',
+      Age: d?.age || '',
+      Race: d?.race || '',
+      Sex: d?.sex || '',
+      'Book Date': d?.book_date_gcj || '',
+      'Depart Date': d?.departure_date || 'In Custody',
+      'Days in GCJ': d?.days_in_gcj != null ? String(d.days_in_gcj) : '',
+      Cell: d?.cell || '',
+      'Days Prior': d?.days_prior_facility != null ? String(d.days_prior_facility) : '',
+      'Came From': d?.came_from || '',
+      'Sent To': d?.sent_to_note || d?.sent_to || '',
+      Agency: d?.delivering_agency || '',
+      'Returned?': d?.stay_count && d.stay_count > 1 ? `Yes (${d.stay_count}x)` : '',
+      Charges: d?.charges_summary || '',
+      'Judge Ordered': d?.judge_ordered || '',
+      'Decision Date': d?.decision_date || '',
+      'Day Wait': d?.day_wait != null ? String(d.day_wait) : '',
+      'Habeas Notes': d?.habeas_notes || '',
+      Penpal: d?.penpal || '',
+      'LocNote / Fmr. Penpal': d?.loc_note || '',
       __normalizedRecord: d
     }));
   }, [normalizedDetainees]);
 
-  // Rows when in Raw mode
-  const rawParsedRows = useMemo(() => {
-    const filtered = selectedDataset === 'all'
-      ? records
-      : records.filter(r => r.category === selectedDataset);
-
-    return filtered.map(rec => {
-      try {
-        const data = JSON.parse(rec.dataJson);
-        const cleanedData: any = {};
-        Object.entries(data).forEach(([k, v]) => {
-          if (!k.startsWith('__EMPTY') && k.trim() !== '') {
-            cleanedData[k.trim()] = formatCell(v);
-          }
-        });
-        return { 
-          id: rec.id, 
-          category: rec.category, 
-          createdAt: rec.createdAt, 
-          __rawObj: data, 
-          ...cleanedData 
-        };
-      } catch {
-        return { id: rec.id, category: rec.category, raw: rec.dataJson, __rawObj: {} };
-      }
-    });
-  }, [records, selectedDataset]);
-
-  const activeRows = selectedDataset === 'normalized' ? normalizedRows : rawParsedRows;
-
-  // Extract dynamic column keys
+  // Columns
   const columns = useMemo(() => {
-    if (selectedDataset === 'normalized') {
-      return ['Name', 'Jacket #', 'Country', 'Age', 'Sex', 'Book Date', 'Departure Date', 'Agency', 'Charges', 'Penpal'];
-    }
-    const allKeysSet = new Set<string>();
-    activeRows.forEach(row => {
-      Object.keys(row).forEach(k => {
-        if (!['id', 'category', 'createdAt', 'raw', '__rawObj', '__normalizedRecord'].includes(k)) {
-          allKeysSet.add(k);
-        }
-      });
-    });
-    return Array.from(allKeysSet);
-  }, [selectedDataset, activeRows]);
+    return [
+      'Name',
+      'Jacket #',
+      'ICE Case #',
+      'Country',
+      'Age',
+      'Race',
+      'Sex',
+      'Book Date',
+      'Depart Date',
+      'Days in GCJ',
+      'Cell',
+      'Days Prior',
+      'Came From',
+      'Sent To',
+      'Agency',
+      'Returned?',
+      'Charges',
+      'Judge Ordered',
+      'Decision Date',
+      'Day Wait',
+      'Habeas Notes',
+      'Penpal',
+      'LocNote / Fmr. Penpal'
+    ];
+  }, []);
 
   // Filter and sort with numeric collation
   const sortedRows = useMemo(() => {
+    const list = Array.isArray(activeRows) ? activeRows : [];
     const query = searchQuery.toLowerCase().trim();
     
-    const filtered = query === '' ? activeRows : activeRows.filter(row => {
+    let filtered = query === '' ? list : list.filter(row => {
+      if (!row) return false;
       return Object.entries(row).some(([k, val]) => {
-        if (k === '__rawObj' || k === '__normalizedRecord') return false;
+        if (k === '__normalizedRecord') return false;
         return String(val ?? '').toLowerCase().includes(query);
       });
     });
 
     if (!sortField) return filtered;
 
+    const IN_CUSTODY_MARKERS = new Set(['', 'in custody', 'present', 'today', 'ongoing', 'active', 'current']);
+    const getSortKey = (row: any, field: string) => {
+      const raw = String(row?.[field] ?? '').trim();
+      if (field === 'Depart Date' && IN_CUSTODY_MARKERS.has(raw.toLowerCase())) {
+        return '9999-12-31';
+      }
+      return raw;
+    };
+
     return [...filtered].sort((a, b) => {
-      const valA = String((a as any)[sortField] ?? '');
-      const valB = String((b as any)[sortField] ?? '');
+      const valA = getSortKey(a, sortField);
+      const valB = getSortKey(b, sortField);
       const cmp = valA.localeCompare(valB, undefined, { numeric: true, sensitivity: 'base' });
       return sortAsc ? cmp : -cmp;
     });
   }, [activeRows, searchQuery, sortField, sortAsc]);
 
   // Pagination calculation
-  const totalPages = Math.ceil(sortedRows.length / PAGE_SIZE) || 1;
+  const totalPages = Math.ceil(totalCount / PAGE_SIZE) || 1;
+
   const paginatedRows = useMemo(() => {
-    const start = (currentPage - 1) * PAGE_SIZE;
-    return sortedRows.slice(start, start + PAGE_SIZE);
-  }, [sortedRows, currentPage]);
+    return Array.isArray(sortedRows) ? sortedRows : [];
+  }, [sortedRows]);
 
   const handleSort = (field: string) => {
     if (sortField === field) {
       setSortAsc(!sortAsc);
     } else {
       setSortField(field);
-      setSortAsc(true);
+      setSortAsc(field === 'Depart Date' || field === 'Book Date' || field === 'Decision Date' || field === 'Days in GCJ' ? false : true);
     }
     setCurrentPage(1);
   };
@@ -203,14 +288,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
     setCurrentPage(1);
   };
 
-  const handleSelectDataset = (dataset: string) => {
-    setSelectedDataset(dataset);
-    setSortField(null);
-    setCurrentPage(1);
-  };
-
   const handleCellClick = (row: any, col: string, val: string) => {
-    if (selectedDataset !== 'normalized') return;
     setEditingCell({
       rowId: row.id,
       field: col,
@@ -221,10 +299,12 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
 
   const handleCancelCell = () => {
     setEditingCell(null);
+    setCellDatePickerVisible(false);
   };
 
   const handleSaveCell = async () => {
     if (!editingCell) return;
+    setCellDatePickerVisible(false);
     const { rowId, field, value, originalValue } = editingCell;
     const trimmed = value.trim();
 
@@ -245,14 +325,27 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
         const updated = { ...d };
         if (fieldKey === 'name') updated.name = trimmed;
         else if (fieldKey === 'jacket_number') updated.jacket_number = trimmed;
+        else if (fieldKey === 'ice_case_number') updated.ice_case_number = trimmed;
         else if (fieldKey === 'country') updated.country = trimmed;
         else if (fieldKey === 'age') updated.age = trimmed;
+        else if (fieldKey === 'race') updated.race = trimmed;
         else if (fieldKey === 'sex') updated.sex = trimmed;
         else if (fieldKey === 'book_date_gcj') updated.book_date_gcj = trimmed;
         else if (fieldKey === 'departure_date') updated.departure_date = trimmed;
+        else if (fieldKey === 'cell') updated.cell = trimmed;
+        else if (fieldKey === 'days_prior_facility') {
+          const parsed = parseInt(trimmed, 10);
+          updated.days_prior_facility = trimmed && !Number.isNaN(parsed) ? parsed : null;
+        }
+        else if (fieldKey === 'came_from') updated.came_from = trimmed;
+        else if (fieldKey === 'sent_to') { updated.sent_to = trimmed; updated.sent_to_note = trimmed; }
         else if (fieldKey === 'delivering_agency') updated.delivering_agency = trimmed;
         else if (fieldKey === 'charges') updated.charges_summary = trimmed;
+        else if (fieldKey === 'judge_ordered') updated.judge_ordered = trimmed;
+        else if (fieldKey === 'decision_date') updated.decision_date = trimmed;
+        else if (fieldKey === 'habeas_notes') updated.habeas_notes = trimmed;
         else if (fieldKey === 'penpal') updated.penpal = trimmed;
+        else if (fieldKey === 'loc_note') updated.loc_note = trimmed;
         return updated;
       })
     );
@@ -261,6 +354,9 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       await updateDetainee(rowId, { [fieldKey]: trimmed });
       setToastMessage(`✓ Saved ${field}`);
       setTimeout(() => setToastMessage(null), 2500);
+      if (fieldKey === 'book_date_gcj' || fieldKey === 'departure_date' || fieldKey === 'decision_date') {
+        loadNormalizedDetainees(currentPage, searchQuery, sortField, sortAsc);
+      }
     } catch (e: any) {
       // Revert on failure
       setNormalizedDetainees(prev =>
@@ -269,14 +365,27 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
           const reverted = { ...d };
           if (fieldKey === 'name') reverted.name = originalValue;
           else if (fieldKey === 'jacket_number') reverted.jacket_number = originalValue;
+          else if (fieldKey === 'ice_case_number') reverted.ice_case_number = originalValue;
           else if (fieldKey === 'country') reverted.country = originalValue;
           else if (fieldKey === 'age') reverted.age = originalValue;
+          else if (fieldKey === 'race') reverted.race = originalValue;
           else if (fieldKey === 'sex') reverted.sex = originalValue;
           else if (fieldKey === 'book_date_gcj') reverted.book_date_gcj = originalValue;
           else if (fieldKey === 'departure_date') reverted.departure_date = originalValue;
+          else if (fieldKey === 'cell') reverted.cell = originalValue;
+          else if (fieldKey === 'days_prior_facility') {
+            const parsed = parseInt(originalValue, 10);
+            reverted.days_prior_facility = originalValue && !Number.isNaN(parsed) ? parsed : null;
+          }
+          else if (fieldKey === 'came_from') reverted.came_from = originalValue;
+          else if (fieldKey === 'sent_to') { reverted.sent_to = originalValue; reverted.sent_to_note = originalValue; }
           else if (fieldKey === 'delivering_agency') reverted.delivering_agency = originalValue;
           else if (fieldKey === 'charges') reverted.charges_summary = originalValue;
+          else if (fieldKey === 'judge_ordered') reverted.judge_ordered = originalValue;
+          else if (fieldKey === 'decision_date') reverted.decision_date = originalValue;
+          else if (fieldKey === 'habeas_notes') reverted.habeas_notes = originalValue;
           else if (fieldKey === 'penpal') reverted.penpal = originalValue;
+          else if (fieldKey === 'loc_note') reverted.loc_note = originalValue;
           return reverted;
         })
       );
@@ -290,7 +399,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
   const handleRowClick = (row: any) => {
     if (row.__normalizedRecord) {
       const d: DetaineeSummary = row.__normalizedRecord;
-      const detail: DetaineeDetailRecord = {
+      const initialDetail: DetaineeDetailRecord = {
         id: d.id,
         name: d.name,
         jacket_number: d.jacket_number,
@@ -301,13 +410,65 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
         country: d.country,
         book_date_gcj: d.book_date_gcj,
         departure_date: d.departure_date,
+        days_in_gcj: d.days_in_gcj != null ? String(d.days_in_gcj) : undefined,
+        days_prior_facility: d.days_prior_facility != null ? String(d.days_prior_facility) : undefined,
         cell: d.cell,
+        came_from: d.came_from,
+        sent_to_note: d.sent_to_note || d.sent_to,
         delivering_agency: d.delivering_agency,
+        duplicate_jacket_returned: d.stay_count && d.stay_count > 1 ? `Yes (${d.stay_count}x)` : undefined,
         charges: d.charges_summary ? d.charges_summary.split(';').map(c => c.trim()).filter(Boolean) : [],
-        penpal: d.penpal
+        judge_ordered: d.judge_ordered,
+        decision_date: d.decision_date,
+        day_wait: d.day_wait != null ? String(d.day_wait) : undefined,
+        notes: d.habeas_notes,
+        penpal: d.penpal,
+        loc_note: d.loc_note
       };
-      setSelectedDetainee(detail);
+      setSelectedDetainee(initialDetail);
       setModalVisible(true);
+
+      // Hydrate complete relational detail (facilities, legal proceedings, habeas notes, correspondence)
+      if (d.id) {
+        getDetaineeDetail(d.id)
+          .then((full) => {
+            const stays = buildDetentionStays(full.detentions, full.charges, full.legalProceedings);
+            const latestStay = stays[0];
+            const corrList = Array.isArray(full.correspondence) ? full.correspondence : [];
+            const activeCorr = corrList.find(
+              (c: any) => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
+            );
+            const latestLocNoteCorr = corrList.find(
+              (c: any) => c.loc_note && String(c.loc_note).trim() !== ''
+            );
+            setSelectedDetainee((prev) => {
+              if (!prev || prev.id !== d.id) return prev;
+              return {
+                ...prev,
+                stays,
+                book_date_gcj: latestStay?.book_date_gcj ?? prev.book_date_gcj,
+                departure_date: latestStay?.departure_date ?? prev.departure_date,
+                cell: latestStay?.cell ?? prev.cell,
+                days_prior_facility: latestStay?.days_prior_facility != null ? String(latestStay.days_prior_facility) : prev.days_prior_facility,
+                came_from: latestStay?.came_from ?? prev.came_from,
+                sent_to_note: latestStay?.sent_to_note ?? latestStay?.sent_to ?? prev.sent_to_note,
+                delivering_agency: latestStay?.delivering_agency ?? prev.delivering_agency,
+                charges: latestStay ? latestStay.charges : prev.charges,
+                judge_ordered: latestStay?.judge_ordered ?? prev.judge_ordered,
+                decision_date: latestStay?.decision_date ?? prev.decision_date,
+                notes: latestStay?.notes ?? prev.notes,
+                penpal: activeCorr?.penpal ?? '',
+                loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
+                correspondenceHistory: corrList,
+                correspondenceNotes: full.correspondenceNotes || [],
+                canAddCorrespondenceNote: Boolean(full.canAddCorrespondenceNote)
+              };
+            });
+          })
+          .catch(() => {
+            // Keep initial summary detail if detail fetch fails
+          });
+      }
       return;
     }
 
@@ -342,7 +503,7 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       sex: getVal(['Sex', 'Gender']),
       country: getVal(['Country', 'COO', 'Country of Origin']),
       book_date_gcj: getVal(['Book Date in GCJ', 'Book Date', 'GCJ Book Date']),
-      departure_date: getVal(['Departure date (or today)', 'Departure Date', 'Release Date', 'Dep Date']),
+      departure_date: getVal(['Depart date (or today)', 'Depart Date', 'Release Date', 'Dep Date']),
       cell: getVal(['Cell', 'Housing']),
       days_in_gcj: getVal(['Days in GCJ', 'Days GCJ']),
       days_prior_facility: getVal(['Days Prior Facility']),
@@ -369,42 +530,6 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
 
   return (
     <View style={styles.container}>
-      {/* Dataset Mode Switcher */}
-      <View style={styles.filterBar}>
-        <Text style={styles.filterLabel}>Dataset Mode:</Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
-          <TouchableOpacity
-            style={[styles.filterPill, selectedDataset === 'normalized' && styles.activeFilterPill]}
-            onPress={() => handleSelectDataset('normalized')}
-          >
-            <Text style={[styles.filterPillText, selectedDataset === 'normalized' && styles.activeFilterPillText]}>
-              ✨ Normalized Detainees ({normalizedDetainees.length})
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.filterPill, selectedDataset === 'all' && styles.activeFilterPill]}
-            onPress={() => handleSelectDataset('all')}
-          >
-            <Text style={[styles.filterPillText, selectedDataset === 'all' && styles.activeFilterPillText]}>
-              All Raw Ingested ({records.length})
-            </Text>
-          </TouchableOpacity>
-
-          {categories.map(cat => (
-            <TouchableOpacity
-              key={cat}
-              style={[styles.filterPill, selectedDataset === cat && styles.activeFilterPill]}
-              onPress={() => handleSelectDataset(cat)}
-            >
-              <Text style={[styles.filterPillText, selectedDataset === cat && styles.activeFilterPillText]}>
-                {cat} ({records.filter(r => r.category === cat).length})
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      </View>
-
       {/* Toolbar & Search */}
       <View style={styles.toolbar}>
         <TextInput
@@ -429,31 +554,32 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
       </View>
 
       {/* Inline Editing Hint Bar */}
-      {selectedDataset === 'normalized' && (
-        <View style={styles.inlineEditHintBar}>
-          <Text style={styles.inlineEditHintText}>
-            💡 Click any cell (or ✎) to edit in-place. Press <Text style={{ fontWeight: 'bold' }}>Enter</Text> or <Text style={{ fontWeight: 'bold' }}>✓</Text> to save. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> for full history.
-          </Text>
-          {toastMessage && (
-            <View style={styles.toastBadge}>
-              <Text style={styles.toastText}>{toastMessage}</Text>
-            </View>
+      <View style={styles.inlineEditHintBar}>
+        <Text style={styles.inlineEditHintText}>
+          {isFullEditor ? (
+            <>💡 Click any cell (or ✎) to open the editor. Press <Text style={{ fontWeight: 'bold' }}>Ctrl/Cmd+Enter</Text> or <Text style={{ fontWeight: 'bold' }}>Save</Text> to save. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> for full history.</>
+          ) : isCoordinator ? (
+            <>💡 Penpal Coordinator mode: click <Text style={{ fontWeight: 'bold' }}>Penpal</Text> or <Text style={{ fontWeight: 'bold' }}>LocNote / Fmr. Penpal</Text> cells to edit correspondence. Other columns are read-only.</>
+          ) : (
+            <>👁️ Read-only mode. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> on any row to inspect the full case history.</>
           )}
-        </View>
-      )}
+        </Text>
+        {toastMessage && (
+          <View style={styles.toastBadge}>
+            <Text style={styles.toastText}>{toastMessage}</Text>
+          </View>
+        )}
+      </View>
 
       {/* Spreadsheet Table Grid */}
       <ScrollView horizontal contentContainerStyle={styles.horizontalScroll}>
         <View style={styles.table}>
           <View style={styles.headerRow}>
-            <View style={[styles.cell, styles.idCell]}>
-              <Text style={styles.headerText}>ID</Text>
-            </View>
             <View style={[styles.cell, styles.actionCell]}>
               <Text style={styles.headerText}>Detail</Text>
             </View>
             {columns.map(col => (
-              <TouchableOpacity key={col} style={[styles.cell, styles.dataCell]} onPress={() => handleSort(col)}>
+              <TouchableOpacity key={col} style={[styles.cell, styles.dataCell, { width: getColumnWidth(col) }]} onPress={() => handleSort(col)}>
                 <Text style={styles.headerText} numberOfLines={1}>
                   {col} {sortField === col ? (sortAsc ? '▲' : '▼') : ''}
                 </Text>
@@ -472,9 +598,6 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
                   key={row.id || index} 
                   style={[styles.row, index % 2 === 1 && styles.evenRow]}
                 >
-                  <View style={[styles.cell, styles.idCell]}>
-                    <Text style={styles.cellText} numberOfLines={1}>{row.id}</Text>
-                  </View>
                   <TouchableOpacity 
                     style={[styles.cell, styles.actionCell]}
                     onPress={() => handleRowClick(row)}
@@ -486,27 +609,20 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
                     const cellKey = `${row.id}:${col}`;
                     const isSaving = savingCellKey === cellKey;
                     const val = String(row[col] ?? '');
+                    const colWidth = getColumnWidth(col);
 
-                    if (isEditing) {
+                    if (!canEditColumn(col)) {
                       return (
-                        <View key={col} style={[styles.cell, styles.dataCell, styles.editingCellContainer]}>
-                          <TextInput
-                            style={styles.inlineInput}
-                            value={editingCell.value}
-                            onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
-                            onSubmitEditing={handleSaveCell}
-                            autoFocus
-                            selectTextOnFocus
-                          />
-                          <View style={styles.inlineActions}>
-                            <TouchableOpacity style={styles.saveActionBtn} onPress={handleSaveCell}>
-                              <Text style={styles.saveActionText}>✓</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity style={styles.cancelActionBtn} onPress={handleCancelCell}>
-                              <Text style={styles.cancelActionText}>✕</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
+                        <TouchableOpacity
+                          key={col}
+                          style={[styles.cell, styles.dataCell, { width: colWidth }]}
+                          onPress={() => handleRowClick(row)}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={styles.cellText} numberOfLines={2}>
+                            {val || '—'}
+                          </Text>
+                        </TouchableOpacity>
                       );
                     }
 
@@ -516,19 +632,21 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
                         style={[
                           styles.cell,
                           styles.dataCell,
-                          selectedDataset === 'normalized' && styles.editableCell
+                          styles.editableCell,
+                          isEditing && styles.activeEditCell,
+                          { width: colWidth }
                         ]}
                         onPress={() => handleCellClick(row, col, val)}
-                        activeOpacity={selectedDataset === 'normalized' ? 0.7 : 1}
+                        activeOpacity={0.7}
                       >
                         <Text style={styles.cellText} numberOfLines={2}>
-                          {val || (selectedDataset === 'normalized' ? '—' : '')}
+                          {val || '—'}
                         </Text>
                         {isSaving ? (
                           <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 4 }} />
-                        ) : selectedDataset === 'normalized' ? (
-                          <Text style={styles.editPencil}>✎</Text>
-                        ) : null}
+                        ) : (
+                          <Text style={styles.editPencil}>{isDateColumn(col) ? '📅' : '✎'}</Text>
+                        )}
                       </TouchableOpacity>
                     );
                   })}
@@ -583,6 +701,78 @@ export function SpreadsheetView({ records }: SpreadsheetViewProps) {
         visible={modalVisible}
         onClose={() => setModalVisible(false)}
         detainee={selectedDetainee}
+        onDetaineeUpdated={loadNormalizedDetainees}
+      />
+
+      {/* Centered Cell Editor Modal (consistent location, room for large text) */}
+      <Modal
+        visible={!!editingCell}
+        transparent
+        animationType="fade"
+        onRequestClose={handleCancelCell}
+      >
+        <KeyboardAvoidingView
+          style={styles.editorBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={styles.editorDialog}>
+            <Text style={styles.editorTitle}>Edit {editingCell?.field}</Text>
+            <TextInput
+              style={[styles.editorInput, editingCell && isDateColumn(editingCell.field) && styles.inlineDateInput]}
+              value={editingCell?.value ?? ''}
+              onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
+              placeholder={editingCell && isDateColumn(editingCell.field) ? 'YYYY-MM-DD' : undefined}
+              placeholderTextColor="#94a3b8"
+              multiline
+              textAlignVertical="top"
+              autoFocus
+              onKeyPress={(e: any) => {
+                const ne = e?.nativeEvent;
+                if (Platform.OS === 'web' && ne?.key === 'Enter' && (ne.ctrlKey || ne.metaKey)) {
+                  e.preventDefault?.();
+                  handleSaveCell();
+                } else if (Platform.OS === 'web' && ne?.key === 'Escape') {
+                  handleCancelCell();
+                }
+              }}
+            />
+            <View style={styles.editorFooter}>
+              <Text style={styles.editorCount}>
+                {(editingCell?.value ?? '').length} chars · Ctrl/Cmd+Enter to save
+              </Text>
+              <View style={styles.editorButtons}>
+                {editingCell && isDateColumn(editingCell.field) && (
+                  <TouchableOpacity style={styles.editorCalendarBtn} onPress={() => setCellDatePickerVisible(true)} accessibilityLabel="Open calendar date picker">
+                    <Text style={styles.cellCalendarIcon}>📅</Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity style={styles.editorCancelBtn} onPress={handleCancelCell} accessibilityLabel="Cancel">
+                  <Text style={styles.editorCancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.editorSaveBtn} onPress={handleSaveCell} accessibilityLabel="Save">
+                  <Text style={styles.editorSaveText}>Save</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {/* DatePicker Modal for Inline Cell Editing */}
+      <DatePickerModal
+        visible={cellDatePickerVisible}
+        value={editingCell?.value || ''}
+        onSelect={dateStr => {
+          setEditingCell(prev => prev ? { ...prev, value: dateStr } : null);
+          setCellDatePickerVisible(false);
+        }}
+        onClose={() => setCellDatePickerVisible(false)}
+        title={editingCell ? `Select ${editingCell.field}` : 'Select Date'}
+        allowClear
+        onClear={() => {
+          setEditingCell(prev => prev ? { ...prev, value: '' } : null);
+          setCellDatePickerVisible(false);
+        }}
       />
     </View>
   );
@@ -641,13 +831,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
   },
   toolbarRight: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
   },
   searchInput: {
     flex: 1,
+    minWidth: 220,
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#cbd5e1',
@@ -656,7 +851,6 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 14,
     color: '#0f172a',
-    marginRight: 12,
   },
   refreshButton: {
     paddingHorizontal: 10,
@@ -665,7 +859,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 6,
-    marginRight: 10,
   },
   refreshButtonText: {
     fontSize: 12,
@@ -706,11 +899,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 8,
     justifyContent: 'center',
-  },
-  idCell: {
-    width: 120,
-    borderRightWidth: 1,
-    borderRightColor: '#e2e8f0',
   },
   actionCell: {
     width: 80,
@@ -818,6 +1006,88 @@ const styles = StyleSheet.create({
     marginLeft: 6,
     opacity: 0.6,
   },
+  activeEditCell: {
+    backgroundColor: '#eff6ff',
+    borderWidth: 2,
+    borderColor: '#2563eb',
+    borderRadius: 4,
+  },
+  editorBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+  },
+  editorDialog: {
+    width: '100%',
+    maxWidth: 720,
+    maxHeight: '90%',
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    padding: 16,
+  },
+  editorTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0f172a',
+    marginBottom: 10,
+  },
+  editorInput: {
+    minHeight: 220,
+    maxHeight: 460,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 14,
+    color: '#0f172a',
+  },
+  editorFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 12,
+  },
+  editorCount: {
+    fontSize: 12,
+    color: '#64748b',
+  },
+  editorButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  editorCalendarBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    backgroundColor: '#eff6ff',
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  editorCancelBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    backgroundColor: '#e2e8f0',
+    borderRadius: 6,
+  },
+  editorCancelText: {
+    color: '#334155',
+    fontWeight: '600',
+  },
+  editorSaveBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 18,
+    backgroundColor: '#2563eb',
+    borderRadius: 6,
+  },
+  editorSaveText: {
+    color: '#ffffff',
+    fontWeight: '700',
+  },
   editingCellContainer: {
     backgroundColor: '#ffffff',
     borderWidth: 2,
@@ -827,18 +1097,40 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 4,
     paddingVertical: 2,
+    minWidth: 0,
+    overflow: 'hidden',
   },
   inlineInput: {
     flex: 1,
+    minWidth: 0,
     fontSize: 12,
     color: '#0f172a',
     padding: 0,
     height: 28,
   },
+  inlineDateInput: {
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    letterSpacing: -0.2,
+  },
+  cellCalendarBtn: {
+    flexShrink: 0,
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+    marginRight: 4,
+    backgroundColor: '#eff6ff',
+    borderRadius: 3,
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  cellCalendarIcon: {
+    fontSize: 12,
+  },
   inlineActions: {
+    flexShrink: 0,
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 4,
-    marginLeft: 4,
+    marginLeft: 2,
   },
   saveActionBtn: {
     backgroundColor: '#10b981',

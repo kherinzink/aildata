@@ -87,7 +87,66 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 
     try {
       const data = await file.arrayBuffer();
-      const workbook = XLSX.read(data, { type: 'array', cellDates: true });
+      const workbook = XLSX.read(data, { type: 'array', cellDates: true, cellFormula: true });
+
+      const TODAY_FORMULA_RE = /^(?:of:)?=?\s*today\s*\(\s*\)\s*$/i;
+
+      // 1. Treat `=TODAY()` formula cells in departure-date AND arrival/book-date columns as blank
+      //    (departure = still in custody; arrival = rolling placeholder that must not trigger false new stays).
+      // 2. Clear cached formatted text (`cell.w`) on native date cells (`t === 'd'`) so
+      //    `sheet_to_json(..., { raw: false, dateNF: 'yyyy-mm-dd' })` honors `dateNF`
+      //    instead of falling back to 2-digit-year Excel display strings like `5/15/25`.
+      for (const sheetName of workbook.SheetNames) {
+        const sheet = workbook.Sheets[sheetName];
+        if (!sheet) continue;
+
+        const { headerRowIndex } = detectHeaderRow(sheet);
+        const rollingDateCols = new Set<number>();
+
+        for (const addr of Object.keys(sheet)) {
+          if (addr[0] === '!') continue;
+          const cell = sheet[addr];
+          if (!cell) continue;
+
+          // Identify departure-date and arrival/book-date column indices on the header row
+          const rowMatch = addr.match(/\d+$/);
+          if (rowMatch && parseInt(rowMatch[0], 10) - 1 === headerRowIndex) {
+            const headerText = String(cell.w ?? cell.v ?? '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toLowerCase();
+            if (
+              (headerText.includes('depart') && (headerText.includes('date') || headerText === 'depart' || headerText === 'departed' || headerText === 'departure')) ||
+              headerText.includes('release date') ||
+              headerText.includes('dep date') ||
+              headerText.includes('arrival') ||
+              headerText.includes('book date') ||
+              headerText.includes('booking date') ||
+              headerText === 'date booked'
+            ) {
+              rollingDateCols.add(XLSX.utils.decode_cell(addr).c);
+            }
+          }
+        }
+
+        for (const addr of Object.keys(sheet)) {
+          if (addr[0] === '!') continue;
+          const cell = sheet[addr];
+          if (!cell) continue;
+
+          if (typeof cell.f === 'string' && TODAY_FORMULA_RE.test(cell.f.trim())) {
+            const decoded = XLSX.utils.decode_cell(addr);
+            if (decoded.r > headerRowIndex && (rollingDateCols.size === 0 || rollingDateCols.has(decoded.c))) {
+              delete sheet[addr];
+              continue;
+            }
+          }
+
+          if (cell.t === 'd' && cell.w !== undefined) {
+            delete cell.w;
+          }
+        }
+      }
       
       const selections: { [sheetName: string]: boolean } = {};
       workbook.SheetNames.forEach((name, index) => {
@@ -227,8 +286,12 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
     setReviewModalVisible(false);
     setReviewData(null);
     setFileData(null);
+    const overrideNote =
+      result.manualOverrideFieldsCount && result.manualOverrideFieldsCount > 0
+        ? ` (${result.manualOverrideFieldsCount} manual override${result.manualOverrideFieldsCount === 1 ? '' : 's'} across ${result.manualOverrideRecordsCount || 1} record${result.manualOverrideRecordsCount === 1 ? '' : 's'} logged to audit trail)`
+        : '';
     setStatusMessage(
-      `✓ Ingestion Complete: ${result.insertedDetainees} new detainees inserted, ${result.updatedDetainees} updated, ${result.insertedDetentions} stays recorded, ${result.skippedRows} duplicates skipped.`
+      `✓ Ingestion Complete: ${result.insertedDetainees} new detainees inserted, ${result.updatedDetainees} updated, ${result.insertedDetentions} stays recorded, ${result.skippedRows} duplicates skipped.${overrideNote}`
     );
     onImportComplete();
   };

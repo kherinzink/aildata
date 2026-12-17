@@ -1,0 +1,11 @@
+# Local Cloudflare Worker development secrets (copy to .dev.vars; never commit .dev.vars)
+# Generate a strong secret with: openssl rand -hex 32
+BETTER_AUTH_SECRET=replace_with_at_least_32_random_characters_generated_locally
+BETTER_AUTH_URL=http://localhost:8787
+ALLOW_LOCALHOST_CORS=true
+
+# Optional: Google OAuth 2.0 Web Client credentials (enable "Sign in with Google")
+# Redirect URI (prod):  https://aildata-web.pages.dev/api/auth/callback/google
+# Redirect URI (local): http://localhost:8787/api/auth/callback/google
+# GOOGLE_CLIENT_ID=
+# GOOGLE_CLIENT_SECRET=

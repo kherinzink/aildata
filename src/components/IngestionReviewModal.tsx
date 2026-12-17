@@ -1,6 +1,23 @@
-import React, { useState } from 'react';
-import { StyleSheet, Text, View, TouchableOpacity, ScrollView, Modal, ActivityIndicator, Platform } from 'react-native';
-import { FlaggedRecord, CuratedDecision, CleanRecord, IngestionCommitPayload, IngestionCommitResult, commitCuratedBatch } from '../services/dataService';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  TouchableOpacity,
+  ScrollView,
+  Modal,
+  ActivityIndicator,
+  useWindowDimensions,
+} from 'react-native';
+import {
+  FlaggedRecord,
+  CuratedDecision,
+  CleanRecord,
+  IngestionCommitPayload,
+  IngestionCommitResult,
+  commitCuratedBatch,
+} from '../services/dataService';
 
 interface IngestionReviewModalProps {
   visible: boolean;
@@ -11,60 +28,179 @@ interface IngestionReviewModalProps {
   onCommitSuccess: (result: IngestionCommitResult) => void;
 }
 
+type DecisionState = {
+  action: 'merge' | 'create_new' | 'skip';
+  chosenSource: 'existing' | 'incoming' | 'custom';
+};
+
+function buildInitialDecisions(items: FlaggedRecord[]): Record<string, DecisionState> {
+  const initial: Record<string, DecisionState> = {};
+  items.forEach(item => {
+    if (item.suggestedAction === 'skip') {
+      initial[item.id] = { action: 'skip', chosenSource: 'existing' };
+    } else if (item.suggestedAction === 'create_new') {
+      initial[item.id] = { action: 'create_new', chosenSource: 'incoming' };
+    } else {
+      initial[item.id] = { action: 'merge', chosenSource: 'incoming' };
+    }
+  });
+  return initial;
+}
+
+function formatDiffValue(field: string, value: string | null): { text: string; isPlaceholder: boolean } {
+  if (value && value.trim().length > 0) {
+    return { text: value, isPlaceholder: false };
+  }
+  if (field === 'departure_date') {
+    return { text: 'In Custody (Present)', isPlaceholder: true };
+  }
+  return { text: '(None / Empty)', isPlaceholder: true };
+}
+
 export function IngestionReviewModal({
   visible,
   category,
   cleanRows,
   flaggedItems,
   onClose,
-  onCommitSuccess
+  onCommitSuccess,
 }: IngestionReviewModalProps) {
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [decisions, setDecisions] = useState<Record<string, {
-    action: 'merge' | 'create_new' | 'skip';
-    chosenSource: 'existing' | 'incoming' | 'custom';
-  }>>(() => {
-    // Initialize default decisions based on system suggestions
-    const initial: Record<string, { action: 'merge' | 'create_new' | 'skip'; chosenSource: 'existing' | 'incoming' | 'custom' }> = {};
-    flaggedItems.forEach(item => {
-      if (item.suggestedAction === 'skip') {
-        initial[item.id] = { action: 'skip', chosenSource: 'existing' };
-      } else if (item.suggestedAction === 'create_new') {
-        initial[item.id] = { action: 'create_new', chosenSource: 'incoming' };
-      } else {
-        initial[item.id] = { action: 'merge', chosenSource: 'incoming' };
-      }
-    });
-    return initial;
-  });
+  const { width } = useWindowDimensions();
+  const isCompact = width < 760;
 
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [decisions, setDecisions] = useState<Record<string, DecisionState>>(() =>
+    buildInitialDecisions(flaggedItems)
+  );
+  const [overridesByItem, setOverridesByItem] = useState<Record<string, Record<string, string | null>>>({});
+  const [editingField, setEditingField] = useState<{ itemId: string; field: string; draft: string } | null>(null);
   const [filterType, setFilterType] = useState<string>('ALL');
+  const [changesOnly, setChangesOnly] = useState<boolean>(false);
   const [committing, setCommitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Reset decisions, manual overrides, and cursor whenever a new spreadsheet analysis is loaded
+  useEffect(() => {
+    setDecisions(buildInitialDecisions(flaggedItems));
+    setOverridesByItem({});
+    setEditingField(null);
+    setCurrentIndex(0);
+    setFilterType('ALL');
+    setChangesOnly(false);
+    setErrorMessage(null);
+  }, [flaggedItems]);
+
+  const countsByType = useMemo(() => {
+    const counts: Record<string, number> = {
+      ALL: flaggedItems.length,
+      EXACT_DUPLICATE: 0,
+      STAY_UPDATE: 0,
+      REPEAT_BOOKING: 0,
+      AMBIGUOUS_MATCH: 0,
+      KEY_CONFLICT: 0,
+    };
+    flaggedItems.forEach(item => {
+      counts[item.matchType] = (counts[item.matchType] || 0) + 1;
+    });
+    return counts;
+  }, [flaggedItems]);
+
+  const filteredIndices = useMemo(
+    () =>
+      flaggedItems
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => filterType === 'ALL' || item.matchType === filterType)
+        .map(({ idx }) => idx),
+    [flaggedItems, filterType]
+  );
+
   if (!visible || flaggedItems.length === 0) return null;
 
-  // Filter items if user selects specific category
-  const filteredIndices = flaggedItems
-    .map((item, idx) => ({ item, idx }))
-    .filter(({ item }) => filterType === 'ALL' || item.matchType === filterType)
-    .map(({ idx }) => idx);
-
-  const activeIndex = filteredIndices.includes(currentIndex) ? currentIndex : (filteredIndices[0] || 0);
+  const safeFilteredIndices = filteredIndices.length > 0 ? filteredIndices : [0];
+  const filteredPos = Math.max(0, safeFilteredIndices.indexOf(currentIndex));
+  const activeIndex = safeFilteredIndices[filteredPos] ?? 0;
   const currentItem = flaggedItems[activeIndex];
   const currentDecision = decisions[currentItem.id] || {
     action: currentItem.suggestedAction,
-    chosenSource: currentItem.suggestedAction === 'skip' ? 'existing' : 'incoming'
+    chosenSource: currentItem.suggestedAction === 'skip' ? 'existing' : 'incoming',
   };
 
-  const setDecisionForCurrent = (action: 'merge' | 'create_new' | 'skip', chosenSource: 'existing' | 'incoming' | 'custom') => {
-    setDecisions(prev => ({
+  const isRepeatBooking = currentItem.matchType === 'REPEAT_BOOKING';
+  const currentOverrides = overridesByItem[currentItem.id] || {};
+  const currentOverrideCount = Object.keys(currentOverrides).length;
+  const changedCount = currentItem.diffs.filter(
+    d => d.status === 'changed' || d.status === 'added' || Object.prototype.hasOwnProperty.call(currentOverrides, d.field)
+  ).length;
+  const visibleDiffs = changesOnly
+    ? currentItem.diffs.filter(
+        d => d.status !== 'identical' || Object.prototype.hasOwnProperty.call(currentOverrides, d.field)
+      )
+    : currentItem.diffs;
+
+  const setFieldOverride = (itemId: string, field: string, value: string | null) => {
+    setOverridesByItem(prev => ({
       ...prev,
-      [currentItem.id]: { action, chosenSource }
+      [itemId]: {
+        ...(prev[itemId] || {}),
+        [field]: value,
+      },
     }));
   };
 
-  const applyActionToAllOfSameType = (type: string, action: 'merge' | 'create_new' | 'skip', source: 'existing' | 'incoming' | 'custom') => {
+  const clearFieldOverride = (itemId: string, field: string) => {
+    setOverridesByItem(prev => {
+      const existing = { ...(prev[itemId] || {}) };
+      delete existing[field];
+      if (Object.keys(existing).length === 0) {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      }
+      return { ...prev, [itemId]: existing };
+    });
+  };
+
+  const clearAllOverridesForCurrent = () => {
+    setOverridesByItem(prev => {
+      const next = { ...prev };
+      delete next[currentItem.id];
+      return next;
+    });
+    if (editingField?.itemId === currentItem.id) {
+      setEditingField(null);
+    }
+  };
+
+  const startEditingField = (field: string, initialVal: string | null) => {
+    setEditingField({
+      itemId: currentItem.id,
+      field,
+      draft: initialVal ?? '',
+    });
+  };
+
+  const saveEditingField = () => {
+    if (!editingField) return;
+    const trimmed = editingField.draft.trim();
+    setFieldOverride(editingField.itemId, editingField.field, trimmed.length > 0 ? trimmed : null);
+    setEditingField(null);
+  };
+
+  const setDecisionForCurrent = (
+    action: 'merge' | 'create_new' | 'skip',
+    chosenSource: 'existing' | 'incoming' | 'custom'
+  ) => {
+    setDecisions(prev => ({
+      ...prev,
+      [currentItem.id]: { action, chosenSource },
+    }));
+  };
+
+  const applyActionToAllOfSameType = (
+    type: string,
+    action: 'merge' | 'create_new' | 'skip',
+    source: 'existing' | 'incoming' | 'custom'
+  ) => {
     setDecisions(prev => {
       const updated = { ...prev };
       flaggedItems.forEach(item => {
@@ -76,6 +212,26 @@ export function IngestionReviewModal({
     });
   };
 
+  const handleFilterChange = (nextFilter: string) => {
+    setFilterType(nextFilter);
+    const matching = flaggedItems.findIndex(item => nextFilter === 'ALL' || item.matchType === nextFilter);
+    if (matching >= 0) {
+      setCurrentIndex(matching);
+    }
+  };
+
+  const handlePrev = () => {
+    if (filteredPos > 0) {
+      setCurrentIndex(safeFilteredIndices[filteredPos - 1]);
+    }
+  };
+
+  const handleNext = () => {
+    if (filteredPos < safeFilteredIndices.length - 1) {
+      setCurrentIndex(safeFilteredIndices[filteredPos + 1]);
+    }
+  };
+
   const handleCommit = async () => {
     setCommitting(true);
     setErrorMessage(null);
@@ -83,21 +239,33 @@ export function IngestionReviewModal({
     try {
       const curatedDecisions: CuratedDecision[] = flaggedItems.map(item => {
         const dec = decisions[item.id] || { action: item.suggestedAction, chosenSource: 'incoming' };
+        const itemOverrides = dec.action !== 'skip' ? overridesByItem[item.id] : undefined;
+        const hasOverrides = Boolean(itemOverrides && Object.keys(itemOverrides).length > 0);
+        // For REPEAT_BOOKING, targetDetentionId MUST be undefined so commitCuratedIngestion
+        // inserts a new detention stay under targetDetaineeId instead of overwriting the previous stay.
+        const resolvedTargetDetentionId =
+          item.matchType === 'REPEAT_BOOKING'
+            ? undefined
+            : item.matchedStayId !== undefined
+              ? item.matchedStayId || undefined
+              : item.existingDetention?.id;
+
         return {
           id: item.id,
           rowIndex: item.rowIndex,
           action: dec.action,
-          chosenSource: dec.chosenSource,
+          chosenSource: hasOverrides ? 'custom' : dec.chosenSource,
           targetDetaineeId: item.existingDetainee?.id,
-          targetDetentionId: item.existingDetention?.id,
-          incomingRow: JSON.parse(item.rawJson)
+          targetDetentionId: resolvedTargetDetentionId,
+          fieldOverrides: hasOverrides ? itemOverrides : undefined,
+          incomingRow: JSON.parse(item.rawJson),
         };
       });
 
       const payload: IngestionCommitPayload = {
         category,
         cleanRows,
-        curatedDecisions
+        curatedDecisions,
       };
 
       const result = await commitCuratedBatch(payload);
@@ -109,16 +277,26 @@ export function IngestionReviewModal({
     }
   };
 
-  // Decision tally
+  // Decision tally (including manual field overrides across non-skipped records)
   const tally = {
     merge: 0,
     skip: 0,
-    create_new: 0
+    create_new: 0,
+    overriddenRecords: 0,
+    overriddenFields: 0,
   };
-  Object.values(decisions).forEach(d => {
+  flaggedItems.forEach(item => {
+    const d = decisions[item.id] || { action: item.suggestedAction, chosenSource: 'incoming' };
     if (d.action === 'merge') tally.merge++;
     if (d.action === 'skip') tally.skip++;
     if (d.action === 'create_new') tally.create_new++;
+    if (d.action !== 'skip') {
+      const ovCount = Object.keys(overridesByItem[item.id] || {}).length;
+      if (ovCount > 0) {
+        tally.overriddenRecords++;
+        tally.overriddenFields += ovCount;
+      }
+    }
   });
 
   const getBadgeStyle = (matchType: string) => {
@@ -128,11 +306,11 @@ export function IngestionReviewModal({
       case 'STAY_UPDATE':
         return { bg: '#fef3c7', text: '#92400e', label: '🟡 Stay Update / Enriched Data' };
       case 'REPEAT_BOOKING':
-        return { bg: '#ede9fe', text: '#5b21b6', label: '🟣 Repeat Booking (Recidivism)' };
+        return { bg: '#ede9fe', text: '#5b21b6', label: '🟣 Repeat Booking (New Stay)' };
       case 'AMBIGUOUS_MATCH':
         return { bg: '#ffedd5', text: '#9a3412', label: '🟠 Name & Country Match (Ambiguous)' };
       case 'KEY_CONFLICT':
-        return { bg: '#fee2e2', text: '#991b1b', label: '🔴 High Conflict (Jacket Reused?)' };
+        return { bg: '#fee2e2', text: '#991b1b', label: '🔴 High Conflict (ICE A# / Name Mismatch)' };
       default:
         return { bg: '#f1f5f9', text: '#334155', label: matchType };
     }
@@ -145,11 +323,15 @@ export function IngestionReviewModal({
       <View style={styles.modalOverlay}>
         <View style={styles.modalContent}>
           {/* Header */}
-          <View style={styles.header}>
-            <View>
-              <Text style={styles.title}>📋 Ingestion Curation & Deduplication Review</Text>
+          <View style={[styles.header, isCompact && styles.headerCompact]}>
+            <View style={{ flex: 1, minWidth: 180 }}>
+              <Text style={[styles.title, isCompact && styles.titleCompact]}>
+                📋 Ingestion Curation & Deduplication Review
+              </Text>
               <Text style={styles.subTitle}>
-                Reviewing flagged record {activeIndex + 1} of {flaggedItems.length} (Row #{currentItem.rowIndex + 1} in spreadsheet)
+                {filterType === 'ALL'
+                  ? `Reviewing flagged record ${activeIndex + 1} of ${flaggedItems.length} (Row #${currentItem.rowIndex + 1} in spreadsheet)`
+                  : `Showing ${filteredPos + 1} of ${safeFilteredIndices.length} filtered (${flaggedItems.length} total • Row #${currentItem.rowIndex + 1})`}
               </Text>
             </View>
             <TouchableOpacity style={styles.closeButton} onPress={onClose} disabled={committing}>
@@ -158,31 +340,44 @@ export function IngestionReviewModal({
           </View>
 
           {/* Quick Filter Bar */}
-          <View style={styles.filterBar}>
+          <View style={[styles.filterBar, isCompact && styles.filterBarCompact]}>
             <Text style={styles.filterLabel}>Filter by Conflict Type:</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
+            <View style={styles.filterChipsWrap}>
               {[
-                { key: 'ALL', label: `All (${flaggedItems.length})` },
-                { key: 'EXACT_DUPLICATE', label: 'Exact Duplicates' },
-                { key: 'STAY_UPDATE', label: 'Stay Updates' },
-                { key: 'REPEAT_BOOKING', label: 'Repeat Bookings' },
-                { key: 'AMBIGUOUS_MATCH', label: 'Ambiguous' },
-                { key: 'KEY_CONFLICT', label: 'Conflicts' },
-              ].map(f => (
-                <TouchableOpacity
-                  key={f.key}
-                  style={[styles.filterChip, filterType === f.key && styles.activeFilterChip]}
-                  onPress={() => setFilterType(f.key)}
-                >
-                  <Text style={[styles.filterChipText, filterType === f.key && styles.activeFilterChipText]}>
-                    {f.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+                { key: 'ALL', label: `All (${countsByType.ALL})` },
+                { key: 'EXACT_DUPLICATE', label: `Exact Duplicates (${countsByType.EXACT_DUPLICATE})` },
+                { key: 'STAY_UPDATE', label: `Stay Updates (${countsByType.STAY_UPDATE})` },
+                { key: 'REPEAT_BOOKING', label: `Repeat Bookings (${countsByType.REPEAT_BOOKING})` },
+                { key: 'AMBIGUOUS_MATCH', label: `Ambiguous (${countsByType.AMBIGUOUS_MATCH})` },
+                { key: 'KEY_CONFLICT', label: `Conflicts (${countsByType.KEY_CONFLICT})` },
+              ].map(f => {
+                const isDisabled = f.key !== 'ALL' && (countsByType[f.key] || 0) === 0;
+                return (
+                  <TouchableOpacity
+                    key={f.key}
+                    disabled={isDisabled}
+                    style={[
+                      styles.filterChip,
+                      filterType === f.key && styles.activeFilterChip,
+                      isDisabled && styles.filterChipDisabled,
+                    ]}
+                    onPress={() => handleFilterChange(f.key)}
+                  >
+                    <Text
+                      style={[
+                        styles.filterChipText,
+                        filterType === f.key && styles.activeFilterChipText,
+                      ]}
+                    >
+                      {f.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
 
-          <ScrollView style={styles.bodyScroll} contentContainerStyle={styles.bodyContainer}>
+          <ScrollView style={styles.bodyScroll} contentContainerStyle={[styles.bodyContainer, isCompact && styles.bodyContainerCompact]}>
             {/* Status & Match Rationale Banner */}
             <View style={[styles.rationaleCard, { backgroundColor: badge.bg, borderColor: badge.text }]}>
               <View style={styles.rationaleHeader}>
@@ -190,13 +385,14 @@ export function IngestionReviewModal({
                   <Text style={styles.typeBadgeText}>{badge.label}</Text>
                 </View>
                 <Text style={styles.systemSuggestion}>
-                  Suggested Action: <Text style={{ fontWeight: 'bold' }}>{currentItem.suggestedAction.toUpperCase()}</Text>
+                  Suggested Action:{' '}
+                  <Text style={{ fontWeight: 'bold' }}>{currentItem.suggestedAction.toUpperCase()}</Text>
                 </Text>
               </View>
               <Text style={[styles.rationaleText, { color: badge.text }]}>{currentItem.reason}</Text>
             </View>
 
-            {/* MASTER SELECTION SECTION: Which side are you choosing? */}
+            {/* MASTER SELECTION SECTION */}
             <View style={styles.choiceSection}>
               <Text style={styles.choiceSectionTitle}>
                 👉 SELECT YOUR DECISION: WHICH SIDE DO YOU CHOOSE FOR THIS RECORD?
@@ -205,25 +401,21 @@ export function IngestionReviewModal({
                 Click one of the three options below. Your active choice is highlighted with a bold colored border and banner.
               </Text>
 
-              <View style={styles.cardsRow}>
+              <View style={[styles.cardsRow, isCompact && styles.cardsColumn]}>
                 {/* CHOICE 1: KEEP DATABASE */}
                 <TouchableOpacity
                   style={[
                     styles.choiceCard,
                     styles.databaseChoiceCard,
-                    currentDecision.action === 'skip' && styles.databaseChoiceCardActive
+                    currentDecision.action === 'skip' && styles.databaseChoiceCardActive,
                   ]}
                   onPress={() => setDecisionForCurrent('skip', 'existing')}
                 >
                   <View style={styles.cardHeader}>
                     <Text style={styles.choiceIcon}>🗄️</Text>
-                    <Text style={[styles.choiceCardTitle, { color: '#1e3a8a' }]}>
-                      KEEP DATABASE
-                    </Text>
+                    <Text style={[styles.choiceCardTitle, { color: '#1e3a8a' }]}>KEEP DATABASE</Text>
                   </View>
-                  <Text style={styles.choiceCardSubtitle}>
-                    (Discard Incoming Spreadsheet Row)
-                  </Text>
+                  <Text style={styles.choiceCardSubtitle}>(Discard Incoming Spreadsheet Row)</Text>
                   <Text style={styles.choiceCardDesc}>
                     Preserve the current database values exactly as they are. The incoming spreadsheet row is ignored.
                   </Text>
@@ -239,35 +431,43 @@ export function IngestionReviewModal({
                   )}
                 </TouchableOpacity>
 
-                {/* CHOICE 2: UPDATE FROM SPREADSHEET */}
+                {/* CHOICE 2: UPDATE / ADD STAY FROM SPREADSHEET */}
                 <TouchableOpacity
                   style={[
                     styles.choiceCard,
                     styles.spreadsheetChoiceCard,
-                    currentDecision.action === 'merge' && styles.spreadsheetChoiceCardActive
+                    currentDecision.action === 'merge' && styles.spreadsheetChoiceCardActive,
                   ]}
                   onPress={() => setDecisionForCurrent('merge', 'incoming')}
                 >
                   <View style={styles.cardHeader}>
                     <Text style={styles.choiceIcon}>📊</Text>
                     <Text style={[styles.choiceCardTitle, { color: '#065f46' }]}>
-                      UPDATE FROM SPREADSHEET
+                      {isRepeatBooking ? 'ADD REPEAT STAY' : 'UPDATE FROM SPREADSHEET'}
                     </Text>
                   </View>
                   <Text style={styles.choiceCardSubtitle}>
-                    (Merge & Overwrite Database)
+                    {isRepeatBooking
+                      ? '(Link to Existing Person & Add New Stay)'
+                      : '(Merge & Update Database Fields)'}
                   </Text>
                   <Text style={styles.choiceCardDesc}>
-                    Link to this existing detainee, updating with new or changed fields (departure date, cell, new charges).
+                    {isRepeatBooking
+                      ? 'Keep the existing prior detention stay intact and attach this new booking as an additional stay for the same detainee.'
+                      : 'Update this existing detainee and stay with new or changed fields (dates, facilities, charges, legal/habeas, penpal/loc note).'}
                   </Text>
 
                   {currentDecision.action === 'merge' ? (
                     <View style={[styles.selectedBanner, { backgroundColor: '#059669' }]}>
-                      <Text style={styles.selectedBannerText}>✓ ACTIVE: SPREADSHEET WINS</Text>
+                      <Text style={styles.selectedBannerText}>
+                        {isRepeatBooking ? '✓ ACTIVE: ADDING REPEAT STAY' : '✓ ACTIVE: SPREADSHEET WINS'}
+                      </Text>
                     </View>
                   ) : (
                     <View style={styles.unselectedBanner}>
-                      <Text style={styles.unselectedBannerText}>Click to Choose Spreadsheet</Text>
+                      <Text style={styles.unselectedBannerText}>
+                        {isRepeatBooking ? 'Click to Add Repeat Stay' : 'Click to Choose Spreadsheet'}
+                      </Text>
                     </View>
                   )}
                 </TouchableOpacity>
@@ -277,7 +477,7 @@ export function IngestionReviewModal({
                   style={[
                     styles.choiceCard,
                     styles.splitChoiceCard,
-                    currentDecision.action === 'create_new' && styles.splitChoiceCardActive
+                    currentDecision.action === 'create_new' && styles.splitChoiceCardActive,
                   ]}
                   onPress={() => setDecisionForCurrent('create_new', 'incoming')}
                 >
@@ -287,9 +487,7 @@ export function IngestionReviewModal({
                       CREATE AS SEPARATE PERSON
                     </Text>
                   </View>
-                  <Text style={styles.choiceCardSubtitle}>
-                    (Do Not Merge — Split Profiles)
-                  </Text>
+                  <Text style={styles.choiceCardSubtitle}>(Do Not Merge — Split Profiles)</Text>
                   <Text style={styles.choiceCardDesc}>
                     Do not link to this existing detainee. Create a completely separate person (e.g. recycled jacket # or different person).
                   </Text>
@@ -310,19 +508,58 @@ export function IngestionReviewModal({
             {/* SIDE-BY-SIDE FIELD COMPARISON TABLE */}
             <View style={styles.diffTableSection}>
               <View style={styles.diffTableHeadingBar}>
-                <Text style={styles.diffTableTitle}>🔍 Side-by-Side Field Attribute Comparison</Text>
-                <Text style={styles.diffTableHint}>
-                  {currentDecision.action === 'skip' && '🗄️ Currently set to KEEP DATABASE: Left column values will be preserved.'}
-                  {currentDecision.action === 'merge' && '📊 Currently set to SPREADSHEET MERGE: Right column values will update the database.'}
-                  {currentDecision.action === 'create_new' && '👤➕ Currently set to CREATE NEW: Right column values will create a brand new profile.'}
-                </Text>
+                <View style={styles.diffTableHeadingRow}>
+                  <View style={{ flex: 1, minWidth: 200 }}>
+                    <Text style={styles.diffTableTitle}>
+                      🔍 Side-by-Side Field Attribute Comparison ({currentItem.diffs.length} Fields)
+                    </Text>
+                    <Text style={styles.diffTableHint}>
+                      {currentDecision.action === 'skip' &&
+                        '🗄️ Currently set to KEEP DATABASE: Left column values will be preserved (select Update or Create New above to manually override individual fields).'}
+                      {currentDecision.action === 'merge' &&
+                        (isRepeatBooking
+                          ? '📊 Currently set to ADD REPEAT STAY: Prior stay on left stays untouched; use Use DB / ✏️ Edit on any row to manually override values (logged in audit trail).'
+                          : '📊 Currently set to SPREADSHEET MERGE: Right column values will update the database; use Use DB / ✏️ Edit on any row to tweak specific fields (logged in audit trail).')}
+                      {currentDecision.action === 'create_new' &&
+                        '👤➕ Currently set to CREATE NEW: Right column values will create a brand new profile; use ✏️ Edit on any row to manually override values (logged in audit trail).'}
+                    </Text>
+                  </View>
+                  <View style={styles.diffHeadingActions}>
+                    {currentDecision.action !== 'skip' && currentOverrideCount > 0 && (
+                      <TouchableOpacity
+                        style={styles.resetOverridesBtn}
+                        onPress={clearAllOverridesForCurrent}
+                      >
+                        <Text style={styles.resetOverridesBtnText}>
+                          ↺ Reset {currentOverrideCount} Override{currentOverrideCount === 1 ? '' : 's'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity
+                      style={[styles.diffToggleBtn, changesOnly && styles.diffToggleBtnActive]}
+                      onPress={() => setChangesOnly(prev => !prev)}
+                    >
+                      <Text style={[styles.diffToggleText, changesOnly && styles.diffToggleTextActive]}>
+                        {changesOnly
+                          ? `Showing Differences (${visibleDiffs.length}) • Show All`
+                          : `Changed / New: ${changedCount} • Show Differences Only`}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
               </View>
 
               {/* Table Column Headers */}
               <View style={styles.tableHeaderRow}>
-                <View style={[styles.columnHeader, styles.leftColumnHeader, currentDecision.action === 'skip' && styles.activeColumnHeaderBlue]}>
+                <View
+                  style={[
+                    styles.columnHeader,
+                    styles.leftColumnHeader,
+                    currentDecision.action === 'skip' && styles.activeColumnHeaderBlue,
+                  ]}
+                >
                   <Text style={styles.columnHeaderText}>
-                    🗄️ CURRENT IN DATABASE
+                    {isRepeatBooking ? '🗄️ PRIOR STAY IN DB' : '🗄️ CURRENT IN DATABASE'}
                   </Text>
                   <Text style={styles.columnSubheader}>
                     ID: {currentItem.existingDetainee?.id?.substring(0, 16)}...
@@ -330,100 +567,268 @@ export function IngestionReviewModal({
                 </View>
 
                 <View style={[styles.columnHeader, styles.centerColumnHeader]}>
-                  <Text style={styles.columnHeaderTextCenter}>FIELD ATTRIBUTE</Text>
-                  <Text style={styles.columnSubheaderCenter}>Change Status</Text>
+                  <Text style={styles.columnHeaderTextCenter}>FIELD</Text>
+                  <Text style={styles.columnSubheaderCenter}>Status</Text>
                 </View>
 
-                <View style={[styles.columnHeader, styles.rightColumnHeader, currentDecision.action === 'merge' && styles.activeColumnHeaderGreen]}>
-                  <Text style={styles.columnHeaderText}>
-                    📊 INCOMING SPREADSHEET
-                  </Text>
-                  <Text style={styles.columnSubheader}>
-                    Row #{currentItem.rowIndex + 1}
-                  </Text>
+                <View
+                  style={[
+                    styles.columnHeader,
+                    styles.rightColumnHeader,
+                    currentDecision.action === 'merge' && styles.activeColumnHeaderGreen,
+                    currentDecision.action === 'create_new' && styles.activeColumnHeaderPurple,
+                  ]}
+                >
+                  <Text style={styles.columnHeaderText}>📊 INCOMING SPREADSHEET</Text>
+                  <Text style={styles.columnSubheader}>Row #{currentItem.rowIndex + 1}</Text>
                 </View>
               </View>
 
               {/* Table Rows */}
-              {currentItem.diffs.map((diff, dIdx) => {
-                const isChanged = diff.status === 'changed';
-                const isAdded = diff.status === 'added';
-                const isIdentical = diff.status === 'identical';
+              {visibleDiffs.length === 0 ? (
+                <View style={styles.noDiffsRow}>
+                  <Text style={styles.noDiffsText}>
+                    All {currentItem.diffs.length} fields are identical between the database and incoming spreadsheet row.
+                  </Text>
+                </View>
+              ) : (
+                visibleDiffs.map((diff, dIdx) => {
+                  const isChanged = diff.status === 'changed';
+                  const isAdded = diff.status === 'added';
+                  const isIdentical = diff.status === 'identical';
+                  const hasOverride =
+                    currentDecision.action !== 'skip' &&
+                    Object.prototype.hasOwnProperty.call(currentOverrides, diff.field);
+                  const overrideRawVal = hasOverride ? currentOverrides[diff.field] : undefined;
+                  const isEditingThis =
+                    editingField?.itemId === currentItem.id && editingField?.field === diff.field;
 
-                // Highlighting based on decision
-                const leftHighlight = currentDecision.action === 'skip' || (currentDecision.action === 'merge' && isIdentical);
-                const rightHighlight = (currentDecision.action === 'merge' && (isChanged || isAdded)) || currentDecision.action === 'create_new';
+                  const leftVal = formatDiffValue(diff.field, diff.existing);
+                  const rightVal = formatDiffValue(
+                    diff.field,
+                    hasOverride ? (overrideRawVal ?? null) : diff.incoming
+                  );
+                  const originalIncomingVal = formatDiffValue(diff.field, diff.incoming);
 
-                return (
-                  <View key={diff.field} style={[styles.tableRow, dIdx % 2 === 1 && styles.tableRowAlt]}>
-                    {/* Left Cell: Database */}
-                    <View style={[
-                      styles.cell,
-                      styles.leftCell,
-                      leftHighlight && styles.cellChosenBlue,
-                      currentDecision.action === 'merge' && (isChanged || isAdded) && styles.cellReplaced
-                    ]}>
-                      <Text style={[
-                        styles.cellValue,
-                        !diff.existing && styles.emptyValue,
-                        currentDecision.action === 'merge' && (isChanged || isAdded) && styles.cellValueOverwritten
-                      ]}>
-                        {diff.existing || '(None / Empty)'}
-                      </Text>
-                      {currentDecision.action === 'skip' && (
-                        <Text style={styles.badgeLeftKept}>✓ PRESERVED</Text>
-                      )}
+                  const leftHighlight =
+                    currentDecision.action === 'skip' ||
+                    (currentDecision.action === 'merge' && !hasOverride && (isIdentical || isRepeatBooking));
+                  const rightHighlight =
+                    hasOverride ||
+                    (currentDecision.action === 'merge' && (isChanged || isAdded || isRepeatBooking)) ||
+                    currentDecision.action === 'create_new';
+                  const willOverwrite =
+                    currentDecision.action === 'merge' && !isRepeatBooking && (hasOverride || isChanged || isAdded);
+
+                  return (
+                    <View key={diff.field} style={[styles.tableRow, dIdx % 2 === 1 && styles.tableRowAlt]}>
+                      {/* Left Cell: Database */}
+                      <View
+                        style={[
+                          styles.cell,
+                          styles.leftCell,
+                          isCompact && styles.cellCompact,
+                          leftHighlight && styles.cellChosenBlue,
+                          willOverwrite && styles.cellReplaced,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.cellValue,
+                            leftVal.isPlaceholder && styles.emptyValue,
+                            willOverwrite && styles.cellValueOverwritten,
+                          ]}
+                        >
+                          {leftVal.text}
+                        </Text>
+                        {currentDecision.action === 'skip' && (
+                          <Text style={styles.badgeLeftKept}>✓ PRESERVED</Text>
+                        )}
+                        {currentDecision.action === 'merge' && isRepeatBooking && !hasOverride && (
+                          <Text style={styles.badgeLeftKept}>✓ PRIOR STAY KEPT</Text>
+                        )}
+                        {currentDecision.action !== 'skip' && !isIdentical && (
+                          <TouchableOpacity
+                            style={styles.useDbBtn}
+                            onPress={() => {
+                              setFieldOverride(currentItem.id, diff.field, diff.existing ?? null);
+                              if (isEditingThis) setEditingField(null);
+                            }}
+                          >
+                            <Text style={styles.useDbBtnText}>← Keep DB Value</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      {/* Center Cell: Attribute & Status */}
+                      <View style={[styles.cell, styles.centerCell, isCompact && styles.cellCompact]}>
+                        <Text style={styles.fieldLabel}>{diff.label}</Text>
+                        {hasOverride ? (
+                          <Text style={styles.statusOverridden}>✏️ Overridden</Text>
+                        ) : (
+                          <>
+                            {isIdentical && <Text style={styles.statusIdentical}>= Same</Text>}
+                            {isChanged && <Text style={styles.statusChanged}>⚠️ Changed</Text>}
+                            {isAdded && <Text style={styles.statusAdded}>🟢 New Data</Text>}
+                            {diff.status === 'removed' && (
+                              <Text style={styles.statusRemoved}>ℹ️ Kept in DB</Text>
+                            )}
+                          </>
+                        )}
+                      </View>
+
+                      {/* Right Cell: Spreadsheet / Manual Override */}
+                      <View
+                        style={[
+                          styles.cell,
+                          styles.rightCell,
+                          isCompact && styles.cellCompact,
+                          hasOverride
+                            ? styles.cellOverridden
+                            : rightHighlight &&
+                              (currentDecision.action === 'create_new'
+                                ? styles.cellChosenPurple
+                                : styles.cellChosenGreen),
+                          currentDecision.action === 'skip' && (isChanged || isAdded) && styles.cellIgnored,
+                        ]}
+                      >
+                        {isEditingThis ? (
+                          <View style={styles.overrideEditorBox}>
+                            <TextInput
+                              style={styles.overrideInput}
+                              value={editingField.draft}
+                              onChangeText={(text) =>
+                                setEditingField(prev => (prev ? { ...prev, draft: text } : null))
+                              }
+                              placeholder={
+                                diff.field === 'departure_date'
+                                  ? 'YYYY-MM-DD (blank = In Custody)'
+                                  : diff.field === 'charges'
+                                    ? 'Separate multiple with ;'
+                                    : 'Enter override value (blank to clear)...'
+                              }
+                              placeholderTextColor="#94a3b8"
+                              autoFocus
+                            />
+                            <View style={styles.overrideEditorBtns}>
+                              <TouchableOpacity style={styles.overrideSaveBtn} onPress={saveEditingField}>
+                                <Text style={styles.overrideSaveBtnText}>Save</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.overrideClearBtn}
+                                onPress={() => {
+                                  setFieldOverride(currentItem.id, diff.field, null);
+                                  setEditingField(null);
+                                }}
+                              >
+                                <Text style={styles.overrideClearBtnText}>Clear</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.overrideCancelBtn}
+                                onPress={() => setEditingField(null)}
+                              >
+                                <Text style={styles.overrideCancelBtnText}>Cancel</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        ) : (
+                          <>
+                            <Text
+                              style={[
+                                styles.cellValue,
+                                rightVal.isPlaceholder && styles.emptyValue,
+                                hasOverride
+                                  ? styles.cellValueOverriddenFinal
+                                  : rightHighlight &&
+                                    (currentDecision.action === 'create_new'
+                                      ? styles.cellValuePurple
+                                      : styles.cellValueHighlight),
+                              ]}
+                            >
+                              {rightVal.text}
+                            </Text>
+                            {hasOverride && (
+                              <Text style={styles.overrideOrigNote}>
+                                Sheet: {originalIncomingVal.text}
+                              </Text>
+                            )}
+                            {hasOverride ? (
+                              <Text style={styles.badgeRightOverridden}>✏️ MANUAL OVERRIDE (LOGGED)</Text>
+                            ) : (
+                              <>
+                                {willOverwrite && <Text style={styles.badgeRightApplied}>🟢 WILL UPDATE</Text>}
+                                {currentDecision.action === 'merge' && isRepeatBooking && !rightVal.isPlaceholder && (
+                                  <Text style={styles.badgeRightApplied}>🟢 NEW STAY</Text>
+                                )}
+                                {currentDecision.action === 'create_new' && !rightVal.isPlaceholder && (
+                                  <Text style={styles.badgeRightPurple}>🟣 NEW PROFILE</Text>
+                                )}
+                                {currentDecision.action === 'skip' && (
+                                  <Text style={styles.badgeRightIgnored}>✕ DROPPED</Text>
+                                )}
+                              </>
+                            )}
+                            {currentDecision.action !== 'skip' && (
+                              <View style={styles.fieldActionRow}>
+                                <TouchableOpacity
+                                  style={styles.overrideEditBtn}
+                                  onPress={() =>
+                                    startEditingField(
+                                      diff.field,
+                                      hasOverride ? (overrideRawVal ?? '') : (diff.incoming ?? diff.existing ?? '')
+                                    )
+                                  }
+                                >
+                                  <Text style={styles.overrideEditBtnText}>✏️ Edit</Text>
+                                </TouchableOpacity>
+                                {hasOverride && (
+                                  <TouchableOpacity
+                                    style={styles.overrideRevertBtn}
+                                    onPress={() => clearFieldOverride(currentItem.id, diff.field)}
+                                  >
+                                    <Text style={styles.overrideRevertBtnText}>↺ Revert</Text>
+                                  </TouchableOpacity>
+                                )}
+                              </View>
+                            )}
+                          </>
+                        )}
+                      </View>
                     </View>
-
-                    {/* Center Cell: Attribute & Status */}
-                    <View style={[styles.cell, styles.centerCell]}>
-                      <Text style={styles.fieldLabel}>{diff.label}</Text>
-                      {isIdentical && <Text style={styles.statusIdentical}>= Same</Text>}
-                      {isChanged && <Text style={styles.statusChanged}>⚠️ Changed</Text>}
-                      {isAdded && <Text style={styles.statusAdded}>🟢 New Data</Text>}
-                      {diff.status === 'removed' && <Text style={styles.statusRemoved}>ℹ️ Unchanged</Text>}
-                    </View>
-
-                    {/* Right Cell: Spreadsheet */}
-                    <View style={[
-                      styles.cell,
-                      styles.rightCell,
-                      rightHighlight && styles.cellChosenGreen,
-                      currentDecision.action === 'skip' && isChanged && styles.cellIgnored
-                    ]}>
-                      <Text style={[
-                        styles.cellValue,
-                        !diff.incoming && styles.emptyValue,
-                        rightHighlight && styles.cellValueHighlight
-                      ]}>
-                        {diff.incoming || '(None / Empty)'}
-                      </Text>
-                      {currentDecision.action === 'merge' && (isChanged || isAdded) && (
-                        <Text style={styles.badgeRightApplied}>🟢 WILL OVERWRITE</Text>
-                      )}
-                      {currentDecision.action === 'skip' && (
-                        <Text style={styles.badgeRightIgnored}>✕ DROPPED</Text>
-                      )}
-                    </View>
-                  </View>
-                );
-              })}
+                  );
+                })
+              )}
             </View>
 
             {/* Quick Bulk Action for this specific type */}
-            <View style={styles.bulkShortcutCard}>
-              <Text style={styles.bulkShortcutTitle}>⚡ Batch Action for Similar Records:</Text>
-              <Text style={styles.bulkShortcutText}>
-                Apply your current choice ({currentDecision.action.toUpperCase()}) to all {
-                  flaggedItems.filter(i => i.matchType === currentItem.matchType).length
-                } records of type "{currentItem.matchType}":
-              </Text>
+            <View style={[styles.bulkShortcutCard, isCompact && styles.bulkShortcutColumn]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.bulkShortcutTitle}>⚡ Batch Action for Similar Records:</Text>
+                <Text style={styles.bulkShortcutText}>
+                  Apply your current choice ({currentDecision.action.toUpperCase()}) to all{' '}
+                  {countsByType[currentItem.matchType] || 0} records of type "{currentItem.matchType}":
+                </Text>
+              </View>
               <TouchableOpacity
                 style={styles.bulkShortcutButton}
-                onPress={() => applyActionToAllOfSameType(currentItem.matchType, currentDecision.action, currentDecision.chosenSource)}
+                onPress={() =>
+                  applyActionToAllOfSameType(
+                    currentItem.matchType,
+                    currentDecision.action,
+                    currentDecision.chosenSource
+                  )
+                }
               >
                 <Text style={styles.bulkShortcutButtonText}>
-                  Apply "{currentDecision.action === 'skip' ? 'Keep Database' : currentDecision.action === 'merge' ? 'Update from Spreadsheet' : 'Create New'}" to All {currentItem.matchType} Records
+                  Apply "
+                  {currentDecision.action === 'skip'
+                    ? 'Keep Database'
+                    : currentDecision.action === 'merge'
+                      ? isRepeatBooking
+                        ? 'Add Repeat Stay'
+                        : 'Update from Spreadsheet'
+                      : 'Create New'}
+                  " to All {currentItem.matchType}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -437,37 +842,49 @@ export function IngestionReviewModal({
           )}
 
           {/* Footer Bar */}
-          <View style={styles.footer}>
-            {/* Stepper Navigation */}
+          <View style={[styles.footer, isCompact && styles.footerCompact]}>
+            {/* Stepper Navigation (steps cleanly through active filteredIndices) */}
             <View style={styles.stepperContainer}>
               <TouchableOpacity
-                style={[styles.stepperButton, activeIndex === 0 && styles.stepperButtonDisabled]}
-                disabled={activeIndex === 0}
-                onPress={() => setCurrentIndex(prev => Math.max(0, prev - 1))}
+                style={[styles.stepperButton, filteredPos <= 0 && styles.stepperButtonDisabled]}
+                disabled={filteredPos <= 0}
+                onPress={handlePrev}
               >
-                <Text style={styles.stepperButtonText}>⬅️ Previous</Text>
+                <Text style={styles.stepperButtonText}>⬅️ Prev</Text>
               </TouchableOpacity>
 
               <Text style={styles.stepperStatusText}>
-                Record {activeIndex + 1} of {flaggedItems.length}
+                Record {filteredPos + 1} of {safeFilteredIndices.length}
               </Text>
 
               <TouchableOpacity
-                style={[styles.stepperButton, activeIndex === flaggedItems.length - 1 && styles.stepperButtonDisabled]}
-                disabled={activeIndex === flaggedItems.length - 1}
-                onPress={() => setCurrentIndex(prev => Math.min(flaggedItems.length - 1, prev + 1))}
+                style={[
+                  styles.stepperButton,
+                  filteredPos >= safeFilteredIndices.length - 1 && styles.stepperButtonDisabled,
+                ]}
+                disabled={filteredPos >= safeFilteredIndices.length - 1}
+                onPress={handleNext}
               >
                 <Text style={styles.stepperButtonText}>Next ➡️</Text>
               </TouchableOpacity>
             </View>
 
             {/* Tally & Final Commit Action */}
-            <View style={styles.commitContainer}>
-              <View style={styles.tallyBox}>
+            <View style={[styles.commitContainer, isCompact && styles.commitContainerCompact]}>
+              <View style={[styles.tallyBox, isCompact && styles.tallyBoxCompact]}>
                 <Text style={styles.tallyText}>
-                  Decisions: <Text style={{ color: '#059669', fontWeight: 'bold' }}>{tally.merge} Update/Merge</Text> •{' '}
+                  Decisions:{' '}
+                  <Text style={{ color: '#059669', fontWeight: 'bold' }}>{tally.merge} Update/Merge</Text> •{' '}
                   <Text style={{ color: '#2563eb', fontWeight: 'bold' }}>{tally.skip} Keep DB</Text> •{' '}
                   <Text style={{ color: '#7c3aed', fontWeight: 'bold' }}>{tally.create_new} Split New</Text>
+                  {tally.overriddenFields > 0 && (
+                    <>
+                      {' '}•{' '}
+                      <Text style={{ color: '#b45309', fontWeight: 'bold' }}>
+                        ✏️ {tally.overriddenFields} Manual Override{tally.overriddenFields === 1 ? '' : 's'} ({tally.overriddenRecords} rec)
+                      </Text>
+                    </>
+                  )}
                 </Text>
                 <Text style={styles.cleanCountNotice}>
                   +{cleanRows.length} clean new rows will also be ingested
@@ -512,31 +929,40 @@ const styles = StyleSheet.create({
   header: {
     backgroundColor: '#ffffff',
     paddingHorizontal: 24,
-    paddingVertical: 16,
+    paddingVertical: 14,
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  headerCompact: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
   title: {
     fontSize: 20,
     fontWeight: '800',
     color: '#0f172a',
   },
+  titleCompact: {
+    fontSize: 16,
+  },
   subTitle: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#64748b',
     marginTop: 3,
   },
   closeButton: {
     paddingVertical: 8,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     backgroundColor: '#f1f5f9',
     borderRadius: 8,
   },
   closeButtonText: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
     color: '#475569',
   },
@@ -547,30 +973,38 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-  },
-  filterLabel: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#475569',
-    marginRight: 12,
-  },
-  filterScroll: {
-    flexDirection: 'row',
     gap: 8,
   },
+  filterBarCompact: {
+    paddingHorizontal: 14,
+  },
+  filterLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  filterChipsWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    maxWidth: '100%',
+  },
   filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
     backgroundColor: '#f1f5f9',
-    marginRight: 8,
   },
   activeFilterChip: {
     backgroundColor: '#2563eb',
   },
+  filterChipDisabled: {
+    opacity: 0.45,
+  },
   filterChipText: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
     color: '#475569',
   },
@@ -586,16 +1020,21 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     width: '100%',
   },
+  bodyContainerCompact: {
+    padding: 12,
+  },
   rationaleCard: {
-    padding: 16,
+    padding: 14,
     borderRadius: 12,
     borderWidth: 2,
-    marginBottom: 20,
+    marginBottom: 16,
   },
   rationaleHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     marginBottom: 8,
   },
   typeBadge: {
@@ -609,19 +1048,19 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   systemSuggestion: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#1e293b',
   },
   rationaleText: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
-    lineHeight: 20,
+    lineHeight: 19,
   },
   choiceSection: {
     backgroundColor: '#ffffff',
-    borderRadius: 16,
-    padding: 20,
-    marginBottom: 24,
+    borderRadius: 14,
+    padding: 16,
+    marginBottom: 20,
     borderWidth: 1,
     borderColor: '#e2e8f0',
     shadowColor: '#000',
@@ -630,32 +1069,35 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
   },
   choiceSectionTitle: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '800',
     color: '#0f172a',
-    letterSpacing: 0.5,
+    letterSpacing: 0.3,
   },
   choiceSectionSubtitle: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#64748b',
     marginTop: 4,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   cardsRow: {
-    flexDirection: Platform.OS === 'web' ? 'row' : 'column',
-    gap: 16,
+    flexDirection: 'row',
+    gap: 14,
+  },
+  cardsColumn: {
+    flexDirection: 'column',
   },
   choiceCard: {
     flex: 1,
     borderRadius: 12,
     borderWidth: 2,
-    padding: 16,
+    padding: 14,
     backgroundColor: '#ffffff',
     borderColor: '#cbd5e1',
     display: 'flex',
     flexDirection: 'column',
     justifyContent: 'space-between',
-    minHeight: 180,
+    minHeight: 155,
   },
   databaseChoiceCard: {
     backgroundColor: '#f8fafc',
@@ -688,51 +1130,52 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   choiceIcon: {
-    fontSize: 22,
+    fontSize: 20,
   },
   choiceCardTitle: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '800',
+    flexShrink: 1,
   },
   choiceCardSubtitle: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     color: '#475569',
-    marginBottom: 8,
+    marginBottom: 6,
   },
   choiceCardDesc: {
     fontSize: 12,
     color: '#64748b',
-    lineHeight: 18,
+    lineHeight: 17,
     flex: 1,
   },
   selectedBanner: {
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 6,
     alignItems: 'center',
-    marginTop: 12,
+    marginTop: 10,
   },
   selectedBannerText: {
     color: '#ffffff',
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '800',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
   },
   unselectedBanner: {
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 6,
     alignItems: 'center',
-    marginTop: 12,
+    marginTop: 10,
     backgroundColor: '#e2e8f0',
   },
   unselectedBannerText: {
     color: '#64748b',
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '600',
   },
   diffTableSection: {
     backgroundColor: '#ffffff',
-    borderRadius: 16,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
     overflow: 'hidden',
@@ -743,21 +1186,190 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
   },
   diffTableHeadingBar: {
-    padding: 16,
+    padding: 14,
     backgroundColor: '#f8fafc',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
+  diffTableHeadingRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+  },
   diffTableTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
     color: '#0f172a',
   },
   diffTableHint: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
     color: '#2563eb',
     marginTop: 4,
+  },
+  diffToggleBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#ffffff',
+  },
+  diffToggleBtnActive: {
+    backgroundColor: '#1e293b',
+    borderColor: '#1e293b',
+  },
+  diffToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  diffToggleTextActive: {
+    color: '#ffffff',
+  },
+  diffHeadingActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    alignItems: 'center',
+  },
+  resetOverridesBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    backgroundColor: '#fef3c7',
+  },
+  resetOverridesBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#92400e',
+  },
+  cellOverridden: {
+    backgroundColor: '#fffbeb',
+  },
+  cellValueOverriddenFinal: {
+    color: '#92400e',
+    fontWeight: '700',
+  },
+  overrideOrigNote: {
+    fontSize: 10,
+    color: '#94a3b8',
+    marginTop: 2,
+    fontStyle: 'italic',
+  },
+  statusOverridden: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#b45309',
+    marginTop: 2,
+  },
+  badgeRightOverridden: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#b45309',
+    marginTop: 4,
+  },
+  useDbBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 5,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  useDbBtnText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  fieldActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  overrideEditBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 5,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  overrideEditBtnText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  overrideRevertBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 5,
+    backgroundColor: '#fef3c7',
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+  },
+  overrideRevertBtnText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#92400e',
+  },
+  overrideEditorBox: {
+    gap: 6,
+  },
+  overrideInput: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#f59e0b',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    fontSize: 12,
+    color: '#0f172a',
+  },
+  overrideEditorBtns: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  overrideSaveBtn: {
+    backgroundColor: '#d97706',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 5,
+  },
+  overrideSaveBtnText: {
+    color: '#ffffff',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  overrideClearBtn: {
+    backgroundColor: '#fee2e2',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 5,
+  },
+  overrideClearBtnText: {
+    color: '#991b1b',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  overrideCancelBtn: {
+    backgroundColor: '#f1f5f9',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 5,
+  },
+  overrideCancelBtnText: {
+    color: '#475569',
+    fontSize: 11,
+    fontWeight: '600',
   },
   tableHeaderRow: {
     flexDirection: 'row',
@@ -766,8 +1378,8 @@ const styles = StyleSheet.create({
     borderBottomColor: '#cbd5e1',
   },
   columnHeader: {
-    paddingVertical: 12,
-    paddingHorizontal: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
   },
   leftColumnHeader: {
     flex: 2,
@@ -775,7 +1387,7 @@ const styles = StyleSheet.create({
     borderRightColor: '#e2e8f0',
   },
   centerColumnHeader: {
-    flex: 1.5,
+    flex: 1.3,
     alignItems: 'center',
     borderRightWidth: 1,
     borderRightColor: '#e2e8f0',
@@ -789,38 +1401,54 @@ const styles = StyleSheet.create({
   activeColumnHeaderGreen: {
     backgroundColor: '#d1fae5',
   },
+  activeColumnHeaderPurple: {
+    backgroundColor: '#ede9fe',
+  },
   columnHeaderText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '800',
     color: '#0f172a',
   },
   columnSubheader: {
-    fontSize: 11,
+    fontSize: 10,
     color: '#64748b',
     marginTop: 2,
   },
   columnHeaderTextCenter: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '800',
     color: '#475569',
   },
   columnSubheaderCenter: {
-    fontSize: 11,
+    fontSize: 10,
     color: '#94a3b8',
+  },
+  noDiffsRow: {
+    padding: 20,
+    alignItems: 'center',
+  },
+  noDiffsText: {
+    fontSize: 13,
+    color: '#64748b',
+    textAlign: 'center',
   },
   tableRow: {
     flexDirection: 'row',
     borderBottomWidth: 1,
     borderBottomColor: '#f1f5f9',
-    minHeight: 52,
+    minHeight: 48,
   },
   tableRowAlt: {
     backgroundColor: '#fafbfc',
   },
   cell: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     justifyContent: 'center',
+  },
+  cellCompact: {
+    paddingHorizontal: 8,
+    paddingVertical: 8,
   },
   leftCell: {
     flex: 2,
@@ -828,7 +1456,7 @@ const styles = StyleSheet.create({
     borderRightColor: '#e2e8f0',
   },
   centerCell: {
-    flex: 1.5,
+    flex: 1.3,
     alignItems: 'center',
     borderRightWidth: 1,
     borderRightColor: '#e2e8f0',
@@ -842,6 +1470,9 @@ const styles = StyleSheet.create({
   cellChosenGreen: {
     backgroundColor: '#f0fdf4',
   },
+  cellChosenPurple: {
+    backgroundColor: '#f5f3ff',
+  },
   cellReplaced: {
     opacity: 0.6,
   },
@@ -849,12 +1480,16 @@ const styles = StyleSheet.create({
     opacity: 0.5,
   },
   cellValue: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#1e293b',
     fontWeight: '500',
   },
   cellValueHighlight: {
     color: '#065f46',
+    fontWeight: '700',
+  },
+  cellValuePurple: {
+    color: '#5b21b6',
     fontWeight: '700',
   },
   cellValueOverwritten: {
@@ -877,6 +1512,12 @@ const styles = StyleSheet.create({
     color: '#059669',
     marginTop: 4,
   },
+  badgeRightPurple: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#7c3aed',
+    marginTop: 4,
+  },
   badgeRightIgnored: {
     fontSize: 10,
     fontWeight: '800',
@@ -884,44 +1525,48 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   fieldLabel: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     color: '#334155',
     textAlign: 'center',
   },
   statusIdentical: {
-    fontSize: 11,
+    fontSize: 10,
     color: '#64748b',
     marginTop: 2,
   },
   statusChanged: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
     color: '#d97706',
     marginTop: 2,
   },
   statusAdded: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '700',
     color: '#16a34a',
     marginTop: 2,
   },
   statusRemoved: {
-    fontSize: 11,
+    fontSize: 10,
     color: '#94a3b8',
     marginTop: 2,
   },
   bulkShortcutCard: {
     backgroundColor: '#f8fafc',
     borderRadius: 12,
-    padding: 16,
+    padding: 14,
     borderWidth: 1,
     borderColor: '#e2e8f0',
     marginBottom: 20,
-    flexDirection: Platform.OS === 'web' ? 'row' : 'column',
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
+  },
+  bulkShortcutColumn: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
   },
   bulkShortcutTitle: {
     fontSize: 13,
@@ -929,20 +1574,22 @@ const styles = StyleSheet.create({
     color: '#334155',
   },
   bulkShortcutText: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#64748b',
-    flex: 1,
+    marginTop: 2,
   },
   bulkShortcutButton: {
     backgroundColor: '#334155',
-    paddingVertical: 8,
-    paddingHorizontal: 16,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: 8,
+    alignItems: 'center',
   },
   bulkShortcutButtonText: {
     color: '#ffffff',
     fontSize: 12,
     fontWeight: '600',
+    textAlign: 'center',
   },
   errorBox: {
     backgroundColor: '#fef2f2',
@@ -961,20 +1608,28 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
     paddingHorizontal: 24,
-    paddingVertical: 16,
-    flexDirection: Platform.OS === 'web' ? 'row' : 'column',
+    paddingVertical: 14,
+    flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 16,
+    gap: 14,
+  },
+  footerCompact: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
   },
   stepperContainer: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 12,
   },
   stepperButton: {
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: 8,
     backgroundColor: '#f1f5f9',
   },
@@ -987,21 +1642,30 @@ const styles = StyleSheet.create({
     color: '#1e293b',
   },
   stepperStatusText: {
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
     color: '#334155',
   },
   commitContainer: {
-    flexDirection: Platform.OS === 'web' ? 'row' : 'column',
+    flexDirection: 'row',
     alignItems: 'center',
-    gap: 16,
+    gap: 14,
+  },
+  commitContainerCompact: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 10,
   },
   tallyBox: {
-    alignItems: Platform.OS === 'web' ? 'flex-end' : 'center',
+    alignItems: 'flex-end',
+  },
+  tallyBoxCompact: {
+    alignItems: 'center',
   },
   tallyText: {
-    fontSize: 13,
+    fontSize: 12,
     color: '#334155',
+    textAlign: 'center',
   },
   cleanCountNotice: {
     fontSize: 11,
@@ -1011,8 +1675,9 @@ const styles = StyleSheet.create({
   commitButton: {
     backgroundColor: '#059669',
     paddingVertical: 12,
-    paddingHorizontal: 24,
+    paddingHorizontal: 20,
     borderRadius: 10,
+    alignItems: 'center',
     shadowColor: '#059669',
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.2,
@@ -1023,7 +1688,7 @@ const styles = StyleSheet.create({
   },
   commitButtonText: {
     color: '#ffffff',
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '700',
   },
 });

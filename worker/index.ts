@@ -1,154 +1,316 @@
-import { normalizeSpreadsheetRow, NormalizedEntity } from './src/normalizer';
+import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
 import { runRetentionJob } from './src/retention';
 import { analyzeSpreadsheetRows, commitCuratedIngestion } from './src/deduplicator';
+import { recordAuditLog } from './src/auditLogger';
+import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
+import { getAnalyticsFilterOptions, runAnalyticsSummary, runAnalyticsDrilldown, ALLOWED_DIMENSIONS, PivotDimension } from './src/analytics';
+import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
+import { inspectAdminEntityTable, isAllowedEntityTable } from './src/entityInspector';
+import {
+  AuthenticatedUser,
+  AuthEnv,
+  createAuth,
+  getAuthenticatedSessionUser,
+  getValidatedAuthSecret,
+  hashPasswordPbkdf2,
+  isGoogleOAuthConfigured,
+  isSessionFreshForStepUp,
+  revokeAllUserSessions,
+  SessionServiceUnavailableError,
+  sha256Hex,
+  STEP_UP_WINDOW_MS,
+  verifyPasswordPbkdf2
+} from './src/auth';
 
-export interface Env {
+export interface Env extends AuthEnv {
   DB: D1Database;
-  JWT_SECRET?: string;
 }
 
-const DEFAULT_JWT_SECRET = 'aildata_secure_edge_hmac_secret_2026_primary_key';
+const MAX_INGESTION_ROWS = 50000;
+const MAX_STANDARD_BODY_BYTES = 64 * 1024; // 64 KB for standard JSON API routes
+const MAX_INGESTION_BODY_BYTES = 100 * 1024 * 1024; // 100 MB for bulk ingestion routes
 
-// Base64URL encoding/decoding utilities (standard Web Crypto compatible)
-function toBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+class PayloadTooLargeError extends Error {
+  readonly maxBytes: number;
+  constructor(maxBytes: number) {
+    super(`Payload too large (max ${maxBytes >= 1048576 ? `${Math.round(maxBytes / 1048576)} MB` : `${Math.round(maxBytes / 1024)} KB`} per request)`);
+    this.name = 'PayloadTooLargeError';
+    this.maxBytes = maxBytes;
   }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromBase64Url(str: string): Uint8Array {
-  let base64 = str.replace(/-/g, '+').replace(/_/g, '/');
-  while (base64.length % 4) {
-    base64 += '=';
+class InvalidJsonError extends Error {
+  constructor() {
+    super('Invalid JSON request body');
+    this.name = 'InvalidJsonError';
   }
-  const binary = atob(base64);
-  const buffer = new ArrayBuffer(binary.length);
-  const bytes = new Uint8Array(buffer);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+}
+
+// Stream-bounded JSON body parser: enforces byte limit even when Content-Length is omitted or spoofed
+async function readJsonWithLimit(request: Request, maxBytes: number, allowEmpty = false): Promise<any> {
+  const declaredLength = Number.parseInt(request.headers.get('Content-Length') || '', 10);
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new PayloadTooLargeError(maxBytes);
   }
-  return bytes;
-}
 
-// Generate a 16-byte cryptographically secure random salt in hex
-function generateSalt(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
-}
+  if (!request.body) {
+    if (allowEmpty) return {};
+    throw new InvalidJsonError();
+  }
 
-// Web Crypto PBKDF2 password hashing helper (100,000 iterations)
-async function hashPassword(password: string, salt: string = 'aildata_salt'): Promise<string> {
-  const enc = new TextEncoder();
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(password),
-    { name: 'PBKDF2' },
-    false,
-    ['deriveBits', 'deriveKey']
-  );
-  const derivedKey = await crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: enc.encode(salt),
-      iterations: 100000,
-      hash: 'SHA-256'
-    },
-    keyMaterial,
-    { name: 'AES-GCM', length: 256 },
-    true,
-    ['encrypt', 'decrypt']
-  );
-  const exported = await crypto.subtle.exportKey('raw', derivedKey);
-  return Array.from(new Uint8Array(exported))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-}
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
 
-// Cryptographic HMAC-SHA256 Token Signing
-async function createSignedToken(payload: Record<string, any>, secret: string = DEFAULT_JWT_SECRET): Promise<string> {
-  const enc = new TextEncoder();
-  const payloadB64 = toBase64Url(enc.encode(JSON.stringify(payload)));
-  const key = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(payloadB64));
-  const sigB64 = toBase64Url(new Uint8Array(sig));
-  return `${payloadB64}.${sigB64}`;
-}
-
-// Cryptographic HMAC-SHA256 Token Verification
-async function verifySignedToken(token: string, secret: string = DEFAULT_JWT_SECRET): Promise<{ id: string; email: string; role: string } | null> {
   try {
-    const parts = token.split('.');
-    if (parts.length !== 2) return null;
-    const [payloadB64, sigB64] = parts;
-    const enc = new TextEncoder();
-    const key = await crypto.subtle.importKey(
-      'raw',
-      enc.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify']
-    );
-    const sigBytes = fromBase64Url(sigB64);
-    const valid = await crypto.subtle.verify('HMAC', key, sigBytes.buffer as ArrayBuffer, enc.encode(payloadB64));
-    if (!valid) return null;
-
-    const payloadJson = new TextDecoder().decode(fromBase64Url(payloadB64));
-    const payload = JSON.parse(payloadJson);
-    if (payload.exp && payload.exp < Date.now()) return null;
-    return payload;
-  } catch {
-    return null;
-  }
-}
-
-// Extract and verify signed session token
-async function getAuthenticatedUser(request: Request, env: Env): Promise<{ id: string; email: string; role: string } | null> {
-  try {
-    const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const token = authHeader.split(' ')[1];
-    const secret = env.JWT_SECRET || DEFAULT_JWT_SECRET;
-    return await verifySignedToken(token, secret);
-  } catch {
-    return null;
-  }
-}
-
-// Strict Origin-Restricted CORS
-function getCorsHeaders(request: Request): Record<string, string> {
-  const origin = request.headers.get('Origin');
-  const allowedOrigins = [
-    'https://aildata-web.pages.dev',
-    'http://localhost:8081',
-    'http://localhost:19006',
-    'http://localhost:3000'
-  ];
-
-  let allowOrigin = 'https://aildata-web.pages.dev';
-  if (origin) {
-    if (allowedOrigins.includes(origin) || origin.endsWith('.aildata-web.pages.dev')) {
-      allowOrigin = origin;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLargeError(maxBytes);
+      }
+      chunks.push(value);
     }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (totalBytes === 0) {
+    if (allowEmpty) return {};
+    throw new InvalidJsonError();
+  }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    return JSON.parse(new TextDecoder().decode(combined));
+  } catch {
+    throw new InvalidJsonError();
+  }
+}
+
+function parseBoundedInt(raw: string | null, fallback: number, min: number, max: number): number {
+  const parsed = Number.parseInt(raw ?? '', 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(parsed, min), max);
+}
+
+// Exact Origin allowlist (no wildcard preview subdomains) shared by CORS and CSRF/Origin enforcement
+function isAllowedOrigin(origin: string, env: Env): boolean {
+  try {
+    const parsed = new URL(origin);
+    const normalized = `${parsed.protocol}//${parsed.host}`;
+    if (normalized === 'https://aildata-web.pages.dev') {
+      return true;
+    }
+    if (env.BETTER_AUTH_URL && env.BETTER_AUTH_URL.trim()) {
+      try {
+        const configured = new URL(env.BETTER_AUTH_URL.trim());
+        if (configured.protocol === 'https:' && normalized === `${configured.protocol}//${configured.host}`) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed BETTER_AUTH_URL
+      }
+    }
+    if (
+      env.ALLOW_LOCALHOST_CORS === 'true' &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+      ['8081', '19006', '3000', '8787'].includes(parsed.port)
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+// Strict Origin-Restricted CORS & Defensive Security Headers (supports credentialed HttpOnly cookies)
+function getCorsHeaders(request: Request, env: Env): Record<string, string> {
+  const origin = request.headers.get('Origin');
+  let allowOrigin = 'https://aildata-web.pages.dev';
+  if (origin && isAllowedOrigin(origin, env)) {
+    allowOrigin = origin;
   }
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Confirm-Destructive',
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
     'Pragma': 'no-cache',
-    'Expires': '0'
+    'Expires': '0',
+    'Vary': 'Origin',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains'
   };
+}
+
+// Merge CORS + defensive headers onto Better Auth responses while preserving Set-Cookie / Location / Content-Type
+function applySecurityHeadersToAuthResponse(authResp: Response, corsHeaders: Record<string, string>): Response {
+  const headers = new Headers(authResp.headers);
+  for (const [k, v] of Object.entries(corsHeaders)) {
+    if (k.toLowerCase() === 'content-type' && headers.has('content-type')) continue;
+    headers.set(k, v);
+  }
+  return new Response(authResp.body, {
+    status: authResp.status,
+    statusText: authResp.statusText,
+    headers
+  });
+}
+
+function appendSetCookieHeaders(targetHeaders: Headers, sourceResponse: Response): void {
+  const getSetCookie = (sourceResponse.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
+  if (typeof getSetCookie === 'function') {
+    for (const cookie of getSetCookie.call(sourceResponse.headers)) {
+      targetHeaders.append('Set-Cookie', cookie);
+    }
+  } else {
+    const single = sourceResponse.headers.get('Set-Cookie');
+    if (single) targetHeaders.append('Set-Cookie', single);
+  }
+}
+
+function requireMfaResponse(user: AuthenticatedUser, corsHeaders: Record<string, string>): Response | null {
+  if (!user.mfaEnrolled) {
+    return new Response(
+      JSON.stringify({
+        error: 'Multi-Factor Authentication enrollment is required for all accounts. Enable Authenticator App 2FA or register a Passkey to continue.',
+        code: 'MFA_ENROLLMENT_REQUIRED'
+      }),
+      { status: 403, headers: corsHeaders }
+    );
+  }
+  return null;
+}
+
+function requireStepUpResponse(user: AuthenticatedUser, corsHeaders: Record<string, string>): Response | null {
+  if (!isSessionFreshForStepUp(user)) {
+    return new Response(
+      JSON.stringify({
+        error: 'Recent authentication required (within the last 10 minutes). Please confirm your identity to perform this sensitive action.',
+        code: 'STEP_UP_REQUIRED',
+        stepUpWindowSeconds: Math.round(STEP_UP_WINDOW_MS / 1000)
+      }),
+      { status: 403, headers: corsHeaders }
+    );
+  }
+  return null;
+}
+
+function formatClientAuthUser(user: AuthenticatedUser) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    twoFactorEnabled: user.twoFactorEnabled,
+    passkeyCount: user.passkeyCount,
+    mfaEnrolled: user.mfaEnrolled,
+    mfaRequired: user.mfaRequired,
+    sessionCreatedAt: user.sessionCreatedAt,
+    stepUpVerifiedAt: user.stepUpVerifiedAt
+  };
+}
+
+const VALID_ROLES = new Set(['admin', 'analyst', 'penpal_coordinator', 'viewer', 'penpal']);
+type AppRole = 'admin' | 'analyst' | 'penpal_coordinator' | 'viewer' | 'penpal';
+
+function isValidRole(role: unknown): role is AppRole {
+  return typeof role === 'string' && VALID_ROLES.has(role);
+}
+
+function canManagePenpals(role: string): boolean {
+  return role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+}
+
+function canAccessAnalytics(role: string): boolean {
+  return role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+}
+
+const PENPAL_COORDINATOR_EDITABLE_FIELDS = new Set(['penpal', 'penpal_user_id', 'loc_note']);
+
+// Shared SQL predicate for a detention stay that is currently active (in custody) as of a YYYY-MM-DD date.
+// Expects 2 bound parameters: (asOfDate, asOfDate) referencing table alias `dt`.
+const ACTIVE_CUSTODY_DETENTION_SQL = `(
+  (
+    dt.book_date_gcj IS NULL
+    OR TRIM(dt.book_date_gcj) = ''
+    OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+    OR substr(dt.book_date_gcj, 1, 10) <= ?
+  )
+  AND (
+    dt.departure_date IS NULL
+    OR TRIM(dt.departure_date) = ''
+    OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+    OR dt.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+    OR substr(dt.departure_date, 1, 10) > ?
+  )
+)`;
+
+const VALID_PENPAL_NAME_SQL = `(
+  cp.penpal IS NOT NULL
+  AND TRIM(cp.penpal) != ''
+  AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')
+)`;
+
+function escapeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+async function autoEndPenpalAssignments(
+  db: D1Database,
+  actor: AuthenticatedUser,
+  targetUser: { id: string; email: string; role: string },
+  reason: 'user_suspended' | 'user_deleted',
+  request: Request
+): Promise<number> {
+  const activeRows = (await db.prepare(
+    'SELECT id, detainee_id, penpal FROM correspondence WHERE penpal_user_id = ? AND COALESCE(is_active, 1) = 1'
+  ).bind(targetUser.id).all<{ id: number; detainee_id: string; penpal: string | null }>()).results || [];
+
+  if (activeRows.length === 0) return 0;
+
+  await db.prepare(
+    'UPDATE correspondence SET is_active = 0, ended_at = CURRENT_TIMESTAMP WHERE penpal_user_id = ? AND COALESCE(is_active, 1) = 1'
+  ).bind(targetUser.id).run();
+
+  await recordAuditLog(
+    db,
+    actor,
+    'CORRESPONDENCE_AUTO_ENDED',
+    targetUser.id,
+    {
+      reason,
+      targetEmail: targetUser.email,
+      targetRole: targetUser.role,
+      endedCount: activeRows.length,
+      detaineeIds: activeRows.map(r => r.detainee_id).slice(0, 50)
+    },
+    request
+  );
+
+  return activeRows.length;
 }
 
 export default {
@@ -161,11 +323,29 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
-    const corsHeaders = getCorsHeaders(request);
-    const jwtSecret = env.JWT_SECRET || DEFAULT_JWT_SECRET;
+    const corsHeaders = getCorsHeaders(request, env);
 
     if (method === 'OPTIONS') {
       return new Response(null, { headers: corsHeaders });
+    }
+
+    // Server-side Origin & Fetch Metadata CSRF enforcement on all state-changing /api/* routes
+    const isMutatingMethod = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    if (isMutatingMethod && path.startsWith('/api/')) {
+      const originHeader = request.headers.get('Origin');
+      if (originHeader && !isAllowedOrigin(originHeader, env)) {
+        return new Response(
+          JSON.stringify({ error: 'Forbidden: Untrusted request origin' }),
+          { status: 403, headers: corsHeaders }
+        );
+      }
+      const secFetchSite = (request.headers.get('Sec-Fetch-Site') || '').toLowerCase();
+      if (secFetchSite === 'cross-site' && !(originHeader && env.ALLOW_LOCALHOST_CORS === 'true' && isAllowedOrigin(originHeader, env))) {
+        return new Response(
+          JSON.stringify({ error: 'Forbidden: Cross-site state-changing request rejected' }),
+          { status: 403, headers: corsHeaders }
+        );
+      }
     }
 
     // Root status route
@@ -190,284 +370,443 @@ export default {
   </div>
 </body>
 </html>`;
-      return new Response(html, { status: 200, headers: { 'Content-Type': 'text/html;charset=UTF-8' } });
+      return new Response(html, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html;charset=UTF-8',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer',
+          'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+        }
+      });
+    }
+
+    // Fail closed if BETTER_AUTH_SECRET (or legacy JWT_SECRET) is missing or weak
+    const authSecret = getValidatedAuthSecret(env);
+    if (!authSecret) {
+      console.error('[SECURITY] BETTER_AUTH_SECRET is missing or shorter than 32 characters. Refusing API request.');
+      return new Response(
+        JSON.stringify({ error: 'Server authentication configuration error' }),
+        { status: 500, headers: corsHeaders }
+      );
     }
 
     try {
-      // 1. Auth: Setup Status (Public - checks if initial administrator onboarding is required)
+      // 1. Auth: Public Auth Provider Status (never exposes user count or open setup state)
       if (path === '/api/auth/setup-status' && method === 'GET') {
-        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM users').first<{ count: number }>();
-        const totalUsers = userCountRes?.count ?? 0;
-        return new Response(JSON.stringify({ needsSetup: totalUsers === 0 }), { status: 200, headers: corsHeaders });
-      }
-
-      // 2. Auth: Login (Public with rate limiting & transparent salt upgrade)
-      if (path === '/api/auth/login' && method === 'POST') {
-        const body: any = await request.json();
-        const { email, password } = body;
-
-        if (!email || !password) {
-          return new Response(JSON.stringify({ error: 'Email and password are required' }), { status: 400, headers: corsHeaders });
-        }
-
-        const cleanEmail = email.toLowerCase().trim();
-
-        // Check brute-force lock
-        const lockRes: any = await env.DB.prepare(
-          'SELECT attempt_count, locked_until FROM failed_logins WHERE identifier = ?'
-        ).bind(cleanEmail).first();
-
-        if (lockRes && lockRes.locked_until && new Date(lockRes.locked_until).getTime() > Date.now()) {
-          const remainingMinutes = Math.max(1, Math.ceil((new Date(lockRes.locked_until).getTime() - Date.now()) / 60000));
-          return new Response(JSON.stringify({ 
-            error: `Account temporarily locked due to too many failed attempts. Please try again in ${remainingMinutes} minute(s).` 
-          }), { status: 429, headers: corsHeaders });
-        }
-
-        const user: any = await env.DB.prepare(
-          'SELECT id, email, role, status, password_hash, salt FROM users WHERE email = ?'
-        ).bind(cleanEmail).first();
-
-        let passwordValid = false;
-        let needsSaltUpgrade = false;
-
-        if (user) {
-          if (user.salt) {
-            // Modern format: unique per-user salt
-            const hash = await hashPassword(password, user.salt);
-            passwordValid = (hash === user.password_hash);
-          } else {
-            // Backward-compatible check against legacy static salt
-            const legacyHash = await hashPassword(password, 'aildata_salt');
-            if (legacyHash === user.password_hash) {
-              passwordValid = true;
-              needsSaltUpgrade = true;
-            }
-          }
-        }
-
-        if (!user || !passwordValid) {
-          // Increment failed attempt counter
-          const attempts = (lockRes?.attempt_count || 0) + 1;
-          if (attempts >= 5) {
-            await env.DB.prepare(`
-              INSERT INTO failed_logins (identifier, attempt_count, locked_until, last_attempt)
-              VALUES (?, ?, datetime('now', '+15 minutes'), CURRENT_TIMESTAMP)
-              ON CONFLICT(identifier) DO UPDATE SET
-                attempt_count = excluded.attempt_count,
-                locked_until = excluded.locked_until,
-                last_attempt = CURRENT_TIMESTAMP;
-            `).bind(cleanEmail, attempts).run();
-          } else {
-            await env.DB.prepare(`
-              INSERT INTO failed_logins (identifier, attempt_count, last_attempt)
-              VALUES (?, ?, CURRENT_TIMESTAMP)
-              ON CONFLICT(identifier) DO UPDATE SET
-                attempt_count = excluded.attempt_count,
-                last_attempt = CURRENT_TIMESTAMP;
-            `).bind(cleanEmail, attempts).run();
-          }
-
-          return new Response(JSON.stringify({ error: 'Invalid email or password' }), { status: 401, headers: corsHeaders });
-        }
-
-        // Check if account has been deactivated or suspended
-        if (user.status === 'suspended') {
-          return new Response(JSON.stringify({ 
-            error: 'Account has been deactivated. Please contact an administrator.' 
-          }), { status: 403, headers: corsHeaders });
-        }
-
-        // On successful authentication, clear any failed login lock
-        if (lockRes) {
-          await env.DB.prepare('DELETE FROM failed_logins WHERE identifier = ?').bind(cleanEmail).run();
-        }
-
-        // Transparently upgrade legacy salt to unique random salt
-        if (needsSaltUpgrade) {
-          const newSalt = generateSalt();
-          const newHash = await hashPassword(password, newSalt);
-          await env.DB.prepare('UPDATE users SET password_hash = ?, salt = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?').bind(newHash, newSalt, user.id).run();
-        } else {
-          await env.DB.prepare('UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?').bind(user.id).run();
-        }
-
-        // Issue cryptographically signed HMAC token
-        const token = await createSignedToken(
-          { id: user.id, email: user.email, role: user.role, status: user.status || 'active', exp: Date.now() + 86400000 * 7 },
-          jwtSecret
+        return new Response(
+          JSON.stringify({
+            googleEnabled: isGoogleOAuthConfigured(env)
+          }),
+          { status: 200, headers: corsHeaders }
         );
-
-        return new Response(JSON.stringify({ 
-          success: true, 
-          token, 
-          user: { id: user.id, email: user.email, role: user.role, status: user.status || 'active' } 
-        }), { status: 200, headers: corsHeaders });
       }
 
-      // 3. Auth: Register (Admin only, except when 0 users exist to bootstrap initial admin)
-      if (path === '/api/auth/register' && method === 'POST') {
-        const caller = await getAuthenticatedUser(request, env);
-        
-        // Count existing users
-        const userCountRes = await env.DB.prepare('SELECT COUNT(*) as count FROM users').first<{ count: number }>();
-        const totalUsers = userCountRes?.count ?? 0;
+      // 2. Auth: Current Authenticated Session Profile
+      if (path === '/api/auth/me' && method === 'GET') {
+        const current = await getAuthenticatedSessionUser(request, env);
+        if (!current) {
+          return new Response(JSON.stringify({ authenticated: false, user: null }), { status: 401, headers: corsHeaders });
+        }
+        return new Response(
+          JSON.stringify({ authenticated: true, user: formatClientAuthUser(current) }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
 
-        // If system is already initialized, strictly require an existing admin token
-        if (totalUsers > 0 && caller?.role !== 'admin') {
+      // 3. Auth: Register (Strictly Admin-only at all times; initial admin is bootstrapped out-of-band via scripts/bootstrap_admin.mjs)
+      if (path === '/api/auth/register' && method === 'POST') {
+        const caller = await getAuthenticatedSessionUser(request, env);
+        if (!caller) {
           return new Response(
-            JSON.stringify({ error: 'Unauthorized: Account provisioning is restricted to administrators' }),
+            JSON.stringify({ error: 'Unauthorized: Authentication required' }),
+            { status: 401, headers: corsHeaders }
+          );
+        }
+        const mfaErr = requireMfaResponse(caller, corsHeaders);
+        if (mfaErr) return mfaErr;
+        if (caller.role !== 'admin') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Account provisioning is restricted to administrators' }),
             { status: 403, headers: corsHeaders }
           );
         }
 
-        const body: any = await request.json();
-        const { email, password, role } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { email, password, role, name } = body || {};
 
-        if (!email || !password) {
+        if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
           return new Response(JSON.stringify({ error: 'Email and password are required' }), { status: 400, headers: corsHeaders });
         }
+        if (password.length < 8) {
+          return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
+        }
 
-        const assignedRole = totalUsers === 0 ? 'admin' : ((role === 'admin' || role === 'analyst') ? role : 'viewer');
-        const userId = 'usr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
-        const salt = generateSalt();
-        const passwordHash = await hashPassword(password, salt);
+        const cleanEmail = email.toLowerCase().trim();
+        const displayName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : cleanEmail;
+        const assignedRole = isValidRole(role) ? role : 'viewer';
+        if (assignedRole === 'admin') {
+          const stepUpErr = requireStepUpResponse(caller, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
+        const userId = `usr_${crypto.randomUUID()}`;
+        const accountId = `acc_${crypto.randomUUID()}`;
+        const nowMs = Date.now();
+        const passwordHash = await hashPasswordPbkdf2(password);
 
         try {
-          await env.DB.prepare(
-            'INSERT INTO users (id, email, password_hash, salt, role, status) VALUES (?, ?, ?, ?, ?, ?)'
-          ).bind(userId, email.toLowerCase().trim(), passwordHash, salt, assignedRole, 'active').run();
+          await env.DB.batch([
+            env.DB.prepare(
+              `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status)
+               VALUES (?, ?, ?, 1, ?, ?, 0, ?, 'active')`
+            ).bind(userId, displayName, cleanEmail, nowMs, nowMs, assignedRole),
+            env.DB.prepare(
+              `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
+               VALUES (?, ?, 'credential', ?, ?, ?, ?)`
+            ).bind(accountId, userId, userId, passwordHash, nowMs, nowMs)
+          ]);
 
-          // Only issue an auto-login token if this was first-time setup (0 existing users)
-          const token = totalUsers === 0
-            ? await createSignedToken(
-                { id: userId, email: email.toLowerCase().trim(), role: assignedRole, status: 'active', exp: Date.now() + 86400000 * 7 },
-                jwtSecret
-              )
-            : undefined;
+          await recordAuditLog(
+            env.DB,
+            caller,
+            'USER_REGISTERED',
+            userId,
+            { email: cleanEmail, name: displayName, role: assignedRole },
+            request
+          );
 
-          return new Response(JSON.stringify({ 
-            success: true, 
-            token, 
-            user: { id: userId, email: email.toLowerCase().trim(), role: assignedRole, status: 'active' } 
-          }), { status: 201, headers: corsHeaders });
-        } catch (err: any) {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              user: { id: userId, email: cleanEmail, name: displayName, role: assignedRole, status: 'active' }
+            }),
+            { status: 201, headers: corsHeaders }
+          );
+        } catch {
           return new Response(JSON.stringify({ error: 'Email already registered or invalid data' }), { status: 400, headers: corsHeaders });
         }
       }
 
       // 4. Auth: Validate Invite Token (Public)
       if (path.startsWith('/api/auth/invite/') && method === 'GET') {
-        const token = path.split('/api/auth/invite/')[1];
-        if (!token) {
+        const rawToken = decodeURIComponent(path.slice('/api/auth/invite/'.length)).trim();
+        if (!rawToken) {
           return new Response(JSON.stringify({ valid: false, error: 'Invite token is required' }), { status: 400, headers: corsHeaders });
         }
 
-        const user: any = await env.DB.prepare(
-          'SELECT email, role, invite_expires_at FROM users WHERE invite_token = ? AND password_hash = ?'
-        ).bind(token, 'PENDING_ACTIVATION').first();
+        const tokenHash = await sha256Hex(rawToken);
+        const invitedUser: any = await env.DB.prepare(
+          'SELECT email, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
+        ).bind(tokenHash).first();
 
-        if (!user) {
+        if (!invitedUser) {
           return new Response(JSON.stringify({ valid: false, error: 'Invalid or already activated invitation link' }), { status: 404, headers: corsHeaders });
         }
 
-        if (new Date(user.invite_expires_at).getTime() < Date.now()) {
+        if ((invitedUser.status || 'active') === 'suspended') {
+          return new Response(JSON.stringify({ valid: false, error: 'This account has been suspended. Please contact an administrator.' }), { status: 403, headers: corsHeaders });
+        }
+
+        const expiresMs = typeof invitedUser.inviteExpiresAt === 'number' ? invitedUser.inviteExpiresAt : Number(invitedUser.inviteExpiresAt);
+        if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
           return new Response(JSON.stringify({ valid: false, error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
-        return new Response(JSON.stringify({ valid: true, email: user.email, role: user.role }), { status: 200, headers: corsHeaders });
+        return new Response(JSON.stringify({ valid: true, email: invitedUser.email, role: invitedUser.role }), { status: 200, headers: corsHeaders });
       }
 
-      // 5. Auth: Activate Account (Public - user sets their own password)
+      // 5. Auth: Activate Account (Public - invited user sets their password and receives HttpOnly session)
       if (path === '/api/auth/activate' && method === 'POST') {
-        const body: any = await request.json();
-        const { token, password } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { token, password } = body || {};
 
-        if (!token || !password) {
+        if (typeof token !== 'string' || !token.trim() || typeof password !== 'string' || !password) {
           return new Response(JSON.stringify({ error: 'Token and password are required' }), { status: 400, headers: corsHeaders });
         }
-
         if (password.length < 8) {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
-        const user: any = await env.DB.prepare(
-          'SELECT id, email, role, invite_expires_at FROM users WHERE invite_token = ? AND password_hash = ?'
-        ).bind(token, 'PENDING_ACTIVATION').first();
+        const tokenHash = await sha256Hex(token.trim());
+        const invitedUser: any = await env.DB.prepare(
+          'SELECT id, email, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
+        ).bind(tokenHash).first();
 
-        if (!user) {
+        if (!invitedUser) {
           return new Response(JSON.stringify({ error: 'Invalid or already activated invitation link' }), { status: 400, headers: corsHeaders });
         }
 
-        if (new Date(user.invite_expires_at).getTime() < Date.now()) {
+        if ((invitedUser.status || 'active') === 'suspended') {
+          await recordAuditLog(
+            env.DB,
+            { id: invitedUser.id, email: invitedUser.email },
+            'LOGIN_FAILED',
+            invitedUser.id,
+            { reason: 'suspended_invite_activation_blocked' },
+            request
+          );
+          return new Response(JSON.stringify({ error: 'Account has been suspended. Please contact an administrator.' }), { status: 403, headers: corsHeaders });
+        }
+
+        const expiresMs = typeof invitedUser.inviteExpiresAt === 'number' ? invitedUser.inviteExpiresAt : Number(invitedUser.inviteExpiresAt);
+        if (!Number.isFinite(expiresMs) || expiresMs < Date.now()) {
           return new Response(JSON.stringify({ error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
-        const salt = generateSalt();
-        const passwordHash = await hashPassword(password, salt);
-        await env.DB.prepare(
-          'UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL, status = ?, last_login = CURRENT_TIMESTAMP WHERE id = ?'
-        ).bind(passwordHash, salt, 'active', user.id).run();
+        const nowMs = Date.now();
+        // Atomically consume the invite token ONLY if the account is still not suspended
+        const consumeRes = await env.DB.prepare(
+          `UPDATE user
+           SET inviteToken = NULL, inviteExpiresAt = NULL, emailVerified = 1, lastLogin = ?, updatedAt = ?
+           WHERE id = ? AND inviteToken = ? AND COALESCE(status, 'active') != 'suspended'`
+        ).bind(nowMs, nowMs, invitedUser.id, tokenHash).run();
 
-        const sessionToken = await createSignedToken(
-          { id: user.id, email: user.email, role: user.role, status: 'active', exp: Date.now() + 86400000 * 7 },
-          jwtSecret
+        if ((consumeRes.meta?.changes ?? 0) === 0) {
+          return new Response(JSON.stringify({ error: 'Invitation is no longer valid or account has been suspended' }), { status: 403, headers: corsHeaders });
+        }
+
+        const passwordHash = await hashPasswordPbkdf2(password);
+        const existingCred = await env.DB.prepare(
+          "SELECT id FROM account WHERE userId = ? AND providerId = 'credential' LIMIT 1"
+        ).bind(invitedUser.id).first<{ id: string }>();
+
+        const activationBatch: D1PreparedStatement[] = [
+          env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(invitedUser.id)
+        ];
+
+        if (existingCred?.id) {
+          activationBatch.push(
+            env.DB.prepare('UPDATE account SET password = ?, updatedAt = ? WHERE id = ?').bind(passwordHash, nowMs, existingCred.id)
+          );
+        } else {
+          activationBatch.push(
+            env.DB.prepare(
+              `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
+               VALUES (?, ?, 'credential', ?, ?, ?, ?)`
+            ).bind(`acc_${crypto.randomUUID()}`, invitedUser.id, invitedUser.id, passwordHash, nowMs, nowMs)
+          );
+        }
+
+        await env.DB.batch(activationBatch);
+        await recordAuditLog(env.DB, { id: invitedUser.id, email: invitedUser.email }, 'USER_ACTIVATED', invitedUser.id, null, request);
+
+        const auth = createAuth(env, request);
+        const signInResp = await auth.api.signInEmail({
+          body: { email: invitedUser.email, password },
+          headers: request.headers,
+          asResponse: true
+        });
+        const responseHeaders = new Headers(corsHeaders);
+        appendSetCookieHeaders(responseHeaders, signInResp);
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            user: { id: invitedUser.id, email: invitedUser.email, role: invitedUser.role, status: 'active' }
+          }),
+          { status: 200, headers: responseHeaders }
         );
-
-        return new Response(JSON.stringify({ 
-          success: true, 
-          token: sessionToken, 
-          user: { id: user.id, email: user.email, role: user.role, status: 'active' } 
-        }), { status: 200, headers: corsHeaders });
       }
 
-      // Authentication checkpoint for all protected /api endpoints
-      const authUser = await getAuthenticatedUser(request, env);
+      // 5b. Better Auth Catch-All Handler (/api/auth/sign-in/*, /two-factor/*, /passkey/*, /callback/google, /sign-out, /list-sessions, etc.)
+      // Excludes our custom authenticated endpoints POST /api/auth/invite and POST /api/auth/step-up which are handled below.
+      if (
+        path.startsWith('/api/auth/') &&
+        !(path === '/api/auth/invite' && method === 'POST') &&
+        !(path === '/api/auth/step-up' && method === 'POST')
+      ) {
+        const isEmailSignIn = method === 'POST' && path === '/api/auth/sign-in/email';
+        const isTwoFactorVerify =
+          method === 'POST' &&
+          (path === '/api/auth/two-factor/verify-totp' || path === '/api/auth/two-factor/verify-backup-code');
+
+        let attemptedEmail: string | null = null;
+        if (isEmailSignIn) {
+          try {
+            const clonedBody: any = await request.clone().json();
+            if (typeof clonedBody?.email === 'string' && clonedBody.email.trim()) {
+              attemptedEmail = clonedBody.email.toLowerCase().trim().slice(0, 254);
+            }
+          } catch {
+            // Non-JSON or unreadable body; let Better Auth handle validation
+          }
+        }
+
+        const auth = createAuth(env, request);
+        const authResp = await auth.handler(request);
+
+        // Audit failed credential/2FA attempts and D1 rate-limit lockouts (never log secrets/passwords/codes)
+        if ((isEmailSignIn || isTwoFactorVerify) && !authResp.ok) {
+          if (authResp.status === 429) {
+            await recordAuditLog(
+              env.DB,
+              attemptedEmail ? { email: attemptedEmail } : null,
+              'ACCOUNT_LOCKED',
+              null,
+              { path, reason: 'rate_limit_exceeded' },
+              request
+            );
+          } else if (authResp.status === 401 || (isTwoFactorVerify && authResp.status === 400)) {
+            await recordAuditLog(
+              env.DB,
+              attemptedEmail ? { email: attemptedEmail } : null,
+              'LOGIN_FAILED',
+              null,
+              { path, reason: isTwoFactorVerify ? 'invalid_two_factor_code' : 'invalid_credentials' },
+              request
+            );
+          }
+        }
+
+        return applySecurityHeadersToAuthResponse(authResp, corsHeaders);
+      }
+
+      // Authentication & Mandatory MFA checkpoint for all protected /api endpoints (all roles must enroll TOTP 2FA or Passkey)
+      const authUser = await getAuthenticatedSessionUser(request, env);
       if (!authUser) {
         return new Response(JSON.stringify({ error: 'Unauthorized: Session missing, invalid, or expired' }), { status: 401, headers: corsHeaders });
       }
+      const mfaGateResp = requireMfaResponse(authUser, corsHeaders);
+      if (mfaGateResp) {
+        return mfaGateResp;
+      }
 
-      // 6. Auth: Invite Team Member (Admin only)
+      // 5c. Auth: In-Session Step-Up Re-Authentication (verifies current password to refresh 10-min step-up window)
+      if (path === '/api/auth/step-up' && method === 'POST') {
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { password } = body || {};
+        if (typeof password !== 'string' || !password) {
+          return new Response(JSON.stringify({ error: 'Current password is required for identity confirmation.' }), { status: 400, headers: corsHeaders });
+        }
+
+        const nowMs = Date.now();
+        const ip = request.headers.get('CF-Connecting-IP')?.trim() || 'unknown';
+        const rlKey = `step-up|${ip}|${authUser.id}`;
+        const rlWindowMs = 15 * 60 * 1000;
+        const rlMax = 5;
+
+        const existingRl = await env.DB.prepare('SELECT id, count, lastRequest FROM rateLimit WHERE key = ?')
+          .bind(rlKey)
+          .first<{ id: string; count: number; lastRequest: number }>();
+
+        if (existingRl && nowMs - Number(existingRl.lastRequest || 0) < rlWindowMs && Number(existingRl.count || 0) >= rlMax) {
+          await recordAuditLog(env.DB, authUser, 'ACCOUNT_LOCKED', authUser.id, { path, reason: 'step_up_rate_limit_exceeded' }, request);
+          return new Response(
+            JSON.stringify({ error: 'Too many failed confirmation attempts. Please wait 15 minutes or sign out and sign in again.' }),
+            { status: 429, headers: corsHeaders }
+          );
+        }
+
+        const credRow = await env.DB.prepare(
+          "SELECT password FROM account WHERE userId = ? AND providerId = 'credential' LIMIT 1"
+        )
+          .bind(authUser.id)
+          .first<{ password: string | null }>();
+
+        if (!credRow?.password) {
+          return new Response(
+            JSON.stringify({ error: 'This account does not have a local password. Sign out and re-authenticate with Passkey or Google to refresh your session.' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const passwordOk = await verifyPasswordPbkdf2(credRow.password, password);
+        if (!passwordOk) {
+          const nextCount =
+            existingRl && nowMs - Number(existingRl.lastRequest || 0) < rlWindowMs
+              ? Number(existingRl.count || 0) + 1
+              : 1;
+          await env.DB.prepare(
+            `INSERT INTO rateLimit (id, key, count, lastRequest)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET count = excluded.count, lastRequest = excluded.lastRequest`
+          )
+            .bind(`rl_${crypto.randomUUID()}`, rlKey, nextCount, nowMs)
+            .run();
+          await recordAuditLog(env.DB, authUser, 'STEP_UP_FAILED', authUser.id, { reason: 'invalid_password' }, request);
+          return new Response(JSON.stringify({ error: 'Incorrect password. Identity confirmation failed.' }), { status: 401, headers: corsHeaders });
+        }
+
+        await env.DB.batch([
+          env.DB.prepare('UPDATE session SET stepUpVerifiedAt = ? WHERE id = ? AND userId = ?')
+            .bind(nowMs, authUser.sessionId, authUser.id),
+          env.DB.prepare('DELETE FROM rateLimit WHERE key = ?').bind(rlKey)
+        ]);
+
+        await recordAuditLog(env.DB, authUser, 'STEP_UP_VERIFIED', authUser.id, { method: 'password', windowSeconds: Math.round(STEP_UP_WINDOW_MS / 1000) }, request);
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            stepUpVerifiedAt: nowMs,
+            expiresAt: new Date(nowMs + STEP_UP_WINDOW_MS).toISOString()
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      // 6. Auth: Invite / Pre-Authorize Team Member (Admin only)
+      // Pre-creates the user in D1 so they can EITHER sign in with Google immediately OR set a password via /#invite=...
       if (path === '/api/auth/invite' && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Only administrators can invite users' }), { status: 403, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
-        const { email, role } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { email, role, name } = body || {};
 
-        if (!email) {
+        if (typeof email !== 'string' || !email.trim()) {
           return new Response(JSON.stringify({ error: 'Email is required' }), { status: 400, headers: corsHeaders });
         }
 
-        const assignedRole = (role === 'admin' || role === 'analyst') ? role : 'viewer';
+        const assignedRole = isValidRole(role) ? role : 'viewer';
+        if (assignedRole === 'admin') {
+          const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
         const cleanEmail = email.toLowerCase().trim();
+        const displayName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : cleanEmail;
 
-        const existing: any = await env.DB.prepare('SELECT id, password_hash FROM users WHERE email = ?').bind(cleanEmail).first();
-        if (existing && existing.password_hash !== 'PENDING_ACTIVATION') {
+        const existing: any = await env.DB.prepare(
+          `SELECT u.id, (SELECT COUNT(*) FROM account a WHERE a.userId = u.id) as accountCount
+           FROM user u WHERE u.email = ?`
+        ).bind(cleanEmail).first();
+
+        if (existing && Number(existing.accountCount || 0) > 0) {
           return new Response(JSON.stringify({ error: 'A registered account already exists for this email address' }), { status: 400, headers: corsHeaders });
         }
 
         const inviteToken = 'inv_' + crypto.randomUUID().replace(/-/g, '');
-        const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
+        const inviteTokenHash = await sha256Hex(inviteToken);
+        const nowMs = Date.now();
+        const expiresMs = nowMs + 7 * 86400000;
+        const expiresAt = new Date(expiresMs).toISOString();
+        const newUserId = `usr_${crypto.randomUUID()}`;
 
+        const targetId = existing ? existing.id : newUserId;
         if (existing) {
           await env.DB.prepare(
-            'UPDATE users SET role = ?, invite_token = ?, invite_expires_at = ? WHERE id = ?'
-          ).bind(assignedRole, inviteToken, expiresAt, existing.id).run();
+            'UPDATE user SET name = ?, role = ?, inviteToken = ?, inviteExpiresAt = ?, updatedAt = ? WHERE id = ?'
+          ).bind(displayName, assignedRole, inviteTokenHash, expiresMs, nowMs, existing.id).run();
+          await revokeAllUserSessions(env.DB, existing.id);
         } else {
-          const userId = 'usr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
           await env.DB.prepare(
-            'INSERT INTO users (id, email, password_hash, role, invite_token, invite_expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)'
-          ).bind(userId, cleanEmail, 'PENDING_ACTIVATION', assignedRole, inviteToken, expiresAt).run();
+            `INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt, twoFactorEnabled, role, status, inviteToken, inviteExpiresAt)
+             VALUES (?, ?, ?, 0, ?, ?, 0, ?, 'active', ?, ?)`
+          ).bind(targetId, displayName, cleanEmail, nowMs, nowMs, assignedRole, inviteTokenHash, expiresMs).run();
         }
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          inviteToken, 
-          email: cleanEmail, 
-          role: assignedRole, 
-          expiresAt 
+        await recordAuditLog(env.DB, authUser, 'USER_INVITED', targetId, { email: cleanEmail, name: displayName, role: assignedRole }, request);
+
+        return new Response(JSON.stringify({
+          success: true,
+          inviteToken,
+          email: cleanEmail,
+          name: displayName,
+          role: assignedRole,
+          expiresAt
         }), { status: 201, headers: corsHeaders });
       }
 
@@ -475,31 +814,134 @@ export default {
       // Admin User Management Endpoints (Admin role strictly required)
       // ======================================================================
 
-      // 6a. Admin: List All Users with Status and Lock Metrics
+      // 6a. Admin: List All Users with Status, 2FA, Passkeys & Active Session Metrics
       if (path === '/api/admin/users' && method === 'GET') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
 
+        const nowMs = Date.now();
         const { results } = await env.DB.prepare(`
-          SELECT 
-            u.id, 
-            u.email, 
-            u.role, 
+          SELECT
+            u.id,
+            u.name,
+            u.email,
+            u.role,
             COALESCE(u.status, 'active') as status,
-            u.created_at, 
-            u.last_login,
-            u.invite_expires_at,
-            CASE WHEN u.password_hash = 'PENDING_ACTIVATION' THEN 1 ELSE 0 END as is_pending_invite,
-            COALESCE(fl.attempt_count, 0) as failed_attempts,
-            fl.locked_until,
-            CASE WHEN fl.locked_until IS NOT NULL AND datetime(fl.locked_until) > datetime('now') THEN 1 ELSE 0 END as is_locked
-          FROM users u
-          LEFT JOIN failed_logins fl ON LOWER(fl.identifier) = LOWER(u.email)
-          ORDER BY u.created_at DESC;
-        `).all();
+            u.createdAt,
+            u.lastLogin,
+            u.inviteExpiresAt,
+            u.inviteToken,
+            COALESCE(u.twoFactorEnabled, 0) as two_factor_enabled,
+            (SELECT COUNT(*) FROM account a WHERE a.userId = u.id) as account_count,
+            (SELECT COUNT(*) FROM account a WHERE a.userId = u.id AND a.providerId = 'google') as has_google,
+            (SELECT COUNT(*) FROM passkey p WHERE p.userId = u.id) as passkey_count,
+            (SELECT COUNT(*) FROM session s WHERE s.userId = u.id AND s.expiresAt > ?) as active_sessions,
+            (SELECT tf.lockedUntil FROM twoFactor tf WHERE tf.userId = u.id LIMIT 1) as two_factor_locked_until,
+            (SELECT COUNT(*) FROM correspondence cp WHERE cp.penpal_user_id = u.id AND COALESCE(cp.is_active, 1) = 1) as active_penpal_matches
+          FROM user u
+          ORDER BY u.createdAt DESC;
+        `).bind(nowMs).all();
 
-        return new Response(JSON.stringify({ users: results || [] }), { status: 200, headers: corsHeaders });
+        const mapped = (results || []).map((r: any) => {
+          const tfLockedUntil = typeof r.two_factor_locked_until === 'number' ? r.two_factor_locked_until : null;
+          const isLocked = tfLockedUntil !== null && tfLockedUntil > nowMs ? 1 : 0;
+          return {
+            id: r.id,
+            name: r.name || r.email,
+            email: r.email,
+            role: r.role,
+            status: r.status || 'active',
+            created_at: r.createdAt ? new Date(Number(r.createdAt)).toISOString() : new Date().toISOString(),
+            last_login: r.lastLogin ? new Date(Number(r.lastLogin)).toISOString() : null,
+            invite_expires_at: r.inviteExpiresAt ? new Date(Number(r.inviteExpiresAt)).toISOString() : null,
+            is_pending_invite: r.inviteToken && Number(r.account_count || 0) === 0 ? 1 : 0,
+            failed_attempts: 0,
+            locked_until: isLocked && tfLockedUntil ? new Date(tfLockedUntil).toISOString() : null,
+            is_locked: isLocked,
+            two_factor_enabled: Boolean(r.two_factor_enabled),
+            passkey_count: Number(r.passkey_count || 0),
+            has_google: Number(r.has_google || 0) > 0,
+            active_sessions: Number(r.active_sessions || 0),
+            active_penpal_matches: Number(r.active_penpal_matches || 0)
+          };
+        });
+
+        return new Response(JSON.stringify({ users: mapped }), { status: 200, headers: corsHeaders });
+      }
+
+      // 6h2. Admin: Paginated Normalized Relational Entity Inspector (Repeats, Counts & Rows — Admin strictly required)
+      if (path.startsWith('/api/admin/entities/') && method === 'GET') {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        const rawTable = decodeURIComponent(path.slice('/api/admin/entities/'.length)).trim().toLowerCase();
+        if (!rawTable || rawTable.includes('/') || !isAllowedEntityTable(rawTable)) {
+          return new Response(JSON.stringify({ error: 'Invalid or unsupported entity table specified' }), { status: 400, headers: corsHeaders });
+        }
+
+        const modeParam = url.searchParams.get('mode') === 'rows' ? 'rows' : 'grouped';
+        const groupByParam = url.searchParams.get('groupBy')?.trim() || undefined;
+        const repeatsOnly = url.searchParams.get('repeatsOnly') === 'true' || url.searchParams.get('repeatsOnly') === '1';
+        const searchParam = url.searchParams.get('search') || undefined;
+        const sortByParam = url.searchParams.get('sortBy') === 'label' ? 'label' : 'count';
+        const sortOrderParam = url.searchParams.get('sortOrder') === 'asc' ? 'asc' : 'desc';
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 25, 1, 100);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+
+        const inspection = await inspectAdminEntityTable(env.DB, {
+          table: rawTable,
+          mode: modeParam,
+          groupBy: groupByParam,
+          repeatsOnly,
+          search: searchParam,
+          sortBy: sortByParam,
+          sortOrder: sortOrderParam,
+          limit,
+          offset
+        });
+
+        return new Response(JSON.stringify(inspection), { status: 200, headers: corsHeaders });
+      }
+
+      // 6h. Admin: Get Audit Logs (Admin role strictly required)
+      if (path === '/api/admin/audit-logs' && method === 'GET') {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 500);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+        const actionFilter = url.searchParams.get('action');
+
+        let query = 'SELECT id, actor_id, actor_email, action, target_id, metadata, ip_address, created_at FROM audit_logs';
+        let countQuery = 'SELECT COUNT(*) as total FROM audit_logs';
+        const params: any[] = [];
+
+        if (actionFilter) {
+          query += ' WHERE action = ?';
+          countQuery += ' WHERE action = ?';
+          params.push(actionFilter);
+        }
+
+        query += ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;';
+        params.push(limit, offset);
+
+        const logsRes = await env.DB.prepare(query).bind(...params).all();
+        const countRes = await env.DB.prepare(countQuery).bind(...(actionFilter ? [actionFilter] : [])).first<{ total: number }>();
+        const actionsRes = await env.DB.prepare('SELECT DISTINCT action FROM audit_logs ORDER BY action ASC;').all<{ action: string }>();
+        const availableActions = (actionsRes.results || [])
+          .map(r => r.action)
+          .filter((a): a is string => typeof a === 'string' && a.length > 0);
+
+        return new Response(JSON.stringify({
+          logs: logsRes.results || [],
+          total: countRes?.total || 0,
+          limit,
+          offset,
+          availableActions
+        }), { status: 200, headers: corsHeaders });
       }
 
       // 6b. Admin: Update User Role (Promote / Demote)
@@ -509,31 +951,39 @@ export default {
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/role', '');
-        const body: any = await request.json();
-        const { role: newRole } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { role: newRole } = body || {};
 
-        if (!['admin', 'analyst', 'viewer'].includes(newRole)) {
-          return new Response(JSON.stringify({ error: 'Invalid role specified. Must be admin, analyst, or viewer.' }), { status: 400, headers: corsHeaders });
+        if (!isValidRole(newRole)) {
+          return new Response(JSON.stringify({ error: 'Invalid role specified. Must be admin, analyst, penpal_coordinator, viewer, or penpal.' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
+        // Promoting to admin or demoting an admin requires recent step-up authentication
+        if (newRole === 'admin' || targetUser.role === 'admin') {
+          const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
+
         // Prevent demoting the last active administrator
         if (targetUser.role === 'admin' && newRole !== 'admin') {
-          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
+          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM user WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
           if ((adminCountRes?.count ?? 0) <= 1) {
             return new Response(JSON.stringify({ error: 'Cannot demote the only remaining active administrator.' }), { status: 400, headers: corsHeaders });
           }
         }
 
-        await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(newRole, userId).run();
+        await env.DB.prepare('UPDATE user SET role = ?, updatedAt = ? WHERE id = ?').bind(newRole, Date.now(), userId).run();
+        await revokeAllUserSessions(env.DB, userId);
+        await recordAuditLog(env.DB, authUser, 'ROLE_CHANGED', userId, { field: 'role', before: targetUser.role, after: newRole, previousRole: targetUser.role, newRole }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          user: { id: userId, email: targetUser.email, role: newRole } 
+        return new Response(JSON.stringify({
+          success: true,
+          user: { id: userId, email: targetUser.email, role: newRole }
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -544,210 +994,234 @@ export default {
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/status', '');
-        const body: any = await request.json();
-        const { status: newStatus } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { status: newStatus } = body || {};
 
         if (!['active', 'suspended'].includes(newStatus)) {
           return new Response(JSON.stringify({ error: 'Invalid status specified. Must be active or suspended.' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role, status FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        // Guard: Admin cannot suspend their own account
+        if (targetUser.role === 'admin') {
+          const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
+
         if (targetUser.id === authUser.id && newStatus === 'suspended') {
           return new Response(JSON.stringify({ error: 'You cannot suspend your own administrator account.' }), { status: 400, headers: corsHeaders });
         }
 
-        // Guard: Cannot suspend the last active administrator
         if (targetUser.role === 'admin' && newStatus === 'suspended') {
-          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
+          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM user WHERE role = 'admin' AND COALESCE(status, 'active') = 'active'").first<{ count: number }>();
           if ((adminCountRes?.count ?? 0) <= 1) {
             return new Response(JSON.stringify({ error: 'Cannot suspend the only remaining active administrator.' }), { status: 400, headers: corsHeaders });
           }
         }
 
-        await env.DB.prepare('UPDATE users SET status = ? WHERE id = ?').bind(newStatus, userId).run();
+        let autoEndedMatches = 0;
+        if (newStatus === 'suspended') {
+          // Immediately revoke any unused invite/reset link so a suspended user cannot self-reactivate
+          await env.DB.prepare(
+            'UPDATE user SET status = ?, inviteToken = NULL, inviteExpiresAt = NULL, updatedAt = ? WHERE id = ?'
+          ).bind(newStatus, Date.now(), userId).run();
+          // Automatically deactivate any active penpal assignments linked to the suspended user
+          autoEndedMatches = await autoEndPenpalAssignments(env.DB, authUser, targetUser, 'user_suspended', request);
+        } else {
+          await env.DB.prepare('UPDATE user SET status = ?, updatedAt = ? WHERE id = ?').bind(newStatus, Date.now(), userId).run();
+        }
+        await revokeAllUserSessions(env.DB, userId);
+        await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, { field: 'status', before: targetUser.status, after: newStatus, previousStatus: targetUser.status, newStatus, autoEndedMatches }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          user: { id: userId, email: targetUser.email, status: newStatus } 
+        return new Response(JSON.stringify({
+          success: true,
+          autoEndedMatches,
+          user: { id: userId, email: targetUser.email, status: newStatus }
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6d. Admin: Unlock Rate-Limited / Brute-Force Locked Account
+      // 6d. Admin: Unlock Rate-Limited / 2FA-Locked Account
       if (path.startsWith('/api/admin/users/') && path.endsWith('/unlock') && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
 
         const userId = path.split('/api/admin/users/')[1].replace('/unlock', '');
-        const targetUser: any = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        await env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)').bind(targetUser.email).run();
+        // Reset user's 2FA lockout and clear only sign-in / 2FA / step-up rate-limit buckets (never wipe unrelated global buckets)
+        await env.DB.batch([
+          env.DB.prepare('UPDATE twoFactor SET failedVerificationCount = 0, lockedUntil = NULL WHERE userId = ?').bind(userId),
+          env.DB.prepare("DELETE FROM rateLimit WHERE key LIKE '%/sign-in/%' OR key LIKE '%/two-factor/%' OR key LIKE ?").bind(`step-up|%|${userId}`)
+        ]);
+        await recordAuditLog(env.DB, authUser, 'ACCOUNT_UNLOCKED', userId, { email: targetUser.email, scopedRateLimitClear: true }, request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          message: `Account for ${targetUser.email} has been unlocked.` 
+        return new Response(JSON.stringify({
+          success: true,
+          message: `Account for ${targetUser.email} has been unlocked.`
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6e. Admin: Re-issue / Reset Activation or Password Link
+      // 6e. Admin: Re-issue / Reset Activation or Password Link (Step-Up Required)
       if (path.startsWith('/api/admin/users/') && path.endsWith('/reset-invite') && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
 
         const userId = path.split('/api/admin/users/')[1].replace('/reset-invite', '');
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
         const inviteToken = 'inv_' + crypto.randomUUID().replace(/-/g, '');
-        const expiresAt = new Date(Date.now() + 7 * 86400000).toISOString();
+        const inviteTokenHash = await sha256Hex(inviteToken);
+        const nowMs = Date.now();
+        const expiresMs = nowMs + 7 * 86400000;
+        const expiresAt = new Date(expiresMs).toISOString();
 
         await env.DB.batch([
-          env.DB.prepare('UPDATE users SET password_hash = ?, invite_token = ?, invite_expires_at = ? WHERE id = ?')
-            .bind('PENDING_ACTIVATION', inviteToken, expiresAt, userId),
-          env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)')
-            .bind(targetUser.email)
+          env.DB.prepare('UPDATE user SET inviteToken = ?, inviteExpiresAt = ?, updatedAt = ? WHERE id = ?')
+            .bind(inviteTokenHash, expiresMs, nowMs, userId),
+          // Revoke all login methods (password, OAuth accounts, passkeys) and active sessions on invite reset
+          env.DB.prepare('DELETE FROM account WHERE userId = ?').bind(userId),
+          env.DB.prepare('DELETE FROM passkey WHERE userId = ?').bind(userId),
+          env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(userId)
         ]);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          inviteToken, 
-          email: targetUser.email, 
-          role: targetUser.role, 
-          expiresAt 
+        await recordAuditLog(env.DB, authUser, 'INVITE_RESET', userId, { email: targetUser.email, role: targetUser.role, expiresAt }, request);
+
+        return new Response(JSON.stringify({
+          success: true,
+          inviteToken,
+          email: targetUser.email,
+          role: targetUser.role,
+          expiresAt
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6f. Admin: Direct Manual Password Reset
+      // 6f. Admin: Direct Manual Password Reset (Step-Up Required)
       if (path.startsWith('/api/admin/users/') && path.endsWith('/password') && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
 
         const userId = path.split('/api/admin/users/')[1].replace('/password', '');
-        const body: any = await request.json();
-        const { password } = body;
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const { password } = body || {};
 
-        if (!password || password.length < 8) {
+        if (typeof password !== 'string' || password.length < 8) {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        const salt = generateSalt();
-        const passwordHash = await hashPassword(password, salt);
+        const nowMs = Date.now();
+        const passwordHash = await hashPasswordPbkdf2(password);
+        const existingCred = await env.DB.prepare(
+          "SELECT id FROM account WHERE userId = ? AND providerId = 'credential' LIMIT 1"
+        ).bind(userId).first<{ id: string }>();
 
-        await env.DB.batch([
-          env.DB.prepare('UPDATE users SET password_hash = ?, salt = ?, invite_token = NULL, invite_expires_at = NULL WHERE id = ?')
-            .bind(passwordHash, salt, userId),
-          env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)')
-            .bind(targetUser.email)
-        ]);
+        const resetBatch: D1PreparedStatement[] = [
+          env.DB.prepare('UPDATE user SET inviteToken = NULL, inviteExpiresAt = NULL, updatedAt = ? WHERE id = ?').bind(nowMs, userId),
+          env.DB.prepare('DELETE FROM session WHERE userId = ?').bind(userId)
+        ];
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          message: `Password successfully updated for ${targetUser.email}.` 
+        if (existingCred?.id) {
+          resetBatch.push(
+            env.DB.prepare('UPDATE account SET password = ?, updatedAt = ? WHERE id = ?').bind(passwordHash, nowMs, existingCred.id)
+          );
+        } else {
+          resetBatch.push(
+            env.DB.prepare(
+              `INSERT INTO account (id, accountId, providerId, userId, password, createdAt, updatedAt)
+               VALUES (?, ?, 'credential', ?, ?, ?, ?)`
+            ).bind(`acc_${crypto.randomUUID()}`, userId, userId, passwordHash, nowMs, nowMs)
+          );
+        }
+
+        await env.DB.batch(resetBatch);
+        await recordAuditLog(env.DB, authUser, 'PASSWORD_RESET', userId, { email: targetUser.email }, request);
+
+        return new Response(JSON.stringify({
+          success: true,
+          message: `Password successfully updated for ${targetUser.email}.`
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 6g. Admin: Permanently Delete User
+      // 6g. Admin: Permanently Delete User (Step-Up Required)
       if (path.startsWith('/api/admin/users/') && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
         }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
 
         const userId = path.split('/api/admin/users/')[1];
         if (!userId) {
           return new Response(JSON.stringify({ error: 'User ID is required' }), { status: 400, headers: corsHeaders });
         }
 
-        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM users WHERE id = ?').bind(userId).first();
+        const targetUser: any = await env.DB.prepare('SELECT id, email, role FROM user WHERE id = ?').bind(userId).first();
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
         }
 
-        // Prevent admin from deleting their own account
         if (targetUser.id === authUser.id) {
           return new Response(JSON.stringify({ error: 'You cannot delete your own account.' }), { status: 400, headers: corsHeaders });
         }
 
-        // Prevent deleting the last administrator
         if (targetUser.role === 'admin') {
-          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM users WHERE role = 'admin'").first<{ count: number }>();
+          const adminCountRes = await env.DB.prepare("SELECT COUNT(*) as count FROM user WHERE role = 'admin'").first<{ count: number }>();
           if ((adminCountRes?.count ?? 0) <= 1) {
             return new Response(JSON.stringify({ error: 'Cannot delete the only remaining administrator.' }), { status: 400, headers: corsHeaders });
           }
         }
 
-        await env.DB.batch([
-          env.DB.prepare('DELETE FROM users WHERE id = ?').bind(userId),
-          env.DB.prepare('DELETE FROM failed_logins WHERE LOWER(identifier) = LOWER(?)').bind(targetUser.email)
-        ]);
+        // Auto-end any active penpal matches BEFORE deleting user (ON DELETE SET NULL would clear penpal_user_id)
+        const autoEndedMatches = await autoEndPenpalAssignments(env.DB, authUser, targetUser, 'user_deleted', request);
 
-        return new Response(JSON.stringify({ 
-          success: true, 
-          message: `User ${targetUser.email} has been permanently deleted.` 
+        await env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId).run();
+        await recordAuditLog(env.DB, authUser, 'USER_DELETED', userId, { email: targetUser.email, role: targetUser.role, autoEndedMatches }, request);
+
+        return new Response(JSON.stringify({
+          success: true,
+          autoEndedMatches,
+          message: `User ${targetUser.email} has been permanently deleted.`
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 7. Dynamic Records: Get All or by Category (Viewer+)
+      // 7. Dynamic Records: Get Raw Staging Snapshots (Analyst+ only, bounded pagination)
       if (path === '/api/records' && method === 'GET') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Raw staging records require analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
         const category = url.searchParams.get('category');
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 500);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+
         let query = 'SELECT id, category, data_json as dataJson, created_at as createdAt, updated_at as updatedAt FROM dynamic_records';
         let stmt;
 
         if (category) {
-          query += ' WHERE category = ? ORDER BY created_at DESC;';
-          stmt = env.DB.prepare(query).bind(category);
+          query += ' WHERE category = ? ORDER BY created_at DESC LIMIT ? OFFSET ?;';
+          stmt = env.DB.prepare(query).bind(category, limit, offset);
         } else {
-          query += ' ORDER BY created_at DESC;';
-          stmt = env.DB.prepare(query);
-        }
-
-        const { results } = await stmt.all();
-        return new Response(JSON.stringify(results), { status: 200, headers: corsHeaders });
-      }
-
-      // 8. Detainees: Get Normalized Detainees list with latest detention summary (Viewer+)
-      if (path === '/api/detainees' && method === 'GET') {
-        const limitParam = url.searchParams.get('limit');
-        const limit = limitParam ? Math.min(parseInt(limitParam, 10), 10000) : 10000;
-        const offset = parseInt(url.searchParams.get('offset') || '0', 10);
-        const search = url.searchParams.get('search')?.toLowerCase().trim();
-
-        let query = `
-          SELECT 
-            d.id, d.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
-            dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.delivering_agency,
-            (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) as charge_count,
-            (SELECT GROUP_CONCAT(c.charge_description, '; ') FROM charges c WHERE c.detention_id = dt.id) as charges_summary,
-            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id LIMIT 1) as penpal
-          FROM detainees d
-          LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
-            SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
-          )
-        `;
-
-        let stmt;
-        if (search) {
-          query += ` WHERE LOWER(d.name) LIKE ? OR d.jacket_number LIKE ? OR d.ice_case_number LIKE ? OR LOWER(d.country) LIKE ?`;
-          query += ` ORDER BY d.created_at DESC LIMIT ? OFFSET ?;`;
-          stmt = env.DB.prepare(query).bind(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, limit, offset);
-        } else {
-          query += ` ORDER BY d.created_at DESC LIMIT ? OFFSET ?;`;
+          query += ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;';
           stmt = env.DB.prepare(query).bind(limit, offset);
         }
 
@@ -755,11 +1229,341 @@ export default {
         return new Response(JSON.stringify(results), { status: 200, headers: corsHeaders });
       }
 
-      // 9. Detainees: Master-Detail by ID (Viewer+)
+      // 7b. Imported Spreadsheet Staging Categories Breakdown (Viewer+ — blocked for penpal)
+      // Only returns categories currently present in dynamic_records staging.
+      if (path === '/api/records/categories' && method === 'GET') {
+        if (authUser.role === 'penpal') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal accounts cannot access dataset categories' }), { status: 403, headers: corsHeaders });
+        }
+        const query = `
+          SELECT 
+            dr.category,
+            COUNT(dr.id) as stagingCount,
+            COALESCE(dt_counts.detention_count, 0) as detentionCount
+          FROM dynamic_records dr
+          LEFT JOIN (
+            SELECT category, COUNT(*) as detention_count 
+            FROM detentions 
+            WHERE category IS NOT NULL 
+            GROUP BY category
+          ) dt_counts ON dr.category = dt_counts.category
+          WHERE dr.category IS NOT NULL
+          GROUP BY dr.category
+          ORDER BY dr.category ASC;
+        `;
+        const { results } = await env.DB.prepare(query).all();
+        const mapped = (results || []).map((r: any) => ({
+          category: r.category,
+          stagingCount: Number(r.stagingCount || 0),
+          detentionCount: Number(r.detentionCount || 0)
+        }));
+        return new Response(JSON.stringify(mapped), { status: 200, headers: corsHeaders });
+      }
+
+      // 8. Detainees: Get Normalized Detainees list with latest detention summary
+      // - `penpal`: strictly scoped server-side to detainees with an active or former match for authUser.id
+      // - `viewer` / `penpal_coordinator` / `analyst` / `admin`: full roster with optional custody & penpal filters
+      if (path === '/api/detainees' && method === 'GET') {
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 1000);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+        const search = url.searchParams.get('search')?.toLowerCase().trim();
+        const sortBy = url.searchParams.get('sortBy');
+        const sortOrder = url.searchParams.get('sortOrder')?.toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+        const matchStatus = (url.searchParams.get('matchStatus') || 'all').toLowerCase().trim();
+        const custodyFilter = (url.searchParams.get('custody') || 'all').toLowerCase().trim();
+        const penpalFilter = (url.searchParams.get('penpalFilter') || 'all').toLowerCase().trim();
+        const penpalUserIdFilter = url.searchParams.get('penpalUserId')?.trim() || '';
+        const isPenpalRole = authUser.role === 'penpal';
+
+        const today = new Date().toISOString().split('T')[0];
+
+        const validSortColumns: Record<string, string> = {
+          name: 'd.name',
+          jacket_number: 'd.jacket_number',
+          ice_case_number: 'd.ice_case_number',
+          country: 'd.country',
+          age: 'd.age',
+          race: 'd.race',
+          sex: 'd.sex',
+          book_date_gcj: 'dt.book_date_gcj',
+          departure_date: `CASE WHEN dt.departure_date IS NULL OR TRIM(dt.departure_date) = '' OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current') THEN '9999-12-31' ELSE dt.departure_date END`,
+          days_in_gcj: 'days_in_gcj',
+          cell: 'dt.cell',
+          days_prior_facility: 'dt.days_prior_facility',
+          came_from: 'f_from.name',
+          sent_to: 'f_to.name',
+          delivering_agency: 'a.name',
+          stay_count: 'stay_count',
+          charges: 'charges_summary',
+          judge_ordered: 'judge_ordered',
+          decision_date: 'decision_date',
+          day_wait: 'day_wait',
+          habeas_notes: 'habeas_notes',
+          penpal: 'penpal',
+          loc_note: 'loc_note',
+          created_at: 'd.created_at'
+        };
+
+        const sortCol = sortBy && Object.prototype.hasOwnProperty.call(validSortColumns, sortBy)
+          ? validSortColumns[sortBy]
+          : 'd.created_at';
+
+        const fromJoins = `
+          FROM detainees d
+          LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
+            SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
+          )
+          LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
+        `;
+
+        const selectParams: any[] = [today];
+        const penpalSelectExtra = isPenpalRole
+          ? `,
+            EXISTS (SELECT 1 FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? AND COALESCE(cp_me.is_active, 1) = 1) as my_match_active,
+            (SELECT cp_me.assigned_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_assigned_at,
+            (SELECT cp_me.ended_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_ended_at`
+          : '';
+        if (isPenpalRole) {
+          selectParams.push(authUser.id, authUser.id, authUser.id);
+        }
+
+        let query = `
+          SELECT 
+            d.id, d.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
+            dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
+            f_from.name as came_from, f_to.name as sent_to, f_to.name as sent_to_note,
+            a.name as delivering_agency,
+            (SELECT COUNT(*) FROM detentions d2 WHERE d2.detainee_id = d.id) as stay_count,
+            CASE
+              WHEN dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+              THEN CAST(
+                MAX(0, julianday(
+                  CASE
+                    WHEN dt.departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                    THEN substr(dt.departure_date, 1, 10)
+                    ELSE ?
+                  END
+                ) - julianday(substr(dt.book_date_gcj, 1, 10)))
+                AS INTEGER
+              )
+              ELSE NULL
+            END as days_in_gcj,
+            (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) as charge_count,
+            (SELECT GROUP_CONCAT(c.charge_description, '; ') FROM charges c WHERE c.detention_id = dt.id) as charges_summary,
+            (SELECT judge_ordered FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) as judge_ordered,
+            (SELECT decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) as decision_date,
+            CASE
+              WHEN dt.departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+               AND (SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+              THEN CAST(
+                MAX(0, julianday(substr(dt.departure_date, 1, 10)) - julianday(substr((SELECT lp.decision_date FROM legal_proceedings lp WHERE lp.detention_id = dt.id LIMIT 1), 1, 10)))
+                AS INTEGER
+              )
+              ELSE NULL
+            END as day_wait,
+            (SELECT h.notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL LIMIT 1) as habeas_notes,
+            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY cp.id DESC LIMIT 1) as penpal,
+            (SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_user_id,
+            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
+            (SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count${penpalSelectExtra}
+          ${fromJoins}
+        `;
+
+        const whereParts: string[] = [];
+        const whereParams: any[] = [];
+
+        // Mandatory server-side row scoping for `penpal` accounts
+        if (isPenpalRole) {
+          if (matchStatus === 'active') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 1)`);
+            whereParams.push(authUser.id);
+          } else if (matchStatus === 'former') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 0) AND NOT EXISTS (SELECT 1 FROM correspondence cp_scope2 WHERE cp_scope2.detainee_id = d.id AND cp_scope2.penpal_user_id = ? AND COALESCE(cp_scope2.is_active, 1) = 1)`);
+            whereParams.push(authUser.id, authUser.id);
+          } else {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ?)`);
+            whereParams.push(authUser.id);
+          }
+        } else {
+          // Optional roster filters for coordinators / analysts / admins / viewers
+          if (custodyFilter === 'active') {
+            whereParts.push(`(dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL})`);
+            whereParams.push(today, today);
+          } else if (custodyFilter === 'released') {
+            whereParts.push(`(dt.id IS NOT NULL AND NOT ${ACTIVE_CUSTODY_DETENTION_SQL})`);
+            whereParams.push(today, today);
+          }
+
+          if (penpalFilter === 'unassigned') {
+            whereParts.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+          } else if (penpalFilter === 'assigned') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+          } else if (penpalFilter === 'linked') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id IS NOT NULL)`);
+          } else if (penpalFilter === 'unlinked') {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} AND cp.penpal_user_id IS NULL)`);
+          }
+
+          if (penpalUserIdFilter) {
+            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
+            whereParams.push(penpalUserIdFilter);
+          }
+        }
+
+        if (search) {
+          const likePattern = `%${search}%`;
+          const clauses = [
+            `LOWER(COALESCE(d.name, '')) LIKE ?`,
+            `LOWER(COALESCE(d.jacket_number, '')) LIKE ?`,
+            `LOWER(COALESCE(d.ice_case_number, '')) LIKE ?`,
+            `LOWER(COALESCE(d.country, '')) LIKE ?`,
+            `LOWER(COALESCE(d.age, '')) LIKE ?`,
+            `LOWER(COALESCE(d.race, '')) LIKE ?`,
+            `LOWER(COALESCE(d.sex, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.book_date_gcj, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.departure_date, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.cell, '')) LIKE ?`,
+            `CAST(COALESCE(dt.days_prior_facility, '') AS TEXT) LIKE ?`,
+            `LOWER(COALESCE(f_from.name, '')) LIKE ?`,
+            `LOWER(COALESCE(f_to.name, '')) LIKE ?`,
+            `LOWER(COALESCE(a.name, '')) LIKE ?`,
+            `EXISTS (SELECT 1 FROM charges c WHERE c.detention_id = dt.id AND LOWER(COALESCE(c.charge_description, '')) LIKE ?)`,
+            `EXISTS (SELECT 1 FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND (LOWER(COALESCE(lp.judge_ordered, '')) LIKE ? OR LOWER(COALESCE(lp.decision_date, '')) LIKE ? OR LOWER(COALESCE(h.notes, '')) LIKE ?))`,
+            `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
+          ];
+          for (let i = 0; i < 20; i++) whereParams.push(likePattern);
+
+          // Also match displayed "In Custody" label when user searches for "in custody" / "custody"
+          if ('in custody'.includes(search)) {
+            clauses.push(`(dt.departure_date IS NULL OR TRIM(dt.departure_date) = '' OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current'))`);
+          }
+
+          whereParts.push(`(${clauses.join(' OR ')})`);
+        }
+
+        const whereSql = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '';
+
+        const countQuery = whereParts.length > 0
+          ? `SELECT COUNT(*) as total ${fromJoins} ${whereSql};`
+          : `SELECT COUNT(*) as total FROM detainees d;`;
+        const countStmt = whereParts.length > 0
+          ? env.DB.prepare(countQuery).bind(...whereParams)
+          : env.DB.prepare(countQuery);
+        const countRes = await countStmt.first<{ total: number }>();
+        const total = countRes?.total || 0;
+
+        const secondaryOrder = sortBy === 'departure_date' ? 'days_in_gcj DESC, d.created_at DESC' : 'd.created_at DESC';
+        query += `${whereSql} ORDER BY ${sortCol} ${sortOrder}, ${secondaryOrder} LIMIT ? OFFSET ?;`;
+        const stmt = env.DB.prepare(query).bind(...selectParams, ...whereParams, limit, offset);
+
+        const { results } = await stmt.all();
+        return new Response(JSON.stringify({ results, total }), { status: 200, headers: corsHeaders });
+      }
+
+      // 8b. Detainees: Log Correspondence Note (Active matched penpal, or penpal_coordinator / analyst / admin)
+      if (path.startsWith('/api/detainees/') && path.endsWith('/correspondence-notes') && method === 'POST') {
+        if (authUser.role === 'viewer') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Viewers cannot log correspondence notes' }), { status: 403, headers: corsHeaders });
+        }
+
+        const detaineeId = path.slice('/api/detainees/'.length, -'/correspondence-notes'.length);
+        if (!detaineeId || detaineeId.includes('/')) {
+          return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const existingDetainee = await env.DB.prepare('SELECT id, name FROM detainees WHERE id = ?').bind(detaineeId).first<{ id: string; name: string | null }>();
+        if (!existingDetainee) {
+          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        let linkedCorrId: number | null = null;
+        if (authUser.role === 'penpal') {
+          const activeMatch = await env.DB.prepare(
+            'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          ).bind(detaineeId, authUser.id).first<{ id: number }>();
+
+          if (!activeMatch) {
+            const anyMatch = await env.DB.prepare(
+              'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? LIMIT 1'
+            ).bind(detaineeId, authUser.id).first<{ id: number }>();
+            if (!anyMatch) {
+              return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+            }
+            return new Response(
+              JSON.stringify({ error: 'Forbidden: Correspondence notes can only be logged on your active penpal matches.' }),
+              { status: 403, headers: corsHeaders }
+            );
+          }
+          linkedCorrId = activeMatch.id;
+        } else if (canManagePenpals(authUser.role)) {
+          const activeCorr = await env.DB.prepare(
+            'SELECT id FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          ).bind(detaineeId).first<{ id: number }>();
+          linkedCorrId = activeCorr?.id ?? null;
+        } else {
+          return new Response(JSON.stringify({ error: 'Forbidden: Insufficient permissions to log correspondence notes' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const rawNote = typeof body?.note === 'string' ? body.note.trim() : '';
+        if (!rawNote) {
+          return new Response(JSON.stringify({ error: 'Note text is required' }), { status: 400, headers: corsHeaders });
+        }
+        if (rawNote.length > 2000) {
+          return new Response(JSON.stringify({ error: 'Note must be 2000 characters or fewer' }), { status: 400, headers: corsHeaders });
+        }
+
+        const inserted = await env.DB.prepare(
+          `INSERT INTO correspondence_notes (detainee_id, correspondence_id, author_user_id, author_email, author_name, note)
+           VALUES (?, ?, ?, ?, ?, ?)
+           RETURNING id, detainee_id, correspondence_id, author_user_id, author_email, author_name, note, created_at`
+        ).bind(
+          detaineeId,
+          linkedCorrId,
+          authUser.id,
+          authUser.email,
+          authUser.name || authUser.email,
+          rawNote
+        ).first<any>();
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'CORRESPONDENCE_NOTE_ADDED',
+          detaineeId,
+          {
+            noteId: inserted?.id ?? null,
+            correspondenceId: linkedCorrId,
+            authorRole: authUser.role,
+            notePreview: rawNote.slice(0, 120)
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({ success: true, note: inserted }), { status: 201, headers: corsHeaders });
+      }
+
+      // 9. Detainees: Master-Detail by ID (All roles; `penpal` strictly scoped to active/former matches)
       if (path.startsWith('/api/detainees/') && method === 'GET') {
         const detaineeId = path.split('/api/detainees/')[1];
-        if (!detaineeId) {
+        if (!detaineeId || detaineeId.includes('/')) {
           return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        let hasActivePenpalMatch = false;
+        if (authUser.role === 'penpal') {
+          const matchRow = await env.DB.prepare(
+            `SELECT MAX(CASE WHEN COALESCE(is_active, 1) = 1 THEN 1 ELSE 0 END) as has_active, COUNT(*) as match_count
+             FROM correspondence
+             WHERE detainee_id = ? AND penpal_user_id = ?`
+          ).bind(detaineeId, authUser.id).first<{ has_active: number | null; match_count: number }>();
+
+          if (!matchRow || Number(matchRow.match_count || 0) === 0) {
+            return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+          }
+          hasActivePenpalMatch = Number(matchRow.has_active || 0) === 1;
         }
 
         const detainee = await env.DB.prepare(
@@ -770,9 +1574,21 @@ export default {
           return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
         }
 
-        const detentions = (await env.DB.prepare(
-          'SELECT * FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC'
-        ).bind(detaineeId).all()).results || [];
+        const detentions = (await env.DB.prepare(`
+          SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+                 dt.days_prior_facility,
+                 f_from.name AS came_from,
+                 f_to.name AS sent_to,
+                 f_to.name AS sent_to_note,
+                 a.name AS delivering_agency,
+                 dt.created_at
+          FROM detentions dt
+          LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          WHERE dt.detainee_id = ?
+          ORDER BY dt.book_date_gcj DESC
+        `).bind(detaineeId).all()).results || [];
 
         const detentionIds = detentions.map((d: any) => d.id);
         let charges: any[] = [];
@@ -785,36 +1601,118 @@ export default {
           ).bind(...detentionIds).all()).results || [];
 
           legalProceedings = (await env.DB.prepare(
-            `SELECT * FROM legal_proceedings WHERE detention_id IN (${placeholders})`
+            `SELECT lp.*, h.notes AS notes
+             FROM legal_proceedings lp
+             LEFT JOIN habeas h ON h.id = lp.habeus_id
+             WHERE lp.detention_id IN (${placeholders})`
           ).bind(...detentionIds).all()).results || [];
         }
 
-        const correspondence = (await env.DB.prepare(
-          'SELECT * FROM correspondence WHERE detainee_id = ?'
-        ).bind(detaineeId).all()).results || [];
+        const correspondence = (await env.DB.prepare(`
+          SELECT c.*, u.name AS penpal_user_name, u.email AS penpal_user_email
+          FROM correspondence c
+          LEFT JOIN user u ON u.id = c.penpal_user_id
+          WHERE c.detainee_id = ?
+          ORDER BY COALESCE(c.is_active, 1) DESC, c.id DESC
+        `).bind(detaineeId).all()).results || [];
+
+        const correspondenceNotes = (await env.DB.prepare(`
+          SELECT id, detainee_id, correspondence_id, author_user_id, author_email, author_name, note, created_at
+          FROM correspondence_notes
+          WHERE detainee_id = ?
+          ORDER BY created_at DESC, id DESC
+        `).bind(detaineeId).all()).results || [];
+
+        const canAddCorrespondenceNote = authUser.role === 'penpal'
+          ? hasActivePenpalMatch
+          : canManagePenpals(authUser.role);
 
         return new Response(JSON.stringify({
           detainee,
           detentions,
           charges,
           legalProceedings,
-          correspondence
+          correspondence,
+          correspondenceNotes,
+          canAddCorrespondenceNote,
+          hasActivePenpalMatch
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 9b. Detainees: Update Detainee & Detention In-Place (Analyst+)
+      // 9b. Detainees: Update Detainee & Detention In-Place (Analyst+ full edit; penpal_coordinator correspondence-only)
       if (path.startsWith('/api/detainees/') && (method === 'PATCH' || method === 'PUT')) {
-        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Editing detainee records requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Editing detainee records requires coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
         const detaineeId = path.split('/api/detainees/')[1];
-        if (!detaineeId) {
+        if (!detaineeId || detaineeId.includes('/')) {
           return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        if (authUser.role === 'penpal_coordinator') {
+          const submittedKeys = Object.keys(body || {}).filter(k => body[k] !== undefined);
+          const forbiddenKeys = submittedKeys.filter(k => !PENPAL_COORDINATOR_EDITABLE_FIELDS.has(k));
+          if (forbiddenKeys.length > 0) {
+            return new Response(
+              JSON.stringify({
+                error: `Forbidden: Penpal coordinators can only edit correspondence fields (penpal, penpal_user_id, loc_note). Disallowed fields: ${forbiddenKeys.join(', ')}`
+              }),
+              { status: 403, headers: corsHeaders }
+            );
+          }
+        }
         const statements: D1PreparedStatement[] = [];
+        const changedFields: string[] = [];
+
+        const existingDetainee = await env.DB.prepare('SELECT * FROM detainees WHERE id = ?').bind(detaineeId).first<any>();
+        if (!existingDetainee) {
+          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        let targetDetentionId = body.detention_id;
+        if (targetDetentionId) {
+          const ownedStay = await env.DB.prepare(
+            'SELECT id FROM detentions WHERE id = ? AND detainee_id = ?'
+          ).bind(targetDetentionId, detaineeId).first<{ id: string }>();
+          if (!ownedStay) {
+            return new Response(
+              JSON.stringify({ error: 'Detention record not found for this detainee' }),
+              { status: 404, headers: corsHeaders }
+            );
+          }
+        } else {
+          const latestStay = await env.DB.prepare(
+            'SELECT * FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC, created_at DESC LIMIT 1'
+          ).bind(detaineeId).first<any>();
+          targetDetentionId = latestStay?.id;
+        }
+
+        const existingDetention = targetDetentionId
+          ? await env.DB.prepare(`
+              SELECT dt.id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
+                     f_from.name AS came_from,
+                     f_to.name AS sent_to,
+                     a.name AS delivering_agency
+              FROM detentions dt
+              LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+              LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+              LEFT JOIN agencies a ON a.id = dt.delivering_agency
+              WHERE dt.id = ?
+            `).bind(targetDetentionId).first<any>()
+          : null;
+        const existingCharges = targetDetentionId ? (await env.DB.prepare('SELECT charge_description FROM charges WHERE detention_id = ?').bind(targetDetentionId).all()).results?.map((c: any) => c.charge_description) || [] : [];
+        const existingCorr = await env.DB.prepare(
+          'SELECT id, penpal, penpal_user_id, loc_note, is_active, assigned_at, ended_at FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+        ).bind(detaineeId).first<any>();
+        const existingProc = targetDetentionId
+          ? await env.DB.prepare(
+              'SELECT lp.id, lp.habeus_id, lp.decision_date, lp.judge_ordered, h.notes as habeas_notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = ? LIMIT 1'
+            ).bind(targetDetentionId).first<any>()
+          : null;
+
+        const diffs: { field: string; before: any; after: any }[] = [];
 
         // 1. Detainee profile updates
         const detaineeFields: Record<string, string> = {
@@ -831,8 +1729,20 @@ export default {
         const detaineeParams: any[] = [];
         for (const [key, col] of Object.entries(detaineeFields)) {
           if (body[key] !== undefined) {
+            changedFields.push(key);
+            const rawVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
+            let newVal: string | null = rawVal;
+            if (col === 'country') {
+              newVal = normalizeCountry(rawVal) ?? null;
+            } else if (col === 'ice_case_number') {
+              newVal = normalizeIceCaseNumber(rawVal) ?? null;
+            }
+            const oldVal = existingDetainee[col] ?? null;
+            if (String(oldVal ?? '') !== String(newVal ?? '')) {
+              diffs.push({ field: key, before: oldVal, after: newVal });
+            }
             detaineeUpdates.push(`${col} = ?`);
-            detaineeParams.push(body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null);
+            detaineeParams.push(newVal);
           }
         }
 
@@ -851,38 +1761,56 @@ export default {
           book_date_gcj: 'book_date_gcj',
           departure_date: 'departure_date',
           cell: 'cell',
+          days_prior_facility: 'days_prior_facility',
+          came_from: 'came_from',
+          sent_to: 'sent_to',
           delivering_agency: 'delivering_agency'
         };
 
         const hasDetentionFields = Object.keys(detentionFields).some(k => body[k] !== undefined);
         const hasCharges = body.charges !== undefined;
+        let detentionEdited = false;
 
         if (hasDetentionFields || hasCharges) {
-          // Identify target detention (explicit ID or latest stay)
-          let targetDetentionId = body.detention_id;
-          if (!targetDetentionId) {
-            const latestStay = await env.DB.prepare(
-              'SELECT id FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC, created_at DESC LIMIT 1'
-            ).bind(detaineeId).first<{ id: string }>();
-            targetDetentionId = latestStay?.id;
-          }
-
           if (targetDetentionId) {
             if (hasDetentionFields) {
               const detentionUpdates: string[] = [];
               const detentionParams: any[] = [];
               for (const [key, col] of Object.entries(detentionFields)) {
                 if (body[key] !== undefined) {
+                  changedFields.push(`detention_${key}`);
+                  const rawNewVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
+                  let newVal: string | number | null = rawNewVal;
+                  if ((col === 'book_date_gcj' || col === 'departure_date') && rawNewVal) {
+                    newVal = normalizeDateString(rawNewVal);
+                  } else if (col === 'days_prior_facility') {
+                    newVal = parseOptionalInt(rawNewVal);
+                  } else if (col === 'came_from' || col === 'sent_to') {
+                    newVal = normalizeFacilityName(rawNewVal) ?? null;
+                  } else if (col === 'delivering_agency') {
+                    newVal = normalizeAgencyName(rawNewVal) ?? null;
+                  }
+                  const oldVal = existingDetention ? existingDetention[col] ?? null : null;
+                  if (String(oldVal ?? '') !== String(newVal ?? '')) {
+                    diffs.push({ field: `detention_${key}`, before: oldVal, after: newVal });
+                  }
                   detentionUpdates.push(`${col} = ?`);
-                  detentionParams.push(body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null);
+                  if (col === 'delivering_agency') {
+                    detentionParams.push(await resolveSingleLookupId(env.DB, 'agencies', newVal ? String(newVal) : null));
+                  } else if (col === 'came_from' || col === 'sent_to') {
+                    detentionParams.push(await resolveSingleLookupId(env.DB, 'facilities', newVal ? String(newVal) : null));
+                  } else {
+                    detentionParams.push(newVal);
+                  }
                 }
               }
 
               if (detentionUpdates.length > 0) {
-                detentionParams.push(targetDetentionId);
+                detentionEdited = true;
+                detentionParams.push(targetDetentionId, detaineeId);
                 statements.push(
                   env.DB.prepare(
-                    `UPDATE detentions SET ${detentionUpdates.join(', ')} WHERE id = ?`
+                    `UPDATE detentions SET ${detentionUpdates.join(', ')} WHERE id = ? AND detainee_id = ?`
                   ).bind(...detentionParams)
                 );
               }
@@ -890,13 +1818,20 @@ export default {
 
             // Update charges if provided
             if (hasCharges) {
-              statements.push(
-                env.DB.prepare('DELETE FROM charges WHERE detention_id = ?').bind(targetDetentionId)
-              );
-
+              changedFields.push('charges');
               const rawCharges: string[] = Array.isArray(body.charges)
                 ? body.charges
                 : String(body.charges || '').split(/[;\n]/).map(c => c.trim()).filter(Boolean);
+
+              const oldChargesStr = existingCharges.join('; ');
+              const newChargesStr = rawCharges.join('; ');
+              if (oldChargesStr !== newChargesStr) {
+                diffs.push({ field: 'charges', before: oldChargesStr || null, after: newChargesStr || null });
+              }
+
+              statements.push(
+                env.DB.prepare('DELETE FROM charges WHERE detention_id = ?').bind(targetDetentionId)
+              );
 
               for (const ch of rawCharges) {
                 statements.push(
@@ -907,34 +1842,298 @@ export default {
           }
         }
 
-        // 3. Correspondence (penpal) updates
-        if (body.penpal !== undefined) {
-          const penpalVal = body.penpal !== null && String(body.penpal).trim() !== '' ? String(body.penpal).trim() : null;
-          const existingCorr = await env.DB.prepare(
-            'SELECT id FROM correspondence WHERE detainee_id = ? LIMIT 1'
-          ).bind(detaineeId).first<{ id: number }>();
+        let correspondenceModified = false;
+        // 3. Correspondence (penpal, penpal_user_id & loc_note) updates — preserve old penpal as disabled history when changed/cleared
+        const hasPenpal = body.penpal !== undefined;
+        const hasPenpalUserId = body.penpal_user_id !== undefined;
+        const hasLocNote = body.loc_note !== undefined;
+        if (hasPenpal || hasPenpalUserId || hasLocNote) {
+          correspondenceModified = true;
+          const oldPenpal: string | null = existingCorr?.penpal?.trim() ? String(existingCorr.penpal).trim() : null;
+          const oldPenpalUserId: string | null = existingCorr?.penpal_user_id?.trim() ? String(existingCorr.penpal_user_id).trim() : null;
+          const oldLocNote: string | null = existingCorr?.loc_note?.trim() ? String(existingCorr.loc_note).trim() : null;
 
-          if (existingCorr) {
+          let nextPenpalUserId: string | null = oldPenpalUserId;
+          let resolvedLinkedUserName: string | null = null;
+
+          if (hasPenpalUserId) {
+            const rawUserId = body.penpal_user_id !== null && String(body.penpal_user_id).trim() !== ''
+              ? String(body.penpal_user_id).trim()
+              : null;
+            if (rawUserId) {
+              const targetPenpalUser = await env.DB.prepare(
+                "SELECT id, name, email, role, COALESCE(status, 'active') as status FROM user WHERE id = ?"
+              ).bind(rawUserId).first<{ id: string; name: string | null; email: string; role: string; status: string }>();
+              if (!targetPenpalUser) {
+                return new Response(JSON.stringify({ error: 'Selected penpal user account was not found' }), { status: 400, headers: corsHeaders });
+              }
+              if (targetPenpalUser.status !== 'active') {
+                return new Response(JSON.stringify({ error: 'Cannot assign a suspended user as penpal' }), { status: 400, headers: corsHeaders });
+              }
+              if (targetPenpalUser.role !== 'penpal') {
+                return new Response(JSON.stringify({ error: 'Only accounts with the penpal role can be linked as penpal assignments' }), { status: 400, headers: corsHeaders });
+              }
+              nextPenpalUserId = targetPenpalUser.id;
+              resolvedLinkedUserName = (targetPenpalUser.name && targetPenpalUser.name.trim()) ? targetPenpalUser.name.trim() : targetPenpalUser.email;
+            } else {
+              nextPenpalUserId = null;
+            }
+          }
+
+          let nextPenpal: string | null;
+          if (hasPenpal) {
+            const normalizedIncoming = normalizePenpal(body.penpal) ?? null;
+            if (normalizedIncoming !== null) {
+              nextPenpal = normalizedIncoming;
+              // If caller changed free-text penpal without specifying penpal_user_id, unlink previous user ID if name changed
+              if (!hasPenpalUserId && oldPenpal && normalizedIncoming.toLowerCase() !== oldPenpal.toLowerCase()) {
+                nextPenpalUserId = null;
+              }
+            } else if (hasPenpalUserId && resolvedLinkedUserName) {
+              nextPenpal = resolvedLinkedUserName;
+            } else {
+              nextPenpal = null;
+              if (!hasPenpalUserId) {
+                nextPenpalUserId = null;
+              }
+            }
+          } else if (hasPenpalUserId) {
+            nextPenpal = nextPenpalUserId ? resolvedLinkedUserName : null;
+          } else {
+            nextPenpal = oldPenpal;
+          }
+
+          const nextLocNote: string | null = hasLocNote ? (normalizeLocNote(body.loc_note) ?? null) : oldLocNote;
+
+          if ((hasPenpal || hasPenpalUserId) && String(oldPenpal ?? '') !== String(nextPenpal ?? '')) {
+            changedFields.push('penpal');
+            diffs.push({ field: 'penpal', before: oldPenpal, after: nextPenpal });
+          } else if (hasPenpal) {
+            changedFields.push('penpal');
+          }
+
+          if ((hasPenpalUserId || hasPenpal) && String(oldPenpalUserId ?? '') !== String(nextPenpalUserId ?? '')) {
+            changedFields.push('penpal_user_id');
+            diffs.push({ field: 'penpal_user_id', before: oldPenpalUserId, after: nextPenpalUserId });
+          }
+
+          if (hasLocNote && String(oldLocNote ?? '') !== String(nextLocNote ?? '')) {
+            changedFields.push('loc_note');
+            diffs.push({ field: 'loc_note', before: oldLocNote, after: nextLocNote });
+          } else if (hasLocNote) {
+            changedFields.push('loc_note');
+          }
+
+          const penpalNameChanged =
+            (hasPenpal || hasPenpalUserId) &&
+            oldPenpal !== null &&
+            (nextPenpal === null || oldPenpal.toLowerCase() !== nextPenpal.toLowerCase());
+          const penpalUserRotated =
+            (hasPenpal || hasPenpalUserId) &&
+            oldPenpalUserId !== null &&
+            oldPenpalUserId !== nextPenpalUserId;
+          // If linking an unlinked free-text penpal (oldPenpalUserId === null) to a user account whose name matches or differs,
+          // treat it as rotation only if the person is changing or a previous linked user is being replaced/cleared.
+          const penpalChanged = penpalNameChanged || penpalUserRotated;
+
+          if (penpalChanged) {
+            // Deactivate current penpal row(s) so previous penpal remains preserved as disabled history
             statements.push(
-              env.DB.prepare('UPDATE correspondence SET penpal = ? WHERE detainee_id = ?').bind(penpalVal, detaineeId)
+              env.DB.prepare(
+                'UPDATE correspondence SET is_active = 0, ended_at = CURRENT_TIMESTAMP WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1'
+              ).bind(detaineeId)
             );
-          } else if (penpalVal) {
+            // Insert a new active row if there is a new penpal or a loc_note to carry forward
+            if (nextPenpal !== null || nextPenpalUserId !== null || nextLocNote !== null) {
+              statements.push(
+                env.DB.prepare(
+                  'INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
+                ).bind(detaineeId, nextPenpal, nextPenpalUserId, nextLocNote)
+              );
+            }
+          } else if (existingCorr?.id) {
+            // Same penpal (or activating first penpal on a loc_note-only row, or linking free-text to account, or updating loc_note only)
+            const corrUpdates: string[] = [];
+            const corrParams: any[] = [];
+            if (hasPenpal || hasPenpalUserId) {
+              corrUpdates.push('penpal = ?');
+              corrParams.push(nextPenpal);
+              corrUpdates.push('penpal_user_id = ?');
+              corrParams.push(nextPenpalUserId);
+              if (nextPenpal !== null && oldPenpal === null) {
+                corrUpdates.push('assigned_at = CURRENT_TIMESTAMP');
+              }
+            }
+            if (hasLocNote) {
+              corrUpdates.push('loc_note = ?');
+              corrParams.push(nextLocNote);
+            }
+            if (corrUpdates.length > 0) {
+              corrParams.push(existingCorr.id, detaineeId);
+              statements.push(
+                env.DB.prepare(
+                  `UPDATE correspondence SET ${corrUpdates.join(', ')} WHERE id = ? AND detainee_id = ?`
+                ).bind(...corrParams)
+              );
+            }
+          } else if (nextPenpal !== null || nextPenpalUserId !== null || nextLocNote !== null) {
             statements.push(
-              env.DB.prepare('INSERT INTO correspondence (detainee_id, penpal) VALUES (?, ?)').bind(detaineeId, penpalVal)
+              env.DB.prepare(
+                'INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
+              ).bind(detaineeId, nextPenpal, nextPenpalUserId, nextLocNote)
+            );
+          }
+        }
+
+        let legalModified = false;
+        // 4–6. Legal Proceedings (decision_date, judge_ordered, habeas_notes) scoped strictly to targetDetentionId
+        const hasDecisionDate = body.decision_date !== undefined;
+        const hasJudgeOrdered = body.judge_ordered !== undefined;
+        const hasHabeasNotes = body.habeas_notes !== undefined;
+
+        if ((hasDecisionDate || hasJudgeOrdered || hasHabeasNotes) && targetDetentionId) {
+          legalModified = true;
+          const lpUpdates: string[] = [];
+          const lpParams: any[] = [];
+          let nextDecisionDate: string | null = existingProc?.decision_date ?? null;
+          let nextJudgeOrdered: string | null = existingProc?.judge_ordered ?? null;
+          let nextHabeusId: number | null = existingProc?.habeus_id ?? null;
+
+          if (hasDecisionDate) {
+            changedFields.push('decision_date');
+            const rawDecVal = body.decision_date !== null && String(body.decision_date).trim() !== '' ? String(body.decision_date).trim() : null;
+            nextDecisionDate = rawDecVal ? normalizeStrictDateString(rawDecVal) : null;
+            const oldDec = existingProc?.decision_date || null;
+            if (String(oldDec ?? '') !== String(nextDecisionDate ?? '')) {
+              diffs.push({ field: 'decision_date', before: oldDec, after: nextDecisionDate });
+            }
+            lpUpdates.push('decision_date = ?');
+            lpParams.push(nextDecisionDate);
+          }
+
+          if (hasJudgeOrdered) {
+            changedFields.push('judge_ordered');
+            nextJudgeOrdered = body.judge_ordered !== null && String(body.judge_ordered).trim() !== '' ? (normalizeJudgeOrdered(String(body.judge_ordered)) ?? null) : null;
+            const oldJudge = existingProc?.judge_ordered || null;
+            if (String(oldJudge ?? '') !== String(nextJudgeOrdered ?? '')) {
+              diffs.push({ field: 'judge_ordered', before: oldJudge, after: nextJudgeOrdered });
+            }
+            lpUpdates.push('judge_ordered = ?');
+            lpParams.push(nextJudgeOrdered);
+          }
+
+          let deleteOrphanedHabeasId: number | null = null;
+          if (hasHabeasNotes) {
+            changedFields.push('habeas_notes');
+            const noteVal = normalizeHabeasNotes(body.habeas_notes) ?? null;
+            const oldNote = existingProc?.habeas_notes || null;
+            if (String(oldNote ?? '') !== String(noteVal ?? '')) {
+              diffs.push({ field: 'habeas_notes', before: oldNote, after: noteVal });
+            }
+
+            if (existingProc?.habeus_id) {
+              if (noteVal) {
+                statements.push(
+                  env.DB.prepare('UPDATE habeas SET notes = ? WHERE id = ?').bind(noteVal, existingProc.habeus_id)
+                );
+              } else {
+                nextHabeusId = null;
+                lpUpdates.push('habeus_id = ?');
+                lpParams.push(null);
+                deleteOrphanedHabeasId = existingProc.habeus_id;
+              }
+            } else if (noteVal) {
+              const insertedHabeas = await env.DB.prepare('INSERT INTO habeas (notes) VALUES (?) RETURNING id')
+                .bind(noteVal)
+                .first<{ id: number }>();
+              if (insertedHabeas?.id) {
+                nextHabeusId = insertedHabeas.id;
+                lpUpdates.push('habeus_id = ?');
+                lpParams.push(insertedHabeas.id);
+              }
+            }
+          }
+
+          if (existingProc?.id) {
+            if (lpUpdates.length > 0) {
+              lpParams.push(existingProc.id, targetDetentionId);
+              statements.push(
+                env.DB.prepare(
+                  `UPDATE legal_proceedings SET ${lpUpdates.join(', ')} WHERE id = ? AND detention_id = ?`
+                ).bind(...lpParams)
+              );
+            }
+            if (deleteOrphanedHabeasId !== null) {
+              statements.push(
+                env.DB.prepare('DELETE FROM habeas WHERE id = ?').bind(deleteOrphanedHabeasId)
+              );
+            }
+          } else if (nextDecisionDate !== null || nextJudgeOrdered !== null || nextHabeusId !== null) {
+            statements.push(
+              env.DB.prepare(
+                'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
+              ).bind(targetDetentionId, nextHabeusId, nextJudgeOrdered, nextDecisionDate)
             );
           }
         }
 
         if (statements.length > 0) {
           await env.DB.batch(statements);
+
+          // Record audit logs for modified entity types with before/after diffs
+          if (detaineeUpdates.length > 0) {
+            const dDiffs = diffs.filter(d => ['name', 'jacket_number', 'country', 'age', 'sex', 'race', 'ice_case_number'].includes(d.field));
+            await recordAuditLog(env.DB, authUser, 'DETAINEE_UPDATED', detaineeId, { changedFields, diffs: dDiffs }, request);
+          }
+          if (detentionEdited) {
+            const dtDiffs = diffs.filter(d => d.field.startsWith('detention_'));
+            await recordAuditLog(env.DB, authUser, 'DETAINED_RECORD_EDITED', detaineeId, { changedFields, diffs: dtDiffs }, request);
+          }
+          if (hasCharges) {
+            const chDiffs = diffs.filter(d => d.field === 'charges');
+            await recordAuditLog(env.DB, authUser, 'CHARGE_MODIFIED', detaineeId, { changedFields, diffs: chDiffs }, request);
+          }
+          if (legalModified) {
+            const lgDiffs = diffs.filter(d => d.field === 'decision_date' || d.field === 'judge_ordered' || d.field === 'habeas_notes');
+            await recordAuditLog(env.DB, authUser, 'LEGAL_PROCEEDING_MODIFIED', detaineeId, { changedFields, diffs: lgDiffs }, request);
+          }
+          if (correspondenceModified) {
+            const corrDiffs = diffs.filter(d => d.field === 'penpal' || d.field === 'penpal_user_id' || d.field === 'loc_note');
+            await recordAuditLog(env.DB, authUser, 'CORRESPONDENCE_MODIFIED', detaineeId, { changedFields, diffs: corrDiffs }, request);
+          }
         }
 
         return new Response(JSON.stringify({ success: true, detaineeId }), { status: 200, headers: corsHeaders });
       }
 
-      // 10. Stats: Server-side SQL Aggregations (Viewer+)
+      // 10. Stats: Server-side SQL Aggregations (Viewer+ — blocked for penpal)
       if (path === '/api/stats' && method === 'GET') {
+        if (authUser.role === 'penpal') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal accounts cannot access organization-wide statistics' }), { status: 403, headers: corsHeaders });
+        }
         const today = new Date().toISOString().split('T')[0];
+        const rawAsOf = url.searchParams.get('asOf')?.trim();
+        const asOf = rawAsOf && /^\d{4}-\d{2}-\d{2}$/.test(rawAsOf) && !isNaN(Date.parse(rawAsOf))
+          ? rawAsOf
+          : today;
+
+        // Shared predicate: detention stay was active (in custody) on `asOf`
+        // (booked on/before `asOf` AND not yet departed on/before `asOf`). Expects `.bind(asOf, asOf)`.
+        const ACTIVE_DETENTION_SQL = `(
+          (
+            dt.book_date_gcj IS NULL
+            OR TRIM(dt.book_date_gcj) = ''
+            OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            OR substr(dt.book_date_gcj, 1, 10) <= ?
+          )
+          AND (
+            dt.departure_date IS NULL
+            OR TRIM(dt.departure_date) = ''
+            OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            OR dt.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            OR substr(dt.departure_date, 1, 10) > ?
+          )
+        )`;
 
         // Counts
         const totalDynamic = (await env.DB.prepare('SELECT COUNT(*) as c FROM dynamic_records').first<{ c: number }>())?.c ?? 0;
@@ -943,41 +2142,50 @@ export default {
         const totalCharges = (await env.DB.prepare('SELECT COUNT(*) as c FROM charges').first<{ c: number }>())?.c ?? 0;
         const totalLegal = (await env.DB.prepare('SELECT COUNT(*) as c FROM legal_proceedings').first<{ c: number }>())?.c ?? 0;
         const totalCorrespondence = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence').first<{ c: number }>())?.c ?? 0;
+        const totalCorrespondenceNotes = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence_notes').first<{ c: number }>())?.c ?? 0;
+        const totalFacilities = (await env.DB.prepare('SELECT COUNT(*) as c FROM facilities').first<{ c: number }>())?.c ?? 0;
+        const totalAgencies = (await env.DB.prepare('SELECT COUNT(*) as c FROM agencies').first<{ c: number }>())?.c ?? 0;
+        const totalHabeas = (await env.DB.prepare('SELECT COUNT(*) as c FROM habeas').first<{ c: number }>())?.c ?? 0;
 
-        // Custody status
+        // Custody status as of `asOf`
         const activeCustody = (await env.DB.prepare(`
-          SELECT COUNT(DISTINCT detainee_id) as c FROM detentions
-          WHERE departure_date IS NULL 
-             OR TRIM(departure_date) = '' 
-             OR LOWER(departure_date) IN ('present', 'today', 'ongoing')
-             OR departure_date > ?
-        `).bind(today).first<{ c: number }>())?.c ?? 0;
+          SELECT COUNT(DISTINCT dt.detainee_id) as c FROM detentions dt
+          WHERE ${ACTIVE_DETENTION_SQL}
+        `).bind(asOf, asOf).first<{ c: number }>())?.c ?? 0;
 
         const releasedCustody = (await env.DB.prepare(`
           SELECT COUNT(DISTINCT detainee_id) as c FROM detentions
           WHERE departure_date IS NOT NULL 
             AND TRIM(departure_date) != '' 
-            AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-            AND departure_date <= ?
-        `).bind(today).first<{ c: number }>())?.c ?? 0;
+            AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(departure_date, 1, 10) <= ?
+        `).bind(asOf).first<{ c: number }>())?.c ?? 0;
 
         const penpalCount = (await env.DB.prepare(`
-          SELECT COUNT(DISTINCT detainee_id) as c FROM correspondence
-          WHERE penpal IS NOT NULL AND TRIM(penpal) != ''
-        `).first<{ c: number }>())?.c ?? 0;
+          SELECT COUNT(DISTINCT c.detainee_id) as c
+          FROM correspondence c
+          INNER JOIN detentions dt ON dt.detainee_id = c.detainee_id
+          WHERE COALESCE(c.is_active, 1) = 1
+            AND c.penpal IS NOT NULL
+            AND TRIM(c.penpal) != ''
+            AND LOWER(TRIM(c.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')
+            AND ${ACTIVE_DETENTION_SQL}
+        `).bind(asOf, asOf).first<{ c: number }>())?.c ?? 0;
 
-        // Metric 1: Removed in last 6 months (Distinct departed detainees)
+        // Metric 1: Removed in last 6 months ending at `asOf` (Distinct departed detainees)
         const removedLast6MonthsRes = await env.DB.prepare(`
           SELECT COUNT(DISTINCT detainee_id) as c FROM detentions
           WHERE departure_date IS NOT NULL 
             AND TRIM(departure_date) != '' 
-            AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-            AND departure_date >= date('now', '-6 months')
-            AND departure_date <= ?
-        `).bind(today).first<{ c: number }>();
+            AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(departure_date, 1, 10) >= date(?, '-6 months')
+            AND substr(departure_date, 1, 10) <= ?
+        `).bind(asOf, asOf).first<{ c: number }>();
         const removedLast6Months = removedLast6MonthsRes?.c ?? 0;
 
-        // Metric 1b: Removals broken down by month (last 6 months)
+        // Metric 1b: Removals broken down by month (6 months ending at `asOf`)
         const removalsByMonthRaw = (await env.DB.prepare(`
           SELECT 
             substr(departure_date, 1, 7) as month,
@@ -985,14 +2193,15 @@ export default {
           FROM detentions
           WHERE departure_date IS NOT NULL 
             AND TRIM(departure_date) != '' 
-            AND LOWER(departure_date) NOT IN ('present', 'today', 'ongoing')
-            AND departure_date >= date('now', '-6 months')
-            AND departure_date <= ?
+            AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(departure_date, 1, 10) >= date(?, '-6 months')
+            AND substr(departure_date, 1, 10) <= ?
           GROUP BY month
           ORDER BY month ASC
-        `).bind(today).all<{ month: string; count: number }>()).results || [];
+        `).bind(asOf, asOf).all<{ month: string; count: number }>()).results || [];
 
-        // Metric 2: Average new per day per month (Intake velocity from detentions)
+        // Metric 2: Average new per day per month (6 months ending at `asOf`)
         const intakeVelocityRaw = (await env.DB.prepare(`
           SELECT 
             substr(book_date_gcj, 1, 7) as month,
@@ -1001,11 +2210,12 @@ export default {
           FROM detentions
           WHERE book_date_gcj IS NOT NULL 
             AND TRIM(book_date_gcj) != ''
-            AND book_date_gcj >= date('now', '-6 months')
-            AND book_date_gcj <= ?
+            AND book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            AND substr(book_date_gcj, 1, 10) >= date(?, '-6 months')
+            AND substr(book_date_gcj, 1, 10) <= ?
           GROUP BY month
           ORDER BY month ASC
-        `).bind(today).all<{ month: string; total: number; active_days: number }>()).results || [];
+        `).bind(asOf, asOf).all<{ month: string; total: number; active_days: number }>()).results || [];
 
         const intakeVelocity = intakeVelocityRaw.map(r => ({
           month: r.month,
@@ -1013,7 +2223,7 @@ export default {
           avgPerDay: Number(((r.total / Math.max(r.active_days || 1, 1))).toFixed(1))
         }));
 
-        // Metric 3: Stats by age group (from normalized detainees)
+        // Metric 3: Stats by age group (from normalized detainees — all & current in custody)
         const ageDistributionRaw = (await env.DB.prepare(`
           SELECT 
             CASE 
@@ -1046,58 +2256,140 @@ export default {
           percentage: Number(((r.count / totalAgeCount) * 100).toFixed(1))
         }));
 
-        // Metric 4: Stats by origin (country from normalized detainees)
+        const ageDistributionCurrentRaw = (await env.DB.prepare(`
+          SELECT 
+            CASE 
+              WHEN d.age IS NULL OR TRIM(d.age) = '' OR CAST(d.age AS INT) <= 0 THEN 'Unknown'
+              WHEN CAST(d.age AS INT) < 18 THEN 'Under 18'
+              WHEN CAST(d.age AS INT) BETWEEN 18 AND 25 THEN '18–25'
+              WHEN CAST(d.age AS INT) BETWEEN 26 AND 35 THEN '26–35'
+              WHEN CAST(d.age AS INT) BETWEEN 36 AND 50 THEN '36–50'
+              WHEN CAST(d.age AS INT) >= 51 THEN '51+'
+              ELSE 'Unknown'
+            END as age_group,
+            COUNT(DISTINCT d.id) as count
+          FROM detainees d
+          INNER JOIN detentions dt ON dt.detainee_id = d.id
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY age_group
+          ORDER BY 
+            CASE age_group
+              WHEN 'Under 18' THEN 1
+              WHEN '18–25' THEN 2
+              WHEN '26–35' THEN 3
+              WHEN '36–50' THEN 4
+              WHEN '51+' THEN 5
+              ELSE 6
+            END
+        `).bind(asOf, asOf).all<{ age_group: string; count: number }>()).results || [];
+
+        const totalAgeCurrentCount = ageDistributionCurrentRaw.reduce((acc, curr) => acc + curr.count, 0) || 1;
+        const ageDistributionCurrent = ageDistributionCurrentRaw.map(r => ({
+          group: r.age_group,
+          count: r.count,
+          percentage: Number(((r.count / totalAgeCurrentCount) * 100).toFixed(1))
+        }));
+
+        // Metric 4: Stats by origin (country from normalized detainees — all & current in custody, case-insensitive)
         const allCountriesRaw = (await env.DB.prepare(`
           SELECT 
-            COALESCE(NULLIF(TRIM(country), ''), 'Unknown') as country, 
+            MIN(COALESCE(NULLIF(TRIM(country), ''), 'Unknown')) as country,
             COUNT(*) as count
           FROM detainees
-          GROUP BY country
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(country), ''), 'Unknown'))
           ORDER BY count DESC
         `).all<{ country: string; count: number }>()).results || [];
 
         const totalOriginCount = allCountriesRaw.reduce((acc, curr) => acc + curr.count, 0) || 1;
-        const topOrigins = allCountriesRaw.slice(0, 5);
-        const otherOriginsCount = allCountriesRaw.slice(5).reduce((acc, curr) => acc + curr.count, 0);
-
-        const originDistribution = topOrigins.map(r => ({
+        const originMapAll = allCountriesRaw.map(r => ({
           country: r.country,
           count: r.count,
           percentage: Number(((r.count / totalOriginCount) * 100).toFixed(1))
         }));
-        if (otherOriginsCount > 0) {
-          originDistribution.push({
-            country: 'Other',
-            count: otherOriginsCount,
-            percentage: Number(((otherOriginsCount / totalOriginCount) * 100).toFixed(1))
-          });
-        }
 
-        // Top countries
-        const topCountries = (await env.DB.prepare(`
-          SELECT COALESCE(NULLIF(TRIM(country), ''), 'Unknown') as country, COUNT(*) as count
-          FROM detainees
-          GROUP BY country
+        const currentCountriesRaw = (await env.DB.prepare(`
+          SELECT
+            MIN(COALESCE(NULLIF(TRIM(d.country), ''), 'Unknown')) as country,
+            COUNT(DISTINCT d.id) as count
+          FROM detainees d
+          INNER JOIN detentions dt ON dt.detainee_id = d.id
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(d.country), ''), 'Unknown'))
           ORDER BY count DESC
-          LIMIT 5
-        `).all<{ country: string; count: number }>()).results || [];
+        `).bind(asOf, asOf).all<{ country: string; count: number }>()).results || [];
 
-        // Top agencies
+        const totalCurrentOriginCount = Math.max(
+          activeCustody,
+          currentCountriesRaw.reduce((acc, curr) => acc + curr.count, 0),
+          1
+        );
+        const originMapCurrent = currentCountriesRaw.map(r => ({
+          country: r.country,
+          count: r.count,
+          percentage: Number(((r.count / totalCurrentOriginCount) * 100).toFixed(1))
+        }));
+
+        const buildOriginDonut = (rows: { country: string; count: number }[], denom: number) => {
+          const top5 = rows.slice(0, 5);
+          const otherCount = rows.slice(5).reduce((acc, curr) => acc + curr.count, 0);
+          const list = top5.map(r => ({
+            country: r.country,
+            count: r.count,
+            percentage: Number(((r.count / denom) * 100).toFixed(1))
+          }));
+          if (otherCount > 0) {
+            list.push({
+              country: 'Other',
+              count: otherCount,
+              percentage: Number(((otherCount / denom) * 100).toFixed(1))
+            });
+          }
+          return list;
+        };
+
+        const originDistribution = buildOriginDonut(allCountriesRaw, totalOriginCount);
+        const originDistributionCurrent = buildOriginDonut(currentCountriesRaw, totalCurrentOriginCount);
+
+        // Top countries (all & current in custody)
+        const topCountries = allCountriesRaw.slice(0, 5);
+        const topCountriesCurrent = currentCountriesRaw.slice(0, 5);
+
+        // Top agencies (all & current in custody, case-insensitive)
         const topAgencies = (await env.DB.prepare(`
-          SELECT COALESCE(NULLIF(TRIM(delivering_agency), ''), 'Unknown') as agency, COUNT(*) as count
-          FROM detentions
-          GROUP BY agency
+          SELECT MIN(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown')) as agency, COUNT(*) as count
+          FROM detentions dt
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown'))
           ORDER BY count DESC
           LIMIT 5
         `).all<{ agency: string; count: number }>()).results || [];
 
-        // Sex breakdown
+        const topAgenciesCurrent = (await env.DB.prepare(`
+          SELECT MIN(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown')) as agency, COUNT(*) as count
+          FROM detentions dt
+          LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown'))
+          ORDER BY count DESC
+          LIMIT 5
+        `).bind(asOf, asOf).all<{ agency: string; count: number }>()).results || [];
+
+        // Sex breakdown (all & current in custody, case-insensitive)
         const sexDistribution = (await env.DB.prepare(`
-          SELECT COALESCE(NULLIF(TRIM(sex), ''), 'Unknown') as sex, COUNT(*) as count
+          SELECT MIN(COALESCE(NULLIF(TRIM(sex), ''), 'Unknown')) as sex, COUNT(*) as count
           FROM detainees
-          GROUP BY sex
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(sex), ''), 'Unknown'))
           ORDER BY count DESC
         `).all<{ sex: string; count: number }>()).results || [];
+
+        const sexDistributionCurrent = (await env.DB.prepare(`
+          SELECT MIN(COALESCE(NULLIF(TRIM(d.sex), ''), 'Unknown')) as sex, COUNT(DISTINCT d.id) as count
+          FROM detainees d
+          INNER JOIN detentions dt ON dt.detainee_id = d.id
+          WHERE ${ACTIVE_DETENTION_SQL}
+          GROUP BY LOWER(COALESCE(NULLIF(TRIM(d.sex), ''), 'Unknown'))
+          ORDER BY count DESC
+        `).bind(asOf, asOf).all<{ sex: string; count: number }>()).results || [];
 
         // Recent aggregate rollups
         const rollups = (await env.DB.prepare(`
@@ -1105,13 +2397,18 @@ export default {
         `).all()).results || [];
 
         return new Response(JSON.stringify({
+          asOfDate: asOf,
           totalDynamic,
           counts: {
             detainees: totalDetainees,
             detentions: totalDetentions,
             charges: totalCharges,
             legal_proceedings: totalLegal,
-            correspondence: totalCorrespondence
+            correspondence: totalCorrespondence,
+            correspondence_notes: totalCorrespondenceNotes,
+            facilities: totalFacilities,
+            agencies: totalAgencies,
+            habeas: totalHabeas
           },
           currentCount: activeCustody,
           releasedCount: releasedCustody,
@@ -1120,11 +2417,364 @@ export default {
           removalsByMonth: removalsByMonthRaw,
           intakeVelocity,
           ageDistribution,
+          ageDistributionCurrent,
           originDistribution,
+          originDistributionCurrent,
+          originMapAll,
+          originMapCurrent,
           topCountries: topCountries.map(r => [r.country, r.count]),
+          topCountriesCurrent: topCountriesCurrent.map(r => [r.country, r.count]),
           topAgencies: topAgencies.map(r => [r.agency, r.count]),
+          topAgenciesCurrent: topAgenciesCurrent.map(r => [r.agency, r.count]),
           sexDistribution: sexDistribution.map(r => [r.sex, r.count]),
+          sexDistributionCurrent: sexDistributionCurrent.map(r => [r.sex, r.count]),
           rollups
+        }), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a. Advanced Analytics: Filter Options (Penpal Coordinator, Analyst & Admin)
+      if (path === '/api/analytics/options' && method === 'GET') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const options = await getAnalyticsFilterOptions(env.DB);
+        return new Response(JSON.stringify(options), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a2. Advanced Analytics: Cohort Summary, Pivot, LOS, Facility Flows, Legal & Charges (Penpal Coordinator, Analyst & Admin)
+      if (path === '/api/analytics/summary' && method === 'POST') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const rowDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.rowDim) ? body.rowDim : 'country';
+        const colDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.colDim) ? body.colDim : 'judge_ordered';
+
+        const summary = await runAnalyticsSummary(env.DB, filter, rowDim, colDim);
+        return new Response(JSON.stringify(summary), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a3. Advanced Analytics: Paginated Cohort Drill-Down (Penpal Coordinator, Analyst & Admin)
+      if (path === '/api/analytics/drilldown' && method === 'POST') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const slice = body?.slice && typeof body.slice === 'object' ? body.slice : {};
+        const limit = Math.min(Math.max(1, Number(body?.limit) || 50), 200);
+        const offset = Math.max(0, Number(body?.offset) || 0);
+
+        const drilldown = await runAnalyticsDrilldown(env.DB, filter, slice, limit, offset);
+
+        return new Response(JSON.stringify(drilldown), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a4. Advanced Analytics: Historical Census & Net-Flow Time Series (Penpal Coordinator, Analyst & Admin)
+      if (path === '/api/analytics/timeseries' && method === 'POST') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const startDate = typeof body?.startDate === 'string' ? body.startDate : undefined;
+        const endDate = typeof body?.endDate === 'string' ? body.endDate : undefined;
+        const granularity: TimeSeriesGranularity =
+          body?.granularity === 'day' || body?.granularity === 'week' || body?.granularity === 'month'
+            ? body.granularity
+            : 'month';
+
+        const result = await runAnalyticsTimeSeries(env.DB, filter, startDate, endDate, granularity);
+        return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a5. Advanced Analytics: Period-over-Period Comparison (Penpal Coordinator, Analyst & Admin)
+      if (path === '/api/analytics/compare' && method === 'POST') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const periodA = body?.periodA && typeof body.periodA === 'object' ? body.periodA : undefined;
+        const periodB = body?.periodB && typeof body.periodB === 'object' ? body.periodB : undefined;
+
+        const result = await runAnalyticsPeriodCompare(env.DB, filter, periodA, periodB);
+        return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
+      }
+
+      // ======================================================================
+      // Penpal Coordination Endpoints (penpal_coordinator | analyst | admin)
+      // ======================================================================
+
+      // 10a6. Penpal Volunteers Directory, Legacy Unlinked Names & Summary Counts
+      if (path === '/api/penpals/volunteers' && method === 'GET') {
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal coordination requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        const today = new Date().toISOString().split('T')[0];
+
+        const volunteersRes = await env.DB.prepare(`
+          SELECT
+            u.id,
+            u.name,
+            u.email,
+            u.createdAt,
+            (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id AND COALESCE(cp.is_active, 1) = 1) as activeMatches,
+            (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id) as totalMatches
+          FROM user u
+          WHERE u.role = 'penpal' AND COALESCE(u.status, 'active') = 'active'
+          ORDER BY LOWER(COALESCE(u.name, u.email)) ASC;
+        `).all();
+
+        const unlinkedRes = await env.DB.prepare(`
+          SELECT
+            TRIM(cp.penpal) as penpalName,
+            SUM(CASE WHEN COALESCE(cp.is_active, 1) = 1 THEN 1 ELSE 0 END) as activeCount,
+            COUNT(*) as totalCount
+          FROM correspondence cp
+          WHERE cp.penpal_user_id IS NULL AND ${VALID_PENPAL_NAME_SQL}
+          GROUP BY LOWER(TRIM(cp.penpal))
+          ORDER BY activeCount DESC, totalCount DESC, penpalName ASC;
+        `).all();
+
+        const inCustodyTotal = (await env.DB.prepare(`
+          SELECT COUNT(DISTINCT dt.detainee_id) as c
+          FROM detentions dt
+          WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
+        `).bind(today, today).first<{ c: number }>())?.c ?? 0;
+
+        const inCustodyWithPenpal = (await env.DB.prepare(`
+          SELECT COUNT(DISTINCT dt.detainee_id) as c
+          FROM detentions dt
+          WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
+            AND EXISTS (
+              SELECT 1 FROM correspondence cp
+              WHERE cp.detainee_id = dt.detainee_id
+                AND COALESCE(cp.is_active, 1) = 1
+                AND ${VALID_PENPAL_NAME_SQL}
+            )
+        `).bind(today, today).first<{ c: number }>())?.c ?? 0;
+
+        const unlinkedActiveCount = (await env.DB.prepare(`
+          SELECT COUNT(*) as c
+          FROM correspondence cp
+          WHERE cp.penpal_user_id IS NULL
+            AND COALESCE(cp.is_active, 1) = 1
+            AND ${VALID_PENPAL_NAME_SQL}
+        `).first<{ c: number }>())?.c ?? 0;
+
+        const volunteers = (volunteersRes.results || []).map((v: any) => ({
+          id: v.id,
+          name: v.name || v.email,
+          email: v.email,
+          activeMatches: Number(v.activeMatches || 0),
+          totalMatches: Number(v.totalMatches || 0),
+          createdAt: v.createdAt ? new Date(Number(v.createdAt)).toISOString() : null
+        }));
+
+        const unlinkedNames = (unlinkedRes.results || []).map((r: any) => ({
+          penpalName: r.penpalName,
+          activeCount: Number(r.activeCount || 0),
+          totalCount: Number(r.totalCount || 0)
+        }));
+
+        return new Response(JSON.stringify({
+          volunteers,
+          unlinkedNames,
+          summary: {
+            inCustodyTotal,
+            inCustodyWithPenpal,
+            inCustodyUnassigned: Math.max(0, inCustodyTotal - inCustodyWithPenpal),
+            activeVolunteerCount: volunteers.length,
+            unlinkedActiveCount
+          }
+        }), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a7. Batch-Link Legacy Free-Text Penpal Name to a Registered Penpal User Account
+      if (path === '/api/penpals/link-legacy' && method === 'POST') {
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal coordination requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const penpalName = typeof body?.penpalName === 'string' ? body.penpalName.trim() : '';
+        const penpalUserId = typeof body?.penpalUserId === 'string' ? body.penpalUserId.trim() : '';
+        const includeHistory = body?.includeHistory !== false;
+
+        if (!penpalName || !penpalUserId) {
+          return new Response(JSON.stringify({ error: 'penpalName and penpalUserId are required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const targetUser = await env.DB.prepare(
+          "SELECT id, name, email, role, COALESCE(status, 'active') as status FROM user WHERE id = ?"
+        ).bind(penpalUserId).first<{ id: string; name: string | null; email: string; role: string; status: string }>();
+
+        if (!targetUser) {
+          return new Response(JSON.stringify({ error: 'Target penpal user not found' }), { status: 404, headers: corsHeaders });
+        }
+        if (targetUser.status !== 'active' || targetUser.role !== 'penpal') {
+          return new Response(JSON.stringify({ error: 'Target account must be an active user with the penpal role' }), { status: 400, headers: corsHeaders });
+        }
+
+        const displayName = (targetUser.name && targetUser.name.trim()) ? targetUser.name.trim() : targetUser.email;
+        const activeFilterSql = includeHistory ? '' : ' AND COALESCE(is_active, 1) = 1';
+        const updateRes = await env.DB.prepare(
+          `UPDATE correspondence
+           SET penpal_user_id = ?, penpal = ?
+           WHERE penpal_user_id IS NULL
+             AND LOWER(TRIM(penpal)) = LOWER(TRIM(?))${activeFilterSql}`
+        ).bind(targetUser.id, displayName, penpalName).run();
+
+        const updatedRows = updateRes.meta?.changes ?? 0;
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'PENPAL_ACCOUNT_LINKED',
+          targetUser.id,
+          {
+            legacyPenpalName: penpalName,
+            linkedUserEmail: targetUser.email,
+            linkedDisplayName: displayName,
+            includeHistory,
+            updatedRows
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({
+          success: true,
+          updatedRows,
+          linkedDisplayName: displayName
+        }), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a8. Scoped Penpal / Mailing Roster CSV Export (penpal_coordinator | analyst | admin — strictly audited)
+      if (path === '/api/penpals/export' && method === 'POST') {
+        if (!canManagePenpals(authUser.role)) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Penpal roster export requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const scope = typeof body?.scope === 'string' ? body.scope.trim() : 'active_matches';
+        const penpalUserId = typeof body?.penpalUserId === 'string' ? body.penpalUserId.trim() : '';
+        const today = new Date().toISOString().split('T')[0];
+
+        const whereParts: string[] = [];
+        const params: any[] = [];
+
+        if (scope === 'unassigned_in_custody') {
+          whereParts.push(`dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL}`);
+          params.push(today, today);
+          whereParts.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+        } else if (scope === 'all_in_custody') {
+          whereParts.push(`dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL}`);
+          params.push(today, today);
+        } else if (scope === 'all_matches') {
+          whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+        } else {
+          // Default: active_matches (currently in custody with an active penpal)
+          whereParts.push(`dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL}`);
+          params.push(today, today);
+          whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
+        }
+
+        if (penpalUserId) {
+          whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
+          params.push(penpalUserId);
+        }
+
+        const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+        const rowsRes = await env.DB.prepare(`
+          SELECT
+            d.name,
+            d.jacket_number,
+            d.ice_case_number,
+            d.country,
+            d.sex,
+            d.age,
+            dt.cell,
+            dt.book_date_gcj,
+            dt.departure_date,
+            f_to.name as sent_to,
+            (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} ORDER BY cp.id DESC LIMIT 1) as penpal,
+            (SELECT u.email FROM correspondence cp LEFT JOIN user u ON u.id = cp.penpal_user_id WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_email,
+            (SELECT cp.loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
+            (SELECT cp.assigned_at FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} ORDER BY cp.id DESC LIMIT 1) as assigned_at
+          FROM detainees d
+          LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
+            SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
+          )
+          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+          ${whereSql}
+          ORDER BY COALESCE(d.name, '') ASC
+          LIMIT 10000;
+        `).bind(...params).all();
+
+        const rows = rowsRes.results || [];
+        const headers = [
+          'Name',
+          'Jacket #',
+          'ICE Case #',
+          'Country',
+          'Sex',
+          'Age',
+          'Cell',
+          'Book Date',
+          'Departure Date',
+          'Sent To',
+          'Active Penpal',
+          'Penpal Email',
+          'LocNote / Fmr. Penpal',
+          'Assigned At'
+        ];
+        const lines = [
+          headers.map(escapeCsvCell).join(','),
+          ...rows.map((r: any) =>
+            [
+              r.name,
+              r.jacket_number,
+              r.ice_case_number,
+              r.country,
+              r.sex,
+              r.age,
+              r.cell,
+              r.book_date_gcj,
+              r.departure_date || 'In Custody',
+              r.sent_to,
+              r.penpal,
+              r.penpal_email,
+              r.loc_note,
+              r.assigned_at
+            ].map(escapeCsvCell).join(',')
+          )
+        ];
+
+        const csv = lines.join('\r\n');
+        const filename = `aildata_penpals_${scope}_${today}.csv`;
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'PENPAL_ROSTER_EXPORTED',
+          null,
+          {
+            scope,
+            penpalUserId: penpalUserId || null,
+            rowCount: rows.length,
+            filename
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({
+          success: true,
+          filename,
+          rowCount: rows.length,
+          csv
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -1134,14 +2784,20 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Analysis requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
-        const { category, rows } = body;
+        const body: any = await readJsonWithLimit(request, MAX_INGESTION_BODY_BYTES);
+        const { category, rows } = body || {};
 
         if (!category || !rows || !Array.isArray(rows)) {
           return new Response(JSON.stringify({ error: 'Category and rows array required' }), { status: 400, headers: corsHeaders });
         }
+        if (rows.length > MAX_INGESTION_ROWS) {
+          return new Response(JSON.stringify({ error: `Too many rows: maximum ${MAX_INGESTION_ROWS} rows per analysis request` }), { status: 413, headers: corsHeaders });
+        }
 
         const analysis = await analyzeSpreadsheetRows(env.DB, category, rows);
+
+        await recordAuditLog(env.DB, authUser, 'INGESTION_ANALYZED', null, { category, rowCount: rows.length, flaggedCount: analysis.flaggedItems.length, cleanCount: analysis.cleanRows.length }, request);
+
         return new Response(JSON.stringify(analysis), { status: 200, headers: corsHeaders });
       }
 
@@ -1151,20 +2807,122 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Ingestion requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
-        const { category, cleanRows, curatedDecisions } = body;
+        const body: any = await readJsonWithLimit(request, MAX_INGESTION_BODY_BYTES);
+        const { category, cleanRows, curatedDecisions } = body || {};
 
         if (!category || !Array.isArray(cleanRows) || !Array.isArray(curatedDecisions)) {
           return new Response(JSON.stringify({ error: 'category, cleanRows, and curatedDecisions arrays are required' }), { status: 400, headers: corsHeaders });
         }
+        if (cleanRows.length + curatedDecisions.length > MAX_INGESTION_ROWS) {
+          return new Response(JSON.stringify({ error: `Too many rows: maximum ${MAX_INGESTION_ROWS} combined rows per commit request` }), { status: 413, headers: corsHeaders });
+        }
 
-        const result = await commitCuratedIngestion(env.DB, {
+        let result;
+        try {
+          result = await commitCuratedIngestion(env.DB, {
+            category,
+            cleanRows,
+            curatedDecisions
+          });
+        } catch (err: any) {
+          if (typeof err?.message === 'string' && err.message.startsWith('DETENTION_OWNERSHIP_ERROR:')) {
+            return new Response(JSON.stringify({ error: 'Invalid merge target: detention does not belong to specified detainee' }), { status: 400, headers: corsHeaders });
+          }
+          throw err;
+        }
+
+        await recordAuditLog(env.DB, authUser, 'CURATED_INGESTION_COMMITTED', null, {
           category,
-          cleanRows,
-          curatedDecisions
-        });
+          insertedDetainees: result.insertedDetainees,
+          updatedDetainees: result.updatedDetainees,
+          insertedDetentions: result.insertedDetentions,
+          updatedDetentions: result.updatedDetentions,
+          skippedRows: result.skippedRows,
+          manualOverrideRecordsCount: result.manualOverrideRecordsCount,
+          manualOverrideFieldsCount: result.manualOverrideFieldsCount,
+        }, request);
+
+        // Emit per-record immutable audit trail for every record manually overridden during import
+        if (result.appliedOverrides.length > 0) {
+          const MAX_INDIVIDUAL_OVERRIDE_LOGS = 200;
+          const toLog = result.appliedOverrides.slice(0, MAX_INDIVIDUAL_OVERRIDE_LOGS);
+          for (const ov of toLog) {
+            await recordAuditLog(
+              env.DB,
+              authUser,
+              'IMPORT_MANUAL_OVERRIDE',
+              ov.detaineeId,
+              {
+                category,
+                rowNumber: ov.rowIndex + 1,
+                action: ov.action,
+                detentionId: ov.detentionId,
+                changedFields: ov.diffs.map((d) => d.field),
+                diffs: ov.diffs,
+              },
+              request
+            );
+          }
+          if (result.appliedOverrides.length > MAX_INDIVIDUAL_OVERRIDE_LOGS) {
+            await recordAuditLog(
+              env.DB,
+              authUser,
+              'IMPORT_MANUAL_OVERRIDE',
+              null,
+              {
+                category,
+                truncated: true,
+                omittedRecordCount: result.appliedOverrides.length - MAX_INDIVIDUAL_OVERRIDE_LOGS,
+                totalOverriddenRecords: result.appliedOverrides.length,
+              },
+              request
+            );
+          }
+        }
 
         return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
+      }
+
+      // 10d. Data Export & Reports Endpoint (Analyst+)
+      if (path === '/api/export' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Export requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const format = typeof body?.format === 'string' ? body.format.slice(0, 16) : 'json';
+        const entityType = body?.entityType === 'detentions' || body?.entityType === 'dynamic_records' ? body.entityType : 'detainees';
+
+        let items: any[] = [];
+        if (entityType === 'detainees') {
+          items = (await env.DB.prepare(`
+            SELECT id, jacket_number, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at
+            FROM detainees
+            ORDER BY created_at DESC
+            LIMIT 1000
+          `).all()).results || [];
+        } else if (entityType === 'detentions') {
+          items = (await env.DB.prepare(`
+            SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+                   dt.days_prior_facility,
+                   f_from.name AS came_from,
+                   f_to.name AS sent_to,
+                   a.name AS delivering_agency,
+                   dt.created_at
+            FROM detentions dt
+            LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+            LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+            LEFT JOIN agencies a ON a.id = dt.delivering_agency
+            ORDER BY dt.book_date_gcj DESC
+            LIMIT 1000
+          `).all()).results || [];
+        } else {
+          items = (await env.DB.prepare('SELECT id, category, data_json as dataJson, created_at as createdAt FROM dynamic_records LIMIT 1000').all()).results || [];
+        }
+
+        await recordAuditLog(env.DB, authUser, 'DATA_EXPORTED', null, { format, entityType, rowCount: items.length }, request);
+
+        return new Response(JSON.stringify({ format, entityType, rowCount: items.length, data: items }), { status: 200, headers: corsHeaders });
       }
 
       // 11. Batch Ingest & Relational Normalization (Analyst+)
@@ -1173,19 +2931,40 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Ingestion requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
-        const body: any = await request.json();
-        const { category, rows } = body;
+        const body: any = await readJsonWithLimit(request, MAX_INGESTION_BODY_BYTES);
+        const { category, rows } = body || {};
 
         if (!category || !rows || !Array.isArray(rows)) {
           return new Response(JSON.stringify({ error: 'Category and rows array required' }), { status: 400, headers: corsHeaders });
         }
+        if (rows.length > MAX_INGESTION_ROWS) {
+          return new Response(JSON.stringify({ error: `Too many rows: maximum ${MAX_INGESTION_ROWS} rows per batch request` }), { status: 413, headers: corsHeaders });
+        }
+
+        const normalizedRows = rows.map((row: any) => normalizeSpreadsheetRow(row));
+
+        // Resolve lookup tables (facilities, agencies, habeas) before building relational inserts
+        const facilityNames: (string | null | undefined)[] = [];
+        const agencyNames: (string | null | undefined)[] = [];
+        for (const norm of normalizedRows) {
+          facilityNames.push(norm.detention.came_from, norm.detention.sent_to);
+          agencyNames.push(norm.detention.delivering_agency);
+        }
+
+        const [facilityMap, agencyMap] = await Promise.all([
+          resolveLookupIds(env.DB, 'facilities', facilityNames),
+          resolveLookupIds(env.DB, 'agencies', agencyNames)
+        ]);
+        const habeasIds = await insertHabeasRecords(
+          env.DB,
+          normalizedRows.map((norm) => norm.habeas?.notes)
+        );
 
         const statements: D1PreparedStatement[] = [];
 
-        for (let idx = 0; idx < rows.length; idx++) {
-          const row = rows[idx];
-          const dynamicId = `rec_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 5)}`;
-          const normalized = normalizeSpreadsheetRow(row);
+        for (let idx = 0; idx < normalizedRows.length; idx++) {
+          const dynamicId = `rec_${crypto.randomUUID()}`;
+          const normalized = normalizedRows[idx];
 
           // 1. Raw Staging Insert
           statements.push(
@@ -1197,8 +2976,8 @@ export default {
           // 2. Entity Resolution & Relational Normalization
           const d = normalized.detainee;
           const dt = normalized.detention;
-          const detaineeId = `det_${d.jacket_number || d.ice_case_number || (d.name ? d.name.replace(/\s+/g, '_') : 'unk')}_${Math.random().toString(36).substring(2, 7)}`;
-          const detentionId = `dtn_${Date.now()}_${idx}_${Math.random().toString(36).substring(2, 6)}`;
+          const detaineeId = `det_${crypto.randomUUID()}`;
+          const detentionId = `dtn_${crypto.randomUUID()}`;
 
           // Insert detainee
           statements.push(
@@ -1224,8 +3003,8 @@ export default {
           // Insert detention
           statements.push(
             env.DB.prepare(`
-              INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_in_gcj, days_prior_facility, came_from, sent_to_note, delivering_agency, duplicate_jacket_returned, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
+              INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
             `).bind(
               detentionId,
               detaineeId,
@@ -1233,12 +3012,10 @@ export default {
               dt.book_date_gcj || null,
               dt.departure_date || null,
               dt.cell || null,
-              dt.days_in_gcj || null,
-              dt.days_prior_facility || null,
-              dt.came_from || null,
-              dt.sent_to_note || null,
-              dt.delivering_agency || null,
-              dt.duplicate_jacket_returned || null
+              parseOptionalInt(dt.days_prior_facility),
+              lookupId(facilityMap, dt.came_from),
+              lookupId(facilityMap, dt.sent_to),
+              lookupId(agencyMap, dt.delivering_agency)
             )
           );
 
@@ -1251,17 +3028,17 @@ export default {
             );
           }
 
-          // Insert legal proceedings if present
-          if (normalized.legal.judge_ordered || normalized.legal.decision_date || normalized.legal.notes) {
+          // Insert legal proceedings (linking habeas record if present)
+          const habeusId = habeasIds[idx];
+          if (normalized.legal.judge_ordered || normalized.legal.decision_date || habeusId !== null) {
             statements.push(
               env.DB.prepare(
-                'INSERT INTO legal_proceedings (detention_id, judge_ordered, decision_date, day_wait, notes) VALUES (?, ?, ?, ?, ?)'
+                'INSERT INTO legal_proceedings (detention_id, habeus_id, judge_ordered, decision_date) VALUES (?, ?, ?, ?)'
               ).bind(
                 detentionId,
+                habeusId,
                 normalized.legal.judge_ordered || null,
-                normalized.legal.decision_date || null,
-                normalized.legal.day_wait || null,
-                normalized.legal.notes || null
+                normalized.legal.decision_date || null
               )
             );
           }
@@ -1270,7 +3047,7 @@ export default {
           if (normalized.correspondence.penpal || normalized.correspondence.loc_note) {
             statements.push(
               env.DB.prepare(
-                'INSERT INTO correspondence (detainee_id, penpal, loc_note) VALUES (?, ?, ?)'
+                'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
               ).bind(
                 detaineeId,
                 normalized.correspondence.penpal || null,
@@ -1287,64 +3064,191 @@ export default {
           await env.DB.batch(chunk);
         }
 
+        await recordAuditLog(env.DB, authUser, 'BATCH_INGESTION', null, { category, rowCount: rows.length }, request);
+
         return new Response(JSON.stringify({ success: true, count: rows.length }), { status: 200, headers: corsHeaders });
       }
 
-      // 12. Records: Clear Database (Admin only)
+      // 12. Records: Clear Database (Admin only + explicit confirmation header + Step-Up Required)
       if (path === '/api/records' && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to reset database' }), { status: 403, headers: corsHeaders });
         }
-        await env.DB.batch([
-          env.DB.prepare('DELETE FROM dynamic_records;'),
-          env.DB.prepare('DELETE FROM correspondence;'),
-          env.DB.prepare('DELETE FROM legal_proceedings;'),
-          env.DB.prepare('DELETE FROM charges;'),
-          env.DB.prepare('DELETE FROM detentions;'),
-          env.DB.prepare('DELETE FROM detainees;'),
-          env.DB.prepare('DELETE FROM aggregate_rollups;')
-        ]);
-        return new Response(JSON.stringify({ success: true }), { status: 200, headers: corsHeaders });
+        if (request.headers.get('X-Confirm-Destructive') !== 'true') {
+          return new Response(
+            JSON.stringify({ error: 'Confirmation required: include X-Confirm-Destructive: true header for database reset' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
+        const scope = url.searchParams.get('scope') || 'all';
+
+        if (scope === 'staging') {
+          // Purge all raw staging records and safely orphan all detentions without removing them from normalized tables
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM dynamic_records;'),
+            env.DB.prepare('UPDATE detentions SET category = NULL WHERE category IS NOT NULL;')
+          ]);
+          await recordAuditLog(env.DB, authUser, 'DATABASE_STAGING_PURGED', null, { scope: 'staging', orphanedRelational: true }, request);
+          return new Response(JSON.stringify({ success: true, scope: 'staging', orphanedRelational: true }), { status: 200, headers: corsHeaders });
+        } else if (scope === 'relational') {
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM correspondence_notes;'),
+            env.DB.prepare('DELETE FROM correspondence;'),
+            env.DB.prepare('DELETE FROM legal_proceedings;'),
+            env.DB.prepare('DELETE FROM habeas;'),
+            env.DB.prepare('DELETE FROM charges;'),
+            env.DB.prepare('DELETE FROM detentions;'),
+            env.DB.prepare('DELETE FROM detainees;'),
+            env.DB.prepare('DELETE FROM facilities;'),
+            env.DB.prepare('DELETE FROM agencies;'),
+            env.DB.prepare('DELETE FROM aggregate_rollups;')
+          ]);
+          await recordAuditLog(env.DB, authUser, 'DATABASE_RELATIONAL_CLEARED', null, { scope: 'relational' }, request);
+          return new Response(JSON.stringify({ success: true, scope: 'relational' }), { status: 200, headers: corsHeaders });
+        } else {
+          // Full Reset (scope === 'all')
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM dynamic_records;'),
+            env.DB.prepare('DELETE FROM correspondence_notes;'),
+            env.DB.prepare('DELETE FROM correspondence;'),
+            env.DB.prepare('DELETE FROM legal_proceedings;'),
+            env.DB.prepare('DELETE FROM habeas;'),
+            env.DB.prepare('DELETE FROM charges;'),
+            env.DB.prepare('DELETE FROM detentions;'),
+            env.DB.prepare('DELETE FROM detainees;'),
+            env.DB.prepare('DELETE FROM facilities;'),
+            env.DB.prepare('DELETE FROM agencies;'),
+            env.DB.prepare('DELETE FROM aggregate_rollups;')
+          ]);
+          await recordAuditLog(env.DB, authUser, 'DATABASE_CLEARED', null, { scope: 'all' }, request);
+          return new Response(JSON.stringify({ success: true, scope: 'all' }), { status: 200, headers: corsHeaders });
+        }
       }
 
-      // 13. Records: Delete By Category (Admin only - fully cascades across normalized tables)
+      // 13. Records: Delete By Category (Admin only + explicit confirmation header + Step-Up Required)
       if (path.startsWith('/api/records/category/') && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to delete category records' }), { status: 403, headers: corsHeaders });
         }
+        if (request.headers.get('X-Confirm-Destructive') !== 'true') {
+          return new Response(
+            JSON.stringify({ error: 'Confirmation required: include X-Confirm-Destructive: true header for category deletion' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+        if (stepUpErr) return stepUpErr;
         const category = decodeURIComponent(path.split('/api/records/category/')[1] || '');
         if (!category) {
           return new Response(JSON.stringify({ error: 'Category required' }), { status: 400, headers: corsHeaders });
         }
+        const scope = url.searchParams.get('scope') || 'all';
 
-        await env.DB.batch([
-          // 1. Delete raw staging records for this category
-          env.DB.prepare('DELETE FROM dynamic_records WHERE category = ?;').bind(category),
-          // 2. Delete charges linked to detentions in this category
-          env.DB.prepare(`
-            DELETE FROM charges 
-            WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
-          `).bind(category),
-          // 3. Delete legal proceedings linked to detentions in this category
-          env.DB.prepare(`
-            DELETE FROM legal_proceedings 
-            WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
-          `).bind(category),
-          // 4. Delete detentions in this category
-          env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
-          // 5. Delete correspondence for detainees who no longer have detentions
-          env.DB.prepare(`
-            DELETE FROM correspondence 
-            WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
-          `),
-          // 6. Delete orphaned detainees who no longer have detentions
-          env.DB.prepare(`
-            DELETE FROM detainees 
-            WHERE id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
-          `)
-        ]);
-
-        return new Response(JSON.stringify({ success: true, category }), { status: 200, headers: corsHeaders });
+        if (scope === 'staging') {
+          // Delete raw staging records and safely orphan related detentions without removing them from normalized tables
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM dynamic_records WHERE category = ?;').bind(category),
+            env.DB.prepare('UPDATE detentions SET category = NULL WHERE category = ?;').bind(category)
+          ]);
+          await recordAuditLog(env.DB, authUser, 'CATEGORY_STAGING_DELETED', null, { category, scope: 'staging', orphanedRelational: true }, request);
+          return new Response(JSON.stringify({ success: true, category, scope: 'staging', orphanedRelational: true }), { status: 200, headers: corsHeaders });
+        } else if (scope === 'relational') {
+          // Delete ONLY normalized relational records linked to detentions in this category
+          await env.DB.batch([
+            // 1. Delete charges linked to detentions in this category
+            env.DB.prepare(`
+              DELETE FROM charges 
+              WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
+            `).bind(category),
+            // 2. Delete legal proceedings linked to detentions in this category
+            env.DB.prepare(`
+              DELETE FROM legal_proceedings 
+              WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
+            `).bind(category),
+            // 2b. Prune orphaned habeas notes
+            env.DB.prepare(`
+              DELETE FROM habeas
+              WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
+            `),
+            // 3. Delete detentions in this category
+            env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
+            // 4. Delete correspondence & notes for detainees who no longer have detentions
+            env.DB.prepare(`
+              DELETE FROM correspondence_notes
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM correspondence 
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            // 5. Delete orphaned detainees who no longer have detentions
+            env.DB.prepare(`
+              DELETE FROM detainees 
+              WHERE id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            // 6. Prune orphaned facilities & agencies no longer referenced by any detention
+            env.DB.prepare(`
+              DELETE FROM facilities
+              WHERE id NOT IN (
+                SELECT came_from FROM detentions WHERE came_from IS NOT NULL
+                UNION
+                SELECT sent_to FROM detentions WHERE sent_to IS NOT NULL
+              )
+            `),
+            env.DB.prepare(`
+              DELETE FROM agencies
+              WHERE id NOT IN (SELECT DISTINCT delivering_agency FROM detentions WHERE delivering_agency IS NOT NULL)
+            `)
+          ]);
+          await recordAuditLog(env.DB, authUser, 'CATEGORY_RELATIONAL_DELETED', null, { category, scope: 'relational' }, request);
+          return new Response(JSON.stringify({ success: true, category, scope: 'relational' }), { status: 200, headers: corsHeaders });
+        } else {
+          // Default / Legacy 'all' cascade
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM dynamic_records WHERE category = ?;').bind(category),
+            env.DB.prepare(`
+              DELETE FROM charges 
+              WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
+            `).bind(category),
+            env.DB.prepare(`
+              DELETE FROM legal_proceedings 
+              WHERE detention_id IN (SELECT id FROM detentions WHERE category = ?)
+            `).bind(category),
+            env.DB.prepare(`
+              DELETE FROM habeas
+              WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
+            `),
+            env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
+            env.DB.prepare(`
+              DELETE FROM correspondence_notes
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM correspondence 
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM detainees 
+              WHERE id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM facilities
+              WHERE id NOT IN (
+                SELECT came_from FROM detentions WHERE came_from IS NOT NULL
+                UNION
+                SELECT sent_to FROM detentions WHERE sent_to IS NOT NULL
+              )
+            `),
+            env.DB.prepare(`
+              DELETE FROM agencies
+              WHERE id NOT IN (SELECT DISTINCT delivering_agency FROM detentions WHERE delivering_agency IS NOT NULL)
+            `)
+          ]);
+          await recordAuditLog(env.DB, authUser, 'CATEGORY_DELETED', null, { category, scope: 'all' }, request);
+          return new Response(JSON.stringify({ success: true, category, scope: 'all' }), { status: 200, headers: corsHeaders });
+        }
       }
 
       // 14. Maintenance: Run 1-Year Retention Purge & Rollup (Admin only)
@@ -1353,12 +3257,22 @@ export default {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to trigger retention purge' }), { status: 403, headers: corsHeaders });
         }
         const result = await runRetentionJob(env.DB);
+        await recordAuditLog(env.DB, authUser, 'RETENTION_PURGE', null, { ...result }, request);
         return new Response(JSON.stringify({ success: true, result }), { status: 200, headers: corsHeaders });
       }
 
       return new Response(JSON.stringify({ error: 'Not Found' }), { status: 404, headers: corsHeaders });
 
     } catch (err: any) {
+      if (err instanceof PayloadTooLargeError) {
+        return new Response(JSON.stringify({ error: err.message }), { status: 413, headers: corsHeaders });
+      }
+      if (err instanceof InvalidJsonError) {
+        return new Response(JSON.stringify({ error: err.message }), { status: 400, headers: corsHeaders });
+      }
+      if (err instanceof SessionServiceUnavailableError) {
+        return new Response(JSON.stringify({ error: err.message }), { status: 503, headers: corsHeaders });
+      }
       console.error('API Error:', err);
       return new Response(JSON.stringify({ error: 'An unexpected internal error occurred.' }), { status: 500, headers: corsHeaders });
     }

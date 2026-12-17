@@ -13,7 +13,18 @@ import {
 } from 'react-native';
 import {
   AdminUser,
+  AuditLogEntry,
+  DashboardStats,
+  EntityTableName,
+  UserRole,
   getAdminUsers,
+  getAuditLogs,
+  getDashboardStats,
+  getStorageMode,
+  getRecords,
+  getSpreadsheetCategories,
+  CategoryBreakdown,
+  deleteCategoryRecords,
   updateUserRole,
   updateUserStatus,
   unlockUserAccount,
@@ -23,15 +34,125 @@ import {
   inviteUser,
   registerUser,
   runRetentionPurge,
-  clearDatabase
+  clearDatabase,
+  StepUpRequiredError,
+  verifyStepUp
 } from '../services/dataService';
+import { AdminEntityInspectorModal } from '../components/AdminEntityInspectorModal';
 
 interface AdminViewProps {
   currentUser?: { email?: string | null; role?: string | null } | null;
+  storageMode?: string;
   onDataChanged?: () => void;
+  onForceRelogin?: () => void;
 }
 
-export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
+const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
+  {
+    label: 'Authentication',
+    actions: ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'ACCOUNT_LOCKED', 'ACCOUNT_UNLOCKED', 'STEP_UP_VERIFIED', 'STEP_UP_FAILED'],
+  },
+  {
+    label: 'Users & RBAC',
+    actions: [
+      'ADMIN_BOOTSTRAPPED',
+      'USER_REGISTERED',
+      'USER_INVITED',
+      'USER_ACTIVATED',
+      'ROLE_CHANGED',
+      'STATUS_CHANGED',
+      'INVITE_RESET',
+      'PASSWORD_RESET',
+      'USER_DELETED',
+    ],
+  },
+  {
+    label: 'Records & Edits',
+    actions: [
+      'DETAINEE_UPDATED',
+      'DETAINED_RECORD_EDITED',
+      'CHARGE_MODIFIED',
+      'LEGAL_PROCEEDING_MODIFIED',
+      'CORRESPONDENCE_MODIFIED',
+      'CORRESPONDENCE_NOTE_ADDED',
+      'CORRESPONDENCE_AUTO_ENDED',
+      'PENPAL_ACCOUNT_LINKED',
+    ],
+  },
+  {
+    label: 'Ingestion & Export',
+    actions: [
+      'INGESTION_ANALYZED',
+      'CURATED_INGESTION_COMMITTED',
+      'IMPORT_MANUAL_OVERRIDE',
+      'BATCH_INGESTION',
+      'DATA_EXPORTED',
+      'PENPAL_ROSTER_EXPORTED',
+    ],
+  },
+  {
+    label: 'Deletions & Maintenance',
+    actions: [
+      'RETENTION_PURGE',
+      'CATEGORY_STAGING_DELETED',
+      'CATEGORY_RELATIONAL_DELETED',
+      'CATEGORY_DELETED',
+      'DATABASE_STAGING_PURGED',
+      'DATABASE_RELATIONAL_CLEARED',
+      'DATABASE_CLEARED',
+    ],
+  },
+];
+
+const KNOWN_AUDIT_ACTIONS = new Set(AUDIT_ACTION_GROUPS.flatMap(g => g.actions));
+
+const parseUTCDate = (dateStr?: string | null): Date | null => {
+  if (!dateStr) return null;
+  let s = dateStr.trim();
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}/.test(s)) {
+    s = s.replace(' ', 'T') + 'Z';
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(s)) {
+    s = s + 'Z';
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+};
+
+const formatCSTDate = (dateStr?: string | null) => {
+  const d = parseUTCDate(dateStr);
+  if (!d) return 'N/A';
+  try {
+    return d.toLocaleDateString('en-US', {
+      timeZone: 'America/Chicago',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    });
+  } catch {
+    return dateStr || 'N/A';
+  }
+};
+
+const formatCSTDateTime = (dateStr?: string | null) => {
+  const d = parseUTCDate(dateStr);
+  if (!d) return 'N/A';
+  try {
+    return d.toLocaleString('en-US', {
+      timeZone: 'America/Chicago',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return dateStr || 'N/A';
+  }
+};
+
+export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelogin }: AdminViewProps) {
   // State: User Directory
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState<boolean>(true);
@@ -41,12 +162,13 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
 
   // State: Filter & Search
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [roleFilter, setRoleFilter] = useState<'ALL' | 'admin' | 'analyst' | 'viewer'>('ALL');
+  const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'active' | 'suspended' | 'pending' | 'locked'>('ALL');
 
   // State: Invite Team Member
   const [inviteEmail, setInviteEmail] = useState<string>('');
-  const [inviteRole, setInviteRole] = useState<'viewer' | 'analyst' | 'admin'>('analyst');
+  const [inviteName, setInviteName] = useState<string>('');
+  const [inviteRole, setInviteRole] = useState<UserRole>('analyst');
   const [inviteLoading, setInviteLoading] = useState<boolean>(false);
   const [generatedInviteLink, setGeneratedInviteLink] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
@@ -54,8 +176,9 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
   // State: Direct Provisioning Modal
   const [showDirectModal, setShowDirectModal] = useState<boolean>(false);
   const [directEmail, setDirectEmail] = useState<string>('');
+  const [directName, setDirectName] = useState<string>('');
   const [directPassword, setDirectPassword] = useState<string>('');
-  const [directRole, setDirectRole] = useState<'viewer' | 'analyst' | 'admin'>('viewer');
+  const [directRole, setDirectRole] = useState<UserRole>('viewer');
   const [directLoading, setDirectLoading] = useState<boolean>(false);
 
   // State: Manual Password Reset Modal
@@ -66,10 +189,70 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
   // State: Retention & DB Maintenance
   const [purgeLoading, setPurgeLoading] = useState<boolean>(false);
   const [purgeResult, setPurgeResult] = useState<string | null>(null);
-  const [clearLoading, setClearLoading] = useState<boolean>(false);
+  const [activeMaintenanceAction, setActiveMaintenanceAction] = useState<'staging' | 'relational' | 'all' | null>(null);
+
+  // State: Audit Logs
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [loadingAuditLogs, setLoadingAuditLogs] = useState<boolean>(true);
+  const [auditActionFilter, setAuditActionFilter] = useState<string>('ALL');
+  const [availableAuditActions, setAvailableAuditActions] = useState<string[]>([]);
+  const [auditFiltersExpanded, setAuditFiltersExpanded] = useState<boolean>(true);
+  const [selectedLogMetadata, setSelectedLogMetadata] = useState<AuditLogEntry | null>(null);
+  const [auditTotalCount, setAuditTotalCount] = useState<number>(0);
+  const [auditCurrentPage, setAuditCurrentPage] = useState<number>(1);
+  const [auditPageSize, setAuditPageSize] = useState<number>(5);
+
+  const auditActionGroups = useMemo(() => {
+    const extraActions = availableAuditActions.filter(a => !KNOWN_AUDIT_ACTIONS.has(a));
+    if (extraActions.length === 0) return AUDIT_ACTION_GROUPS;
+    return [...AUDIT_ACTION_GROUPS, { label: 'Other', actions: extraActions }];
+  }, [availableAuditActions]);
+
+  // State: Imported Spreadsheet Categories
+  const [categories, setCategories] = useState<CategoryBreakdown[]>([]);
+  const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
+  const [deletingCategoryAction, setDeletingCategoryAction] = useState<{ category: string; scope: 'staging' | 'relational' } | null>(null);
+
+  // State: Normalized Relational Entity Live Counts & Inspector Modal
+  const [entityCounts, setEntityCounts] = useState<DashboardStats['counts'] | null>(null);
+  const [loadingEntityCounts, setLoadingEntityCounts] = useState<boolean>(true);
+  const [inspectedEntityTable, setInspectedEntityTable] = useState<EntityTableName | null>(null);
 
   // Action busy indicators per user id
   const [busyUsers, setBusyUsers] = useState<Record<string, string>>({});
+
+  // State: Step-Up Re-Authentication Modal (for destructive / high-privilege admin actions)
+  const [pendingStepUp, setPendingStepUp] = useState<{ label: string; retry: () => Promise<void> } | null>(null);
+  const [stepUpPassword, setStepUpPassword] = useState<string>('');
+  const [stepUpLoading, setStepUpLoading] = useState<boolean>(false);
+  const [stepUpError, setStepUpError] = useState<string | null>(null);
+
+  const openStepUpModal = (label: string, retry: () => Promise<void>) => {
+    setStepUpPassword('');
+    setStepUpError(null);
+    setPendingStepUp({ label, retry });
+  };
+
+  const handleConfirmStepUp = async () => {
+    if (!pendingStepUp) return;
+    if (!stepUpPassword) {
+      setStepUpError('Please enter your current password to confirm your identity.');
+      return;
+    }
+    setStepUpLoading(true);
+    setStepUpError(null);
+    try {
+      await verifyStepUp(stepUpPassword);
+      const retryFn = pendingStepUp.retry;
+      setPendingStepUp(null);
+      setStepUpPassword('');
+      await retryFn();
+    } catch (err: any) {
+      setStepUpError(err.message || 'Identity confirmation failed.');
+    } finally {
+      setStepUpLoading(false);
+    }
+  };
 
   const setBusy = (userId: string, action: string | null) => {
     setBusyUsers(prev => {
@@ -97,13 +280,155 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     }
   };
 
+  const loadAuditLogs = async (
+    page: number = auditCurrentPage,
+    size: number = auditPageSize,
+    action: string = auditActionFilter,
+    isSilent: boolean = false
+  ) => {
+    if (!isSilent) setLoadingAuditLogs(true);
+    try {
+      const actionParam = action === 'ALL' ? undefined : action;
+      const offset = (page - 1) * size;
+      const res = await getAuditLogs(size, offset, actionParam);
+      setAuditLogs(res.logs || []);
+      setAuditTotalCount(typeof res.total === 'number' ? res.total : (res.logs || []).length);
+      if (Array.isArray(res.availableActions)) {
+        setAvailableAuditActions(res.availableActions);
+      }
+    } catch (err: any) {
+      console.error('Failed to load audit logs:', err);
+    } finally {
+      if (!isSilent) setLoadingAuditLogs(false);
+    }
+  };
+
+  const handleAuditPageChange = (newPage: number) => {
+    setAuditCurrentPage(newPage);
+    loadAuditLogs(newPage, auditPageSize, auditActionFilter, false);
+  };
+
+  const loadCategories = async (isSilent: boolean = false) => {
+    if (!isSilent) setLoadingCategories(true);
+    try {
+      const list = await getSpreadsheetCategories();
+      setCategories(list);
+    } catch (err: any) {
+      console.error('Failed to load categories:', err);
+    } finally {
+      if (!isSilent) setLoadingCategories(false);
+    }
+  };
+
+  const loadEntityCounts = async (isSilent: boolean = false) => {
+    if (!isSilent) setLoadingEntityCounts(true);
+    try {
+      const stats = await getDashboardStats();
+      setEntityCounts(stats?.counts || null);
+    } catch (err: any) {
+      console.error('Failed to load entity counts:', err);
+    } finally {
+      if (!isSilent) setLoadingEntityCounts(false);
+    }
+  };
+
+  const handleDeleteCategoryStaging = (category: string) => {
+    const confirmDelete = async () => {
+      setDeletingCategoryAction({ category, scope: 'staging' });
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      try {
+        await deleteCategoryRecords(category, 'staging');
+        setSuccessMessage(`Successfully deleted staging for "${category}". Relational records have been safely orphaned and preserved in the database.`);
+        loadCategories(true);
+        if (onDataChanged) onDataChanged();
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`Clear staging records for "${category}"`, confirmDelete);
+        } else {
+          setErrorMessage(err.message || `Failed to clear staging records for "${category}"`);
+        }
+      } finally {
+        setDeletingCategoryAction(null);
+      }
+    };
+
+    const promptMsg = `Clear Staging Records:\n\nAre you sure you want to delete raw staging records for spreadsheet "${category}"?\n\n• Clears raw dynamic_records staging data and removes this spreadsheet from the imported list.\n• ALL normalized detainees, detentions, and charges remain safely in the database (safely orphaned as permanent records).`;
+
+    if (Platform.OS === 'web') {
+      if (window.confirm(promptMsg)) {
+        confirmDelete();
+      }
+    } else {
+      Alert.alert(
+        'Clear Staging Records',
+        promptMsg,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Clear Staging', style: 'destructive', onPress: confirmDelete }
+        ]
+      );
+    }
+  };
+
+  const handleDeleteCategoryRelational = (category: string) => {
+    const confirmDelete = async () => {
+      setDeletingCategoryAction({ category, scope: 'relational' });
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      try {
+        await deleteCategoryRecords(category, 'relational');
+        setSuccessMessage(`Successfully deleted relational records for "${category}". Raw staging records remain intact.`);
+        loadCategories(true);
+        loadEntityCounts(true);
+        if (onDataChanged) onDataChanged();
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`Delete relational records for "${category}"`, confirmDelete);
+        } else {
+          setErrorMessage(err.message || `Failed to delete relational records for "${category}"`);
+        }
+      } finally {
+        setDeletingCategoryAction(null);
+      }
+    };
+
+    const promptMsg = `WARNING: Delete Relational Records:\n\nAre you sure you want to delete normalized relational records for "${category}"?\n\n• Permanently removes detentions, charges, legal proceedings, and orphaned detainees associated with this category.\n• Raw staging records in dynamic_records will remain intact.`;
+
+    if (Platform.OS === 'web') {
+      if (window.confirm(promptMsg)) {
+        confirmDelete();
+      }
+    } else {
+      Alert.alert(
+        'Delete Relational Records',
+        promptMsg,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Delete Relational', style: 'destructive', onPress: confirmDelete }
+        ]
+      );
+    }
+  };
+
   useEffect(() => {
     loadUsers();
+    loadAuditLogs(1, 5, 'ALL');
+    loadCategories();
+    loadEntityCounts();
   }, []);
+
+  useEffect(() => {
+    setAuditCurrentPage(1);
+    loadAuditLogs(1, auditPageSize, auditActionFilter, true);
+  }, [auditActionFilter, auditPageSize]);
 
   const handleRefresh = () => {
     setRefreshing(true);
     loadUsers(true);
+    loadAuditLogs(auditCurrentPage, auditPageSize, auditActionFilter, true);
+    loadCategories(true);
+    loadEntityCounts(true);
   };
 
   // Metrics calculation
@@ -111,11 +436,13 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     const total = users.length;
     const admins = users.filter(u => u.role === 'admin' && u.status === 'active').length;
     const analysts = users.filter(u => u.role === 'analyst' && u.status === 'active').length;
+    const coordinators = users.filter(u => u.role === 'penpal_coordinator' && u.status === 'active').length;
     const viewers = users.filter(u => u.role === 'viewer' && u.status === 'active').length;
+    const penpals = users.filter(u => u.role === 'penpal' && u.status === 'active').length;
     const pending = users.filter(u => Boolean(u.is_pending_invite)).length;
     const lockedOrSuspended = users.filter(u => u.status === 'suspended' || Boolean(u.is_locked)).length;
 
-    return { total, admins, analysts, viewers, pending, lockedOrSuspended };
+    return { total, admins, analysts, coordinators, viewers, penpals, pending, lockedOrSuspended };
   }, [users]);
 
   // Filtered users list
@@ -124,7 +451,9 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       // Search
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase().trim();
-        if (!user.email.toLowerCase().includes(query)) return false;
+        const matchesEmail = user.email.toLowerCase().includes(query);
+        const matchesName = (user.name || '').toLowerCase().includes(query);
+        if (!matchesEmail && !matchesName) return false;
       }
 
       // Role filter
@@ -156,17 +485,22 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
 
     setInviteLoading(true);
     try {
-      const res = await inviteUser(inviteEmail.trim(), inviteRole);
+      const res = await inviteUser(inviteEmail.trim(), inviteRole, inviteName.trim() || undefined);
       const origin = (typeof window !== 'undefined' && window.location?.origin)
         ? window.location.origin
         : 'https://aildata-web.pages.dev';
-      const fullLink = `${origin}/?invite=${res.inviteToken}`;
+      const fullLink = `${origin}/#invite=${res.inviteToken}`;
       setGeneratedInviteLink(fullLink);
-      setSuccessMessage(`Invitation link created for ${res.email} (${res.role.toUpperCase()}). Valid for 7 days.`);
+      setSuccessMessage(`Invitation link created for ${res.email} (${formatRoleLabel(res.role)}). Valid for 7 days.`);
       setInviteEmail('');
+      setInviteName('');
       await loadUsers(true);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to generate invitation link.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Invite administrator ${inviteEmail.trim()}`, handleInviteUser);
+      } else {
+        setErrorMessage(err.message || 'Failed to generate invitation link.');
+      }
     } finally {
       setInviteLoading(false);
     }
@@ -195,31 +529,40 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
 
     setDirectLoading(true);
     try {
-      await registerUser(directEmail.trim(), directPassword, directRole);
+      await registerUser(directEmail.trim(), directPassword, directRole, directName.trim() || undefined);
       setShowDirectModal(false);
       setDirectEmail('');
+      setDirectName('');
       setDirectPassword('');
       setSuccessMessage(`Account directly provisioned for ${directEmail.trim()}.`);
       await loadUsers(true);
     } catch (err: any) {
-      Alert.alert('Provisioning Failed', err.message || 'Failed to create user account.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Provision administrator ${directEmail.trim()}`, handleDirectProvision);
+      } else {
+        Alert.alert('Provisioning Failed', err.message || 'Failed to create user account.');
+      }
     } finally {
       setDirectLoading(false);
     }
   };
 
   // Role Change Handler
-  const handleChangeRole = async (user: AdminUser, newRole: 'viewer' | 'analyst' | 'admin') => {
+  const handleChangeRole = async (user: AdminUser, newRole: UserRole) => {
     if (user.role === newRole) return;
     setBusy(user.id, 'role');
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
       await updateUserRole(user.id, newRole);
-      setSuccessMessage(`Updated ${user.email} role to ${newRole.toUpperCase()}.`);
+      setSuccessMessage(`Updated ${user.email} role to ${formatRoleLabel(newRole)}.`);
       await loadUsers(true);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to change role.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Change ${user.email} role to ${formatRoleLabel(newRole)}`, () => handleChangeRole(user, newRole));
+      } else {
+        setErrorMessage(err.message || 'Failed to change role.');
+      }
     } finally {
       setBusy(user.id, null);
     }
@@ -229,24 +572,38 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
   const handleToggleStatus = async (user: AdminUser) => {
     const nextStatus = user.status === 'active' ? 'suspended' : 'active';
     const actionLabel = nextStatus === 'suspended' ? 'Deactivate' : 'Reactivate';
+    const activeMatchesNote =
+      nextStatus === 'suspended' && Number(user.active_penpal_matches || 0) > 0
+        ? `\n\nThis will also automatically end ${user.active_penpal_matches} active penpal match(es).`
+        : '';
 
     if (Platform.OS === 'web') {
-      const confirmed = window.confirm(`Are you sure you want to ${actionLabel.toLowerCase()} account ${user.email}?`);
+      const confirmed = window.confirm(`Are you sure you want to ${actionLabel.toLowerCase()} account ${user.email}?${activeMatchesNote}`);
       if (!confirmed) return;
     }
 
-    setBusy(user.id, 'status');
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    try {
-      await updateUserStatus(user.id, nextStatus);
-      setSuccessMessage(`Account ${user.email} is now ${nextStatus.toUpperCase()}.`);
-      await loadUsers(true);
-    } catch (err: any) {
-      setErrorMessage(err.message || `Failed to ${actionLabel.toLowerCase()} user.`);
-    } finally {
-      setBusy(user.id, null);
-    }
+    const executeStatusChange = async () => {
+      setBusy(user.id, 'status');
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      try {
+        const res = await updateUserStatus(user.id, nextStatus);
+        const endedNote = res.autoEndedMatches
+          ? ` (${res.autoEndedMatches} active penpal match(es) automatically ended.)`
+          : '';
+        setSuccessMessage(`Account ${user.email} is now ${nextStatus.toUpperCase()}.${endedNote}`);
+        await loadUsers(true);
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`${actionLabel} administrator ${user.email}`, executeStatusChange);
+        } else {
+          setErrorMessage(err.message || `Failed to ${actionLabel.toLowerCase()} user.`);
+        }
+      } finally {
+        setBusy(user.id, null);
+      }
+    };
+    await executeStatusChange();
   };
 
   // Unlock Account Handler
@@ -275,12 +632,16 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       const origin = (typeof window !== 'undefined' && window.location?.origin)
         ? window.location.origin
         : 'https://aildata-web.pages.dev';
-      const fullLink = `${origin}/?invite=${res.inviteToken}`;
+      const fullLink = `${origin}/#invite=${res.inviteToken}`;
       setGeneratedInviteLink(fullLink);
       setSuccessMessage(`Fresh activation link generated for ${user.email}. Valid for 7 days.`);
       await loadUsers(true);
     } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to generate link.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Reset activation link & revoke credentials for ${user.email}`, () => handleReissueInvite(user));
+      } else {
+        setErrorMessage(err.message || 'Failed to generate link.');
+      }
     } finally {
       setBusy(user.id, null);
     }
@@ -302,7 +663,11 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       setNewPassword('');
       await loadUsers(true);
     } catch (err: any) {
-      Alert.alert('Error', err.message || 'Failed to reset password.');
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(`Reset password for ${resetModalUser.email}`, handleDirectPasswordReset);
+      } else {
+        Alert.alert('Error', err.message || 'Failed to reset password.');
+      }
     } finally {
       setResetLoading(false);
     }
@@ -316,24 +681,38 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       return;
     }
 
-    const message = `Are you sure you want to permanently delete user "${user.email}"? This action cannot be undone.`;
+    const activeMatchesNote =
+      Number(user.active_penpal_matches || 0) > 0
+        ? `\n\nThis will also automatically end ${user.active_penpal_matches} active penpal match(es).`
+        : '';
+    const message = `Are you sure you want to permanently delete user "${user.email}"? This action cannot be undone.${activeMatchesNote}`;
     if (Platform.OS === 'web') {
       const confirmed = window.confirm(message);
       if (!confirmed) return;
     }
 
-    setBusy(user.id, 'delete');
-    setErrorMessage(null);
-    setSuccessMessage(null);
-    try {
-      await deleteUserAccount(user.id);
-      setSuccessMessage(`User ${user.email} was permanently deleted.`);
-      await loadUsers(true);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to delete user.');
-    } finally {
-      setBusy(user.id, null);
-    }
+    const executeDelete = async () => {
+      setBusy(user.id, 'delete');
+      setErrorMessage(null);
+      setSuccessMessage(null);
+      try {
+        const res = await deleteUserAccount(user.id);
+        const endedNote = res.autoEndedMatches
+          ? ` (${res.autoEndedMatches} active penpal match(es) automatically ended.)`
+          : '';
+        setSuccessMessage(`User ${user.email} was permanently deleted.${endedNote}`);
+        await loadUsers(true);
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal(`Permanently delete user ${user.email}`, executeDelete);
+        } else {
+          setErrorMessage(err.message || 'Failed to delete user.');
+        }
+      } finally {
+        setBusy(user.id, null);
+      }
+    };
+    await executeDelete();
   };
 
   // Maintenance Handlers
@@ -343,6 +722,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     try {
       const res = await runRetentionPurge();
       setPurgeResult(`Purge complete: ${res.result?.purged_records ?? 0} records rolled up & removed.`);
+      loadEntityCounts(true);
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
       Alert.alert('Purge Error', err.message || 'Purge failed.');
@@ -351,23 +731,89 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
     }
   };
 
-  const handleClearDatabase = async () => {
-    const msg = 'CRITICAL WARNING: This will permanently delete ALL detainee profiles, charges, detentions, correspondence, and dynamic records. Are you completely sure?';
+  const handlePurgeAllStaging = async () => {
+    const msg = 'Are you sure you want to purge ALL raw staging records across all spreadsheets?\n\n• Clears dynamic_records staging data and removes all spreadsheets from the active import list.\n• ALL normalized detainee profiles, charges, detentions, and rollups remain 100% intact as permanent records.';
+    if (Platform.OS === 'web') {
+      if (!window.confirm(msg)) return;
+    }
+    const runStagingPurge = async () => {
+      setActiveMaintenanceAction('staging');
+      try {
+        await clearDatabase('staging');
+        Alert.alert('Staging Purged', 'All raw spreadsheet staging records have been cleared. Relational records remain safely orphaned and fully intact.');
+        loadCategories(true);
+        if (onDataChanged) onDataChanged();
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal('Purge all raw staging records', runStagingPurge);
+        } else {
+          Alert.alert('Purge Failed', err.message || 'Failed to purge staging records.');
+        }
+      } finally {
+        setActiveMaintenanceAction(null);
+      }
+    };
+    await runStagingPurge();
+  };
+
+  const handleClearNormalized = async () => {
+    const msg = 'CRITICAL WARNING: This will permanently delete ALL normalized detainee profiles, charges, detentions, legal proceedings, and correspondence.\n\n• Raw staging imports in dynamic_records will remain intact.\n• Are you sure?';
     if (Platform.OS === 'web') {
       if (!window.confirm(msg)) return;
       if (!window.confirm('Please confirm a second time: This cannot be undone.')) return;
     }
-    setClearLoading(true);
-    try {
-      await clearDatabase();
-      Alert.alert('Database Reset', 'All dynamic records and relational entities have been wiped.');
-      if (onDataChanged) onDataChanged();
-      await loadUsers(true);
-    } catch (err: any) {
-      Alert.alert('Reset Failed', err.message || 'Database reset failed.');
-    } finally {
-      setClearLoading(false);
+    const runRelationalClear = async () => {
+      setActiveMaintenanceAction('relational');
+      try {
+        await clearDatabase('relational');
+        Alert.alert('Normalized Database Cleared', 'All normalized detainee profiles and relational entities have been wiped. Staging imports remain preserved.');
+        loadCategories(true);
+        loadEntityCounts(true);
+        if (onDataChanged) onDataChanged();
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal('Clear all normalized relational records', runRelationalClear);
+        } else {
+          Alert.alert('Clear Failed', err.message || 'Failed to clear normalized records.');
+        }
+      } finally {
+        setActiveMaintenanceAction(null);
+      }
+    };
+    await runRelationalClear();
+  };
+
+  const handleFullReset = async () => {
+    const msg = 'CRITICAL WARNING: This will permanently delete ALL detainee profiles, charges, detentions, correspondence, AND dynamic staging records.\n\nAre you completely sure?';
+    if (Platform.OS === 'web') {
+      if (!window.confirm(msg)) return;
+      if (!window.confirm('FINAL CONFIRMATION: Type OK or press Enter to completely erase all data records. Admin users and audit logs will be kept.')) return;
     }
+    const runFullReset = async () => {
+      setActiveMaintenanceAction('all');
+      try {
+        await clearDatabase('all');
+        Alert.alert('Database Reset', 'All dynamic staging records and relational entities have been wiped.');
+        loadCategories(true);
+        loadEntityCounts(true);
+        if (onDataChanged) onDataChanged();
+        await loadUsers(true);
+      } catch (err: any) {
+        if (err instanceof StepUpRequiredError) {
+          openStepUpModal('Full database reset (staging + relational)', runFullReset);
+        } else {
+          Alert.alert('Reset Failed', err.message || 'Database reset failed.');
+        }
+      } finally {
+        setActiveMaintenanceAction(null);
+      }
+    };
+    await runFullReset();
+  };
+
+  const formatRoleLabel = (role: string) => {
+    if (role === 'penpal_coordinator') return 'COORDINATOR';
+    return role.toUpperCase();
   };
 
   const getRoleBadgeStyle = (role: string) => {
@@ -376,10 +822,18 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
         return { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c' };
       case 'analyst':
         return { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' };
+      case 'penpal_coordinator':
+        return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
+      case 'penpal':
+        return { bg: '#f0fdfa', border: '#99f6e4', text: '#0f766e' };
       default:
         return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
     }
   };
+
+  const auditTotalPages = Math.max(1, Math.ceil(auditTotalCount / auditPageSize));
+  const auditStartCount = auditTotalCount === 0 ? 0 : (auditCurrentPage - 1) * auditPageSize + 1;
+  const auditEndCount = Math.min(auditCurrentPage * auditPageSize, auditTotalCount);
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
@@ -467,10 +921,20 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
           <Text style={[styles.metricValue, { color: '#1d4ed8' }]}>{metrics.analysts}</Text>
           <Text style={styles.metricSub}>Data Ingestion & Edit</Text>
         </View>
+        <View style={[styles.metricCard, { borderLeftColor: '#7c3aed' }]}>
+          <Text style={styles.metricLabel}>Coordinators</Text>
+          <Text style={[styles.metricValue, { color: '#6d28d9' }]}>{metrics.coordinators}</Text>
+          <Text style={styles.metricSub}>Penpal Coordination</Text>
+        </View>
         <View style={[styles.metricCard, { borderLeftColor: '#22c55e' }]}>
           <Text style={styles.metricLabel}>Viewers</Text>
           <Text style={[styles.metricValue, { color: '#15803d' }]}>{metrics.viewers}</Text>
           <Text style={styles.metricSub}>Read-Only Access</Text>
+        </View>
+        <View style={[styles.metricCard, { borderLeftColor: '#14b8a6' }]}>
+          <Text style={styles.metricLabel}>Penpals</Text>
+          <Text style={[styles.metricValue, { color: '#0f766e' }]}>{metrics.penpals}</Text>
+          <Text style={styles.metricSub}>Volunteer Matches</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#f59e0b' }]}>
           <Text style={styles.metricLabel}>Pending Invites</Text>
@@ -487,10 +951,10 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       {/* Section 1: Invite / Provision New User */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <View>
+          <View style={{ flex: 1, minWidth: 220 }}>
             <Text style={styles.cardTitle}>➕ Provision & Invite Users</Text>
             <Text style={styles.cardSubtitle}>
-              Invite team members via a 7-day self-service activation link, or provision directly.
+              Invite team members via a 7-day activation link (they can set a password or sign in with Google if enabled), or provision directly.
             </Text>
           </View>
           <TouchableOpacity
@@ -503,7 +967,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
 
         <View style={styles.provisionForm}>
           <View style={styles.formRow}>
-            <View style={{ flex: 2 }}>
+            <View style={{ flex: 2, minWidth: 200, maxWidth: '100%' }}>
               <Text style={styles.inputLabel}>Team Member Email</Text>
               <TextInput
                 style={styles.textInput}
@@ -516,24 +980,35 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
               />
             </View>
 
-            <View style={{ flex: 1.5 }}>
+            <View style={{ flex: 1.5, minWidth: 160, maxWidth: '100%' }}>
+              <Text style={styles.inputLabel}>Display Name (Optional)</Text>
+              <TextInput
+                style={styles.textInput}
+                placeholder="e.g., Jane Doe"
+                placeholderTextColor="#94a3b8"
+                value={inviteName}
+                onChangeText={setInviteName}
+              />
+            </View>
+
+            <View style={{ flex: 2, minWidth: 240, maxWidth: '100%' }}>
               <Text style={styles.inputLabel}>Assigned Role</Text>
               <View style={styles.rolePickerRow}>
-                {(['viewer', 'analyst', 'admin'] as const).map(r => (
+                {(['penpal', 'viewer', 'penpal_coordinator', 'analyst', 'admin'] as const).map(r => (
                   <TouchableOpacity
                     key={r}
                     style={[styles.rolePill, inviteRole === r && styles.rolePillActive]}
                     onPress={() => setInviteRole(r)}
                   >
                     <Text style={[styles.rolePillText, inviteRole === r && styles.rolePillTextActive]}>
-                      {r.toUpperCase()}
+                      {formatRoleLabel(r)}
                     </Text>
                   </TouchableOpacity>
                 ))}
               </View>
             </View>
 
-            <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+            <View style={{ flex: 1, minWidth: 180, maxWidth: '100%', justifyContent: 'flex-end' }}>
               <TouchableOpacity
                 style={[styles.primaryButton, inviteLoading && styles.disabledButton]}
                 onPress={handleInviteUser}
@@ -553,7 +1028,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
       {/* Section 2: User Directory & Security Management */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <View>
+          <View style={{ flex: 1, minWidth: 220 }}>
             <Text style={styles.cardTitle}>👥 Team Directory & Access Control</Text>
             <Text style={styles.cardSubtitle}>
               Manage permissions, suspend/reactivate accounts, clear failed login locks, and re-issue credentials.
@@ -585,14 +1060,14 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
           {/* Role Filter Pills */}
           <View style={styles.filterGroup}>
             <Text style={styles.filterLabel}>Role:</Text>
-            {(['ALL', 'admin', 'analyst', 'viewer'] as const).map(f => (
+            {(['ALL', 'admin', 'analyst', 'penpal_coordinator', 'viewer', 'penpal'] as const).map(f => (
               <TouchableOpacity
                 key={f}
                 style={[styles.filterPill, roleFilter === f && styles.filterPillActive]}
                 onPress={() => setRoleFilter(f)}
               >
                 <Text style={[styles.filterPillText, roleFilter === f && styles.filterPillTextActive]}>
-                  {f.toUpperCase()}
+                  {f === 'ALL' ? 'ALL' : formatRoleLabel(f)}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -641,7 +1116,9 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
                   {/* Left Column: User Identity & Badges */}
                   <View style={styles.userInfoCol}>
                     <View style={styles.userEmailRow}>
-                      <Text style={[styles.userEmail, isSuspended && styles.textMuted]}>{user.email}</Text>
+                      <Text style={[styles.userEmail, isSuspended && styles.textMuted]}>
+                        {user.name && user.name !== user.email ? `${user.name} (${user.email})` : user.email}
+                      </Text>
                       {isSelf && (
                         <View style={styles.selfBadge}>
                           <Text style={styles.selfBadgeText}>YOU</Text>
@@ -653,9 +1130,17 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
                       {/* Role Badge */}
                       <View style={[styles.badgePill, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}>
                         <Text style={[styles.badgePillText, { color: roleStyle.text }]}>
-                          {user.role.toUpperCase()}
+                          {formatRoleLabel(user.role)}
                         </Text>
                       </View>
+
+                      {Number(user.active_penpal_matches || 0) > 0 && (
+                        <View style={[styles.badgePill, { backgroundColor: '#f0fdfa', borderColor: '#99f6e4' }]}>
+                          <Text style={[styles.badgePillText, { color: '#0f766e' }]}>
+                            ✉️ {user.active_penpal_matches} ACTIVE MATCH{Number(user.active_penpal_matches) === 1 ? '' : 'ES'}
+                          </Text>
+                        </View>
+                      )}
 
                       {/* Status Badges */}
                       {isPending ? (
@@ -678,11 +1163,31 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
                           <Text style={styles.badgeLockedText}>🔒 LOCKED ({user.failed_attempts} FAILED)</Text>
                         </View>
                       )}
+
+                      {/* Security Method Badges (Better Auth) */}
+                      {Boolean(user.two_factor_enabled) && (
+                        <View style={[styles.badgePill, styles.badgeSecurity]}>
+                          <Text style={styles.badgeSecurityText}>🛡️ 2FA</Text>
+                        </View>
+                      )}
+                      {Number(user.passkey_count || 0) > 0 && (
+                        <View style={[styles.badgePill, styles.badgeSecurity]}>
+                          <Text style={styles.badgeSecurityText}>
+                            🔑 PASSKEY{Number(user.passkey_count) > 1 ? ` (${user.passkey_count})` : ''}
+                          </Text>
+                        </View>
+                      )}
+                      {Boolean(user.has_google) && (
+                        <View style={[styles.badgePill, styles.badgeGoogle]}>
+                          <Text style={styles.badgeGoogleText}>🌐 GOOGLE</Text>
+                        </View>
+                      )}
                     </View>
 
                     {/* Metadata Subtitle */}
                     <Text style={styles.userMeta}>
-                      Created: {user.created_at ? new Date(user.created_at).toLocaleDateString() : 'N/A'} • Last Login: {user.last_login ? new Date(user.last_login).toLocaleString() : 'Never'}
+                      Created: {formatCSTDate(user.created_at)} • Last Login: {user.last_login ? formatCSTDateTime(user.last_login) : 'Never'}
+                      {typeof user.active_sessions === 'number' ? ` • Active Sessions: ${user.active_sessions}` : ''}
                     </Text>
                   </View>
 
@@ -690,7 +1195,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
                   <View style={styles.roleCol}>
                     <Text style={styles.colLabel}>Change Role:</Text>
                     <View style={styles.miniRoleRow}>
-                      {(['viewer', 'analyst', 'admin'] as const).map(r => (
+                      {(['penpal', 'viewer', 'penpal_coordinator', 'analyst', 'admin'] as const).map(r => (
                         <TouchableOpacity
                           key={r}
                           disabled={busyAction !== undefined || (isSelf && user.role === 'admin' && r !== 'admin')}
@@ -702,7 +1207,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
                           onPress={() => handleChangeRole(user, r)}
                         >
                           <Text style={[styles.miniRoleText, user.role === r && styles.miniRoleTextActive]}>
-                            {r.toUpperCase()}
+                            {formatRoleLabel(r)}
                           </Text>
                         </TouchableOpacity>
                       ))}
@@ -778,13 +1283,427 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
         )}
       </View>
 
-      {/* Section 3: Data Lifecycle & Database Maintenance */}
+      {/* Section 3: Immutable Security & Admin Audit Logs */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
-          <View>
+          <View style={{ flex: 1, minWidth: 220 }}>
+            <Text style={styles.cardTitle}>📋 Immutable Security & Admin Audit Logs</Text>
+            <Text style={styles.cardSubtitle}>
+              Monitor security events, authentication attempts, and administrative actions.
+            </Text>
+          </View>
+          <Text style={styles.countBadge}>
+            {auditTotalCount > 0 
+              ? `Showing ${auditStartCount}–${auditEndCount} of ${auditTotalCount} events`
+              : '0 events'}
+          </Text>
+        </View>
+
+        {/* Action Filter Toolbar */}
+        <View style={styles.toolbar}>
+          <View style={styles.auditFilterContainer}>
+            <View style={styles.auditFilterHeaderRow}>
+              <Text style={styles.filterLabel}>Filter Action:</Text>
+              <TouchableOpacity
+                style={[styles.filterPill, auditActionFilter === 'ALL' && styles.filterPillActive]}
+                onPress={() => setAuditActionFilter('ALL')}
+              >
+                <Text style={[styles.filterPillText, auditActionFilter === 'ALL' && styles.filterPillTextActive]}>
+                  ALL
+                </Text>
+              </TouchableOpacity>
+              {auditActionFilter !== 'ALL' && (
+                <TouchableOpacity
+                  style={[styles.filterPill, styles.filterPillActive]}
+                  onPress={() => setAuditActionFilter('ALL')}
+                >
+                  <Text style={[styles.filterPillText, styles.filterPillTextActive]}>
+                    {auditActionFilter} ✕
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={styles.auditFilterToggle}
+                onPress={() => setAuditFiltersExpanded(prev => !prev)}
+              >
+                <Text style={styles.auditFilterToggleText}>
+                  {auditFiltersExpanded ? 'Hide Action Types ▴' : 'Show All Action Types ▾'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {auditFiltersExpanded && (
+              <View style={styles.auditGroupsWrapper}>
+                {auditActionGroups.map(group => (
+                  <View key={group.label} style={styles.auditCategoryRow}>
+                    <Text style={styles.auditCategoryLabel}>{group.label}:</Text>
+                    <View style={styles.auditFilterGroup}>
+                      {group.actions.map(act => (
+                        <TouchableOpacity
+                          key={act}
+                          style={[styles.filterPill, auditActionFilter === act && styles.filterPillActive]}
+                          onPress={() => setAuditActionFilter(act)}
+                        >
+                          <Text style={[styles.filterPillText, auditActionFilter === act && styles.filterPillTextActive]}>
+                            {act}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        </View>
+
+        {/* Audit Logs Table / List */}
+        {loadingAuditLogs ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color="#2563eb" />
+            <Text style={styles.loadingText}>Loading immutable audit logs...</Text>
+          </View>
+        ) : auditLogs.length === 0 ? (
+          <View style={styles.emptyContainer}>
+            <Text style={styles.emptyTitle}>No audit log entries found</Text>
+            <Text style={styles.emptySubtitle}>Events will appear here as users interact with the system.</Text>
+          </View>
+        ) : (
+          <View style={styles.tableContainer}>
+            {auditLogs.map(log => (
+              <View key={log.id} style={styles.auditRow}>
+                <View style={{ flex: 1.5, minWidth: 160 }}>
+                  <Text style={styles.auditTime}>
+                    {formatCSTDateTime(log.created_at)}
+                  </Text>
+                  <Text style={styles.auditIp}>IP: {log.ip_address || 'unknown'}</Text>
+                </View>
+
+                <View style={{ flex: 1.5, minWidth: 140 }}>
+                  <View
+                    style={[
+                      styles.auditActionBadge,
+                      log.action === 'IMPORT_MANUAL_OVERRIDE' && styles.auditActionBadgeOverride
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.auditActionText,
+                        log.action === 'IMPORT_MANUAL_OVERRIDE' && styles.auditActionTextOverride
+                      ]}
+                    >
+                      {log.action}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={{ flex: 3, minWidth: 180, maxWidth: '100%' }}>
+                  <Text style={styles.auditActor} numberOfLines={1}>{log.actor_email || 'System'}</Text>
+                  {log.target_id && (
+                    <Text style={styles.auditTarget} numberOfLines={1}>Target: {log.target_id}</Text>
+                  )}
+                  {log.metadata && (() => {
+                    try {
+                      const meta = JSON.parse(log.metadata);
+                      if (log.action === 'IMPORT_MANUAL_OVERRIDE') {
+                        return (
+                          <View style={{ marginTop: 4 }}>
+                            <Text style={styles.auditContextText} numberOfLines={1}>
+                              {meta.category ? `Sheet: ${meta.category}` : 'Import'}
+                              {meta.rowNumber ? ` • Row #${meta.rowNumber}` : ''}
+                              {meta.action ? ` (${String(meta.action).toUpperCase()})` : ''}
+                              {meta.truncated ? ` • +${meta.omittedRecordCount} more records omitted` : ''}
+                            </Text>
+                            {Array.isArray(meta.diffs) && meta.diffs.map((d: any, idx: number) => (
+                              <Text key={idx} style={styles.auditDiffText} numberOfLines={2}>
+                                {d.field}: <Text style={{ color: '#dc2626' }}>{String(d.before ?? '(empty)')}</Text> ➔ <Text style={{ color: '#16a34a' }}>{String(d.after ?? '(empty)')}</Text>
+                              </Text>
+                            ))}
+                          </View>
+                        );
+                      }
+                      if (log.action === 'CURATED_INGESTION_COMMITTED') {
+                        const overrideSuffix =
+                          meta.manualOverrideFieldsCount > 0
+                            ? ` • ✏️ ${meta.manualOverrideFieldsCount} override${meta.manualOverrideFieldsCount === 1 ? '' : 's'} (${meta.manualOverrideRecordsCount || 1} rec)`
+                            : '';
+                        return (
+                          <Text style={styles.auditDiffText} numberOfLines={2}>
+                            {meta.category ? `${meta.category}: ` : ''}
+                            +{meta.insertedDetainees ?? 0} new, {meta.updatedDetainees ?? 0} updated
+                            {typeof meta.skippedRows === 'number' ? `, ${meta.skippedRows} skipped` : ''}
+                            {overrideSuffix}
+                          </Text>
+                        );
+                      }
+                      if (meta.diffs && Array.isArray(meta.diffs) && meta.diffs.length > 0) {
+                        return (
+                          <View style={{ marginTop: 4 }}>
+                            {meta.diffs.map((d: any, idx: number) => (
+                              <Text key={idx} style={styles.auditDiffText} numberOfLines={1}>
+                                {d.field}: <Text style={{ color: '#dc2626' }}>{String(d.before ?? 'null')}</Text> ➔ <Text style={{ color: '#16a34a' }}>{String(d.after ?? 'null')}</Text>
+                              </Text>
+                            ))}
+                          </View>
+                        );
+                      }
+                      if (meta.before !== undefined || meta.after !== undefined) {
+                        return (
+                          <Text style={styles.auditDiffText} numberOfLines={2}>
+                            {meta.field || 'Field'}: <Text style={{ color: '#dc2626' }}>{String(meta.before ?? 'null')}</Text> ➔ <Text style={{ color: '#16a34a' }}>{String(meta.after ?? 'null')}</Text>
+                          </Text>
+                        );
+                      }
+                      if (meta.previousRole !== undefined && meta.newRole !== undefined) {
+                        return (
+                          <Text style={styles.auditDiffText} numberOfLines={2}>
+                            Role: <Text style={{ color: '#dc2626' }}>{meta.previousRole}</Text> ➔ <Text style={{ color: '#16a34a' }}>{meta.newRole}</Text>
+                          </Text>
+                        );
+                      }
+                      if (meta.previousStatus !== undefined && meta.newStatus !== undefined) {
+                        return (
+                          <Text style={styles.auditDiffText} numberOfLines={2}>
+                            Status: <Text style={{ color: '#dc2626' }}>{meta.previousStatus}</Text> ➔ <Text style={{ color: '#16a34a' }}>{meta.newStatus}</Text>
+                          </Text>
+                        );
+                      }
+                      if (meta.changedFields && Array.isArray(meta.changedFields)) {
+                        return (
+                          <Text style={styles.auditDiffText} numberOfLines={2}>
+                            Changed: {meta.changedFields.join(', ')}
+                          </Text>
+                        );
+                      }
+                      return null;
+                    } catch {
+                      return null;
+                    }
+                  })()}
+                </View>
+
+                <View style={{ flex: 1, minWidth: 80, alignItems: 'flex-end' }}>
+                  {log.metadata ? (
+                    <TouchableOpacity
+                      style={styles.metadataButton}
+                      onPress={() => setSelectedLogMetadata(log)}
+                    >
+                      <Text style={styles.metadataButtonText}>📄 JSON</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <Text style={styles.textMuted}>-</Text>
+                  )}
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
+
+        {/* Audit Log Pagination Bar */}
+        {auditTotalCount > 0 && (
+          <View style={styles.auditPaginationBar}>
+            <View style={styles.auditPageSizeGroup}>
+              <Text style={styles.auditPageSizeLabel}>Per page:</Text>
+              {[5, 10, 25, 50].map(size => (
+                <TouchableOpacity
+                  key={size}
+                  style={[styles.auditPageSizePill, auditPageSize === size && styles.auditPageSizePillActive]}
+                  onPress={() => {
+                    setAuditPageSize(size);
+                    setAuditCurrentPage(1);
+                  }}
+                >
+                  <Text style={[styles.auditPageSizeText, auditPageSize === size && styles.auditPageSizeTextActive]}>
+                    {size}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.auditPaginationButtons}>
+              <TouchableOpacity
+                style={[styles.pageButton, auditCurrentPage <= 1 && styles.disabledButton]}
+                disabled={auditCurrentPage <= 1 || loadingAuditLogs}
+                onPress={() => handleAuditPageChange(1)}
+              >
+                <Text style={styles.pageButtonText}>« First</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.pageButton, auditCurrentPage <= 1 && styles.disabledButton]}
+                disabled={auditCurrentPage <= 1 || loadingAuditLogs}
+                onPress={() => handleAuditPageChange(auditCurrentPage - 1)}
+              >
+                <Text style={styles.pageButtonText}>‹ Prev</Text>
+              </TouchableOpacity>
+
+              <Text style={styles.pageIndicator}>
+                Page {auditCurrentPage} of {auditTotalPages}
+              </Text>
+
+              <TouchableOpacity
+                style={[styles.pageButton, auditCurrentPage >= auditTotalPages && styles.disabledButton]}
+                disabled={auditCurrentPage >= auditTotalPages || loadingAuditLogs}
+                onPress={() => handleAuditPageChange(auditCurrentPage + 1)}
+              >
+                <Text style={styles.pageButtonText}>Next ›</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.pageButton, auditCurrentPage >= auditTotalPages && styles.disabledButton]}
+                disabled={auditCurrentPage >= auditTotalPages || loadingAuditLogs}
+                onPress={() => handleAuditPageChange(auditTotalPages)}
+              >
+                <Text style={styles.pageButtonText}>Last »</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </View>
+
+      {/* Section 4: Imported Spreadsheets & Category Management */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={{ flex: 1, minWidth: 220 }}>
+            <Text style={styles.cardTitle}>📁 Imported Spreadsheets & Categories</Text>
+            <Text style={styles.cardSubtitle}>
+              Manage active spreadsheet staging uploads. Deleting staging removes the sheet from this list and safely orphans normalized records into permanent entries.
+            </Text>
+          </View>
+          <Text style={styles.countBadge}>
+            {categories.length} categories
+          </Text>
+        </View>
+
+        {loadingCategories ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="large" color="#2563eb" />
+            <Text style={styles.loadingText}>Loading spreadsheet categories...</Text>
+          </View>
+        ) : categories.length === 0 ? (
+          <View style={styles.emptyContainer}>
+            <Text style={styles.emptyTitle}>No imported spreadsheets found</Text>
+            <Text style={styles.emptySubtitle}>Import spreadsheets via the Ingestion tab to see them here.</Text>
+          </View>
+        ) : (
+          <View style={styles.tableContainer}>
+            {categories.map(cat => {
+              const isDeletingStaging = deletingCategoryAction?.category === cat.category && deletingCategoryAction?.scope === 'staging';
+              const isDeletingRelational = deletingCategoryAction?.category === cat.category && deletingCategoryAction?.scope === 'relational';
+              const isBusy = deletingCategoryAction?.category === cat.category;
+
+              return (
+                <View key={cat.category} style={styles.categoryRow}>
+                  <View style={{ flex: 1, minWidth: 200 }}>
+                    <Text style={styles.categoryName}>{cat.category}</Text>
+                    <View style={styles.categoryBadgeRow}>
+                      <View style={[styles.statusBadge, cat.stagingCount > 0 ? styles.badgeStagingActive : styles.badgeInactive]}>
+                        <Text style={[styles.statusBadgeText, cat.stagingCount > 0 ? styles.badgeStagingText : styles.badgeInactiveText]}>
+                          📦 Staging: {cat.stagingCount.toLocaleString()}
+                        </Text>
+                      </View>
+                      <View style={[styles.statusBadge, cat.detentionCount > 0 ? styles.badgeRelationalActive : styles.badgeInactive]}>
+                        <Text style={[styles.statusBadgeText, cat.detentionCount > 0 ? styles.badgeRelationalText : styles.badgeInactiveText]}>
+                          🗄️ Relational: {cat.detentionCount.toLocaleString()}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+
+                  <View style={styles.categoryActionsRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.deleteStagingBtn,
+                        (cat.stagingCount === 0 || isBusy) && styles.disabledButton
+                      ]}
+                      disabled={cat.stagingCount === 0 || isBusy}
+                      onPress={() => handleDeleteCategoryStaging(cat.category)}
+                    >
+                      {isDeletingStaging ? (
+                        <ActivityIndicator color="#fff" size="small" />
+                      ) : (
+                        <Text style={styles.deleteStagingBtnText}>🗑️ Delete Staging</Text>
+                      )}
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.deleteRelationalBtn,
+                        (cat.detentionCount === 0 || isBusy) && styles.disabledButton
+                      ]}
+                      disabled={cat.detentionCount === 0 || isBusy}
+                      onPress={() => handleDeleteCategoryRelational(cat.category)}
+                    >
+                      {isDeletingRelational ? (
+                        <ActivityIndicator color="#fff" size="small" />
+                      ) : (
+                        <Text style={styles.deleteRelationalBtnText}>🗑️ Delete Relational</Text>
+                      )}
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
+
+      {/* Section 5: Normalized Relational Entities (Live D1 Counts) */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={{ flex: 1, minWidth: 220 }}>
+            <Text style={styles.cardTitle}>🗄️ Normalized Relational Entities (Live D1 Counts)</Text>
+            <Text style={styles.cardSubtitle}>
+              Live row counts across normalized Cloudflare D1 relational tables. Click any table to inspect grouped counts, repeats, and paginated rows.
+            </Text>
+          </View>
+          <View style={styles.storageEngineBadge}>
+            <Text style={styles.storageEngineLabel}>Storage Engine:</Text>
+            <Text style={styles.storageEngineValue}>{storageMode || getStorageMode()}</Text>
+          </View>
+        </View>
+        {loadingEntityCounts ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="small" color="#2563eb" />
+          </View>
+        ) : (
+          <View style={styles.entityBadgeContainer}>
+            {(
+              [
+                { key: 'detainees', count: entityCounts?.detainees },
+                { key: 'detentions', count: entityCounts?.detentions },
+                { key: 'charges', count: entityCounts?.charges },
+                { key: 'legal_proceedings', count: entityCounts?.legal_proceedings },
+                { key: 'correspondence', count: entityCounts?.correspondence },
+                { key: 'correspondence_notes', count: entityCounts?.correspondence_notes },
+                { key: 'facilities', count: entityCounts?.facilities },
+                { key: 'agencies', count: entityCounts?.agencies },
+                { key: 'habeas', count: entityCounts?.habeas },
+              ] as { key: EntityTableName; count: number | undefined }[]
+            ).map(item => (
+              <TouchableOpacity
+                key={item.key}
+                style={styles.entityTableBadge}
+                onPress={() => setInspectedEntityTable(item.key)}
+                accessibilityRole="button"
+                accessibilityLabel={`Inspect ${item.key} table counts and repeats`}
+              >
+                <Text style={styles.entityTableBadgeText}>
+                  {item.key}: <Text style={styles.entityTableBadgeHighlight}>{item.count ?? '-'}</Text> 🔍
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+      </View>
+
+      {/* Section 6: Data Lifecycle & Database Maintenance */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={{ flex: 1, minWidth: 220 }}>
             <Text style={styles.cardTitle}>⚙️ Data Lifecycle & Maintenance</Text>
             <Text style={styles.cardSubtitle}>
-              Execute automated 1-year retention rollups or perform database resets.
+              Execute automated retention rollups, purge raw staging records, or perform targeted database clears.
             </Text>
           </View>
         </View>
@@ -796,6 +1715,7 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
         )}
 
         <View style={styles.maintenanceRow}>
+          {/* 1. Retention Purge */}
           <View style={styles.maintenanceCol}>
             <Text style={styles.maintenanceHeading}>1-Year Retention Policy Sweep</Text>
             <Text style={styles.maintenanceDesc}>
@@ -809,25 +1729,64 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
               {purgeLoading ? (
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
-                <Text style={styles.purgeButtonText}>🧹 Run 1-Year Retention Purge & Rollup</Text>
+                <Text style={styles.purgeButtonText}>🧹 Run 1-Year Retention Sweep</Text>
               )}
             </TouchableOpacity>
           </View>
 
-          <View style={[styles.maintenanceCol, { borderTopWidth: Platform.OS === 'web' ? 0 : 1, borderTopColor: '#e2e8f0' }]}>
-            <Text style={styles.maintenanceHeading}>Database Reset (Destructive)</Text>
+          {/* 2. Purge All Staging */}
+          <View style={styles.maintenanceCol}>
+            <Text style={styles.maintenanceHeading}>Purge All Staging Records Only</Text>
             <Text style={styles.maintenanceDesc}>
-              Clears all dynamic records and cascades through all normalized tables (detainees, charges, detentions, correspondence).
+              Clears all raw unparsed staging rows in dynamic_records. Normalized detainee profiles, bookings, charges, and rollups remain 100% intact.
             </Text>
             <TouchableOpacity
-              style={[styles.clearButton, clearLoading && styles.disabledButton]}
-              disabled={clearLoading}
-              onPress={handleClearDatabase}
+              style={[styles.stagingPurgeButton, activeMaintenanceAction === 'staging' && styles.disabledButton]}
+              disabled={activeMaintenanceAction !== null}
+              onPress={handlePurgeAllStaging}
             >
-              {clearLoading ? (
+              {activeMaintenanceAction === 'staging' ? (
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
-                <Text style={styles.clearButtonText}>🗑️ Clear Database Records</Text>
+                <Text style={styles.stagingPurgeButtonText}>📦 Purge All Staging Only</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+
+          {/* 3. Clear Normalized Relational */}
+          <View style={styles.maintenanceCol}>
+            <Text style={styles.maintenanceHeading}>Clear Normalized Database Only</Text>
+            <Text style={styles.maintenanceDesc}>
+              Clears all normalized detainee profiles, charges, detentions, and correspondence. Raw spreadsheet staging records remain intact for re-processing.
+            </Text>
+            <TouchableOpacity
+              style={[styles.relationalClearButton, activeMaintenanceAction === 'relational' && styles.disabledButton]}
+              disabled={activeMaintenanceAction !== null}
+              onPress={handleClearNormalized}
+            >
+              {activeMaintenanceAction === 'relational' ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text style={styles.relationalClearButtonText}>🗄️ Clear Normalized Only</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+
+          {/* 4. Full Database Reset */}
+          <View style={styles.maintenanceCol}>
+            <Text style={styles.maintenanceHeading}>Full Database Reset (Destructive)</Text>
+            <Text style={styles.maintenanceDesc}>
+              Clears both raw dynamic_records and all normalized relational tables (detainees, charges, detentions, correspondence). User accounts and audit logs are preserved.
+            </Text>
+            <TouchableOpacity
+              style={[styles.fullResetButton, activeMaintenanceAction === 'all' && styles.disabledButton]}
+              disabled={activeMaintenanceAction !== null}
+              onPress={handleFullReset}
+            >
+              {activeMaintenanceAction === 'all' ? (
+                <ActivityIndicator color="#fff" size="small" />
+              ) : (
+                <Text style={styles.fullResetButtonText}>🗑️ Full Database Reset</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -854,6 +1813,15 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
               autoCapitalize="none"
             />
 
+            <Text style={[styles.inputLabel, { marginTop: 12 }]}>Display Name (Optional)</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="e.g., Jane Doe"
+              placeholderTextColor="#94a3b8"
+              value={directName}
+              onChangeText={setDirectName}
+            />
+
             <Text style={[styles.inputLabel, { marginTop: 12 }]}>Initial Password (Min 8 chars)</Text>
             <TextInput
               style={styles.textInput}
@@ -866,14 +1834,14 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
 
             <Text style={[styles.inputLabel, { marginTop: 12 }]}>Role</Text>
             <View style={styles.rolePickerRow}>
-              {(['viewer', 'analyst', 'admin'] as const).map(r => (
+              {(['penpal', 'viewer', 'penpal_coordinator', 'analyst', 'admin'] as const).map(r => (
                 <TouchableOpacity
                   key={r}
                   style={[styles.rolePill, directRole === r && styles.rolePillActive]}
                   onPress={() => setDirectRole(r)}
                 >
                   <Text style={[styles.rolePillText, directRole === r && styles.rolePillTextActive]}>
-                    {r.toUpperCase()}
+                    {formatRoleLabel(r)}
                   </Text>
                 </TouchableOpacity>
               ))}
@@ -897,6 +1865,75 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
                   <ActivityIndicator color="#fff" size="small" />
                 ) : (
                   <Text style={styles.primaryButtonText}>Create Account</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Step-Up Re-Authentication Confirmation */}
+      <Modal visible={pendingStepUp !== null} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>🔐 Confirm Your Identity</Text>
+            <Text style={styles.modalSubtitle}>
+              Your session is older than 10 minutes. Re-confirm your identity to proceed with:{' '}
+              <Text style={{ fontWeight: '700', color: '#0f172a' }}>{pendingStepUp?.label}</Text>
+            </Text>
+
+            {stepUpError && (
+              <Text style={{ color: '#b91c1c', fontSize: 13, marginBottom: 10, fontWeight: '600' }}>
+                ⚠️ {stepUpError}
+              </Text>
+            )}
+
+            <Text style={styles.inputLabel}>Current Account Password</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="Enter your password"
+              placeholderTextColor="#94a3b8"
+              secureTextEntry
+              value={stepUpPassword}
+              onChangeText={setStepUpPassword}
+              onSubmitEditing={handleConfirmStepUp}
+            />
+
+            <View style={[styles.modalActions, { flexWrap: 'wrap', gap: 8 }]}>
+              <TouchableOpacity
+                style={styles.modalCancelButton}
+                onPress={() => {
+                  setPendingStepUp(null);
+                  setStepUpPassword('');
+                  setStepUpError(null);
+                }}
+                disabled={stepUpLoading}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+
+              {onForceRelogin && (
+                <TouchableOpacity
+                  style={styles.modalCancelButton}
+                  onPress={() => {
+                    setPendingStepUp(null);
+                    onForceRelogin();
+                  }}
+                  disabled={stepUpLoading}
+                >
+                  <Text style={styles.modalCancelText}>Re-Sign In (Passkey / Google)</Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                style={[styles.primaryButton, stepUpLoading && styles.disabledButton]}
+                onPress={handleConfirmStepUp}
+                disabled={stepUpLoading}
+              >
+                {stepUpLoading ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Confirm & Continue</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -947,11 +1984,150 @@ export function AdminView({ currentUser, onDataChanged }: AdminViewProps) {
           </View>
         </View>
       </Modal>
+
+      {/* Modal: Audit Log Metadata Inspector */}
+      <Modal visible={selectedLogMetadata !== null} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalContent, { maxWidth: 600, width: '90%' }]}>
+            <Text style={styles.modalTitle}>📄 Audit Event Metadata</Text>
+            <Text style={styles.modalSubtitle}>
+              Action: <Text style={{ fontWeight: '700' }}>{selectedLogMetadata?.action}</Text> • Actor: <Text style={{ fontWeight: '700' }}>{selectedLogMetadata?.actor_email}</Text>
+            </Text>
+
+            <View style={styles.metadataBox}>
+              <TextInput
+                style={styles.metadataJsonText}
+                multiline
+                editable={false}
+                numberOfLines={10}
+                value={
+                  selectedLogMetadata?.metadata
+                    ? (() => {
+                        try {
+                          return JSON.stringify(JSON.parse(selectedLogMetadata.metadata), null, 2);
+                        } catch {
+                          return selectedLogMetadata.metadata;
+                        }
+                      })()
+                    : 'No metadata attached.'
+                }
+              />
+            </View>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.primaryButton}
+                onPress={() => setSelectedLogMetadata(null)}
+              >
+                <Text style={styles.primaryButtonText}>Close Inspector</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Normalized Relational Entity Inspector */}
+      <AdminEntityInspectorModal
+        visible={inspectedEntityTable !== null}
+        table={inspectedEntityTable}
+        onClose={() => setInspectedEntityTable(null)}
+      />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  auditRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+    gap: 12,
+    flexWrap: 'wrap',
+  },
+  auditTime: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  auditIp: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  auditActionBadge: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    alignSelf: 'flex-start',
+  },
+  auditActionText: {
+    fontSize: 11,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  auditActionBadgeOverride: {
+    backgroundColor: '#fef3c7',
+    borderColor: '#fcd34d',
+  },
+  auditActionTextOverride: {
+    color: '#92400e',
+  },
+  auditContextText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#64748b',
+    marginBottom: 2,
+  },
+  auditActor: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#0f172a',
+  },
+  auditTarget: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  auditDiffText: {
+    fontSize: 11,
+    color: '#334155',
+    marginTop: 4,
+    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+  },
+  metadataButton: {
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  metadataButtonText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  metadataBox: {
+    backgroundColor: '#0f172a',
+    borderRadius: 8,
+    padding: 12,
+    maxHeight: 400,
+    minHeight: 220,
+    marginTop: 8,
+  },
+  metadataJsonText: {
+    color: '#e2e8f0',
+    fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+    fontSize: 12,
+    minHeight: 200,
+    textAlignVertical: 'top',
+  },
   container: {
     padding: 24,
     backgroundColor: '#f8fafc',
@@ -1258,7 +2434,8 @@ const styles = StyleSheet.create({
   },
   searchContainer: {
     flex: 1,
-    minWidth: 240,
+    minWidth: 200,
+    maxWidth: '100%',
     position: 'relative',
     justifyContent: 'center',
   },
@@ -1284,13 +2461,117 @@ const styles = StyleSheet.create({
   },
   filterGroup: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 6,
+    maxWidth: '100%',
+    columnGap: 6,
+    rowGap: 8,
   },
   filterLabel: {
     fontSize: 12,
     fontWeight: '600',
     color: '#64748b',
+  },
+  // Audit-log action filter: fills the card width and wraps pills cleanly by category on phones
+  auditFilterContainer: {
+    width: '100%',
+    maxWidth: '100%',
+    gap: 10,
+  },
+  auditFilterHeaderRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: '100%',
+    columnGap: 8,
+    rowGap: 6,
+  },
+  auditFilterToggle: {
+    marginLeft: 'auto',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#f1f5f9',
+  },
+  auditFilterToggleText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  auditGroupsWrapper: {
+    width: '100%',
+    maxWidth: '100%',
+    gap: 8,
+    paddingTop: 4,
+  },
+  auditCategoryRow: {
+    width: '100%',
+    maxWidth: '100%',
+    gap: 4,
+  },
+  auditCategoryLabel: {
+    fontSize: 10,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    color: '#94a3b8',
+  },
+  auditFilterGroup: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    width: '100%',
+    maxWidth: '100%',
+    columnGap: 6,
+    rowGap: 6,
+  },
+  entityBadgeContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    width: '100%',
+    maxWidth: '100%',
+  },
+  entityTableBadge: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  entityTableBadgeText: {
+    color: '#334155',
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  entityTableBadgeHighlight: {
+    color: '#2563eb',
+    fontWeight: '700',
+  },
+  storageEngineBadge: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    maxWidth: '100%',
+  },
+  storageEngineLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  storageEngineValue: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1d4ed8',
   },
   filterPill: {
     paddingHorizontal: 8,
@@ -1359,10 +2640,12 @@ const styles = StyleSheet.create({
   },
   userInfoCol: {
     flex: 2,
-    minWidth: 260,
+    minWidth: 200,
+    maxWidth: '100%',
   },
   userEmailRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
     marginBottom: 6,
@@ -1371,6 +2654,8 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#0f172a',
+    flexShrink: 1,
+    maxWidth: '100%',
   },
   textMuted: {
     color: '#64748b',
@@ -1438,6 +2723,24 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  badgeSecurity: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
+  },
+  badgeSecurityText: {
+    color: '#1d4ed8',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  badgeGoogle: {
+    backgroundColor: '#f5f3ff',
+    borderColor: '#ddd6fe',
+  },
+  badgeGoogleText: {
+    color: '#6d28d9',
+    fontSize: 11,
+    fontWeight: '700',
+  },
   userMeta: {
     fontSize: 12,
     color: '#94a3b8',
@@ -1445,7 +2748,8 @@ const styles = StyleSheet.create({
   },
   roleCol: {
     flex: 1,
-    minWidth: 170,
+    minWidth: 150,
+    maxWidth: '100%',
   },
   colLabel: {
     fontSize: 11,
@@ -1480,7 +2784,8 @@ const styles = StyleSheet.create({
   },
   actionCol: {
     flex: 1.5,
-    minWidth: 240,
+    minWidth: 200,
+    maxWidth: '100%',
     alignItems: 'flex-end',
   },
   busyContainer: {
@@ -1612,6 +2917,202 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontWeight: '700',
     fontSize: 13,
+  },
+  stagingPurgeButton: {
+    backgroundColor: '#d97706',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  stagingPurgeButtonText: {
+    color: '#ffffff',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  relationalClearButton: {
+    backgroundColor: '#dc2626',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  relationalClearButtonText: {
+    color: '#ffffff',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  fullResetButton: {
+    backgroundColor: '#991b1b',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  fullResetButtonText: {
+    color: '#ffffff',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  categoryRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+    gap: 12,
+  },
+  categoryName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#1e293b',
+  },
+  categoryBadgeRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 4,
+    flexWrap: 'wrap',
+  },
+  statusBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  statusBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  badgeStagingActive: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fde68a',
+  },
+  badgeStagingText: {
+    color: '#b45309',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  badgeRelationalActive: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#bfdbfe',
+  },
+  badgeRelationalText: {
+    color: '#1d4ed8',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  badgeInactive: {
+    backgroundColor: '#f8fafc',
+    borderColor: '#e2e8f0',
+  },
+  badgeInactiveText: {
+    color: '#94a3b8',
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  categoryActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    alignItems: 'center',
+    flexWrap: 'wrap',
+  },
+  deleteStagingBtn: {
+    backgroundColor: '#d97706',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 110,
+  },
+  deleteStagingBtnText: {
+    color: '#ffffff',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  deleteRelationalBtn: {
+    backgroundColor: '#dc2626',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 125,
+  },
+  deleteRelationalBtnText: {
+    color: '#ffffff',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  auditPaginationBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    padding: 12,
+    backgroundColor: '#f8fafc',
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  auditPageSizeGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  auditPageSizeLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#64748b',
+    marginRight: 2,
+  },
+  auditPageSizePill: {
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#ffffff',
+  },
+  auditPageSizePillActive: {
+    backgroundColor: '#334155',
+    borderColor: '#334155',
+  },
+  auditPageSizeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+  },
+  auditPageSizeTextActive: {
+    color: '#ffffff',
+  },
+  auditPaginationButtons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  pageButton: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 6,
+  },
+  pageButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  pageIndicator: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+    paddingHorizontal: 4,
   },
   disabledButton: {
     opacity: 0.5,

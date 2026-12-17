@@ -1,89 +1,102 @@
 import React, { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, TouchableOpacity, ScrollView, TextInput, SafeAreaView } from 'react-native';
-import { initializeDatabase, getTableNames, getRecords, insertRecord, getStorageMode, getAuthToken, getAuthUser, logoutUser, setUnauthorizedCallback, DynamicRecord } from './src/services/dataService';
+import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView, ActivityIndicator } from 'react-native';
+import { initializeDatabase, getTableNames, getStorageMode, getCurrentSessionUser, logoutUser, setUnauthorizedCallback, AuthUser } from './src/services/dataService';
 import { SpreadsheetView } from './src/views/SpreadsheetView';
 import { DashboardView } from './src/views/DashboardView';
 import { ImportFileView } from './src/views/ImportFileView';
+import { AddRecordView } from './src/views/AddRecordView';
 import { AuthView } from './src/views/AuthView';
 import { AdminView } from './src/views/AdminView';
+import { AnalyticsView } from './src/views/AnalyticsView';
+import { MyPenpalsView } from './src/views/MyPenpalsView';
+import { PenpalCoordinatorView } from './src/views/PenpalCoordinatorView';
+import { AccountSecurityModal } from './src/components/AccountSecurityModal';
 
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!getAuthToken());
-  const [currentUser, setCurrentUser] = useState<{ email?: string | null; role?: string | null } | null>(getAuthUser());
+  const [checkingSession, setCheckingSession] = useState<boolean>(true);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [showSecurityModal, setShowSecurityModal] = useState<boolean>(false);
+
+  const hydrateSession = async () => {
+    const user = await getCurrentSessionUser();
+    if (user) {
+      setCurrentUser(user);
+      setIsAuthenticated(true);
+    } else {
+      setCurrentUser(null);
+      setIsAuthenticated(false);
+    }
+    setCheckingSession(false);
+  };
 
   useEffect(() => {
     setUnauthorizedCallback(() => {
       setIsAuthenticated(false);
       setCurrentUser(null);
+      setShowSecurityModal(false);
     });
+    hydrateSession();
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'my_penpals' | 'dashboard' | 'penpals' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
   const [dbStatus, setDbStatus] = useState<string>('Initializing...');
   const [storageMode, setStorageMode] = useState<string>('');
   const [tables, setTables] = useState<string[]>([]);
-  const [records, setRecords] = useState<DynamicRecord[]>([]);
-  
-  // Insert Form State
-  const [inputKey, setInputKey] = useState<string>('');
-  const [inputValue, setInputValue] = useState<string>('');
-  const [inputName, setInputName] = useState<string>('');
+  const [refreshKey, setRefreshKey] = useState<number>(0);
 
-  const loadData = async () => {
+  const loadData = async (roleOverride?: string) => {
     try {
       await initializeDatabase();
       setStorageMode(getStorageMode());
       setDbStatus('Connected & Secured');
-      const tableList = await getTableNames();
-      setTables(tableList);
-      const recs = await getRecords();
-      setRecords(recs);
+      const effectiveRole = (roleOverride || currentUser?.role || '').toLowerCase();
+      if (effectiveRole !== 'penpal') {
+        const tableList = await getTableNames();
+        setTables(tableList);
+      } else {
+        setTables([]);
+      }
+      setRefreshKey(prev => prev + 1);
     } catch (error: any) {
       setDbStatus(`Error: ${error.message}`);
     }
   };
 
-  useEffect(() => {
-    if (isAuthenticated) {
-      loadData();
-    }
-  }, [isAuthenticated]);
+  const mfaEnrolled = currentUser?.mfaEnrolled !== false;
 
-  const handleLoginSuccess = () => {
-    setIsAuthenticated(true);
-    setCurrentUser(getAuthUser());
-    loadData();
+  useEffect(() => {
+    if (isAuthenticated && mfaEnrolled) {
+      const userRole = (currentUser?.role || 'viewer').toLowerCase();
+      if (userRole === 'penpal') {
+        setActiveTab('my_penpals');
+      } else if (activeTab === 'my_penpals') {
+        setActiveTab('dashboard');
+      }
+      loadData(userRole);
+    }
+  }, [isAuthenticated, mfaEnrolled, currentUser?.role]);
+
+  const handleLoginSuccess = async () => {
+    await hydrateSession();
   };
 
-  const handleLogout = () => {
-    logoutUser();
+  const handleLogout = async () => {
+    setShowSecurityModal(false);
+    await logoutUser();
     setIsAuthenticated(false);
     setCurrentUser(null);
   };
 
-  const handleAddRecord = async () => {
-    if (!inputName) return;
-    if (currentUser?.role === 'viewer') {
-      alert('Access denied: Viewers cannot add records.');
-      return;
-    }
-    try {
-      await insertRecord('detainee_record', {
-        "Name (From Jail Tracker)": inputName,
-        [inputKey || "CustomField"]: inputValue || "Value",
-        "Book Date in GCJ": new Date().toISOString().split('T')[0],
-        "Delivering Agency": "Manual Entry"
-      });
-      setInputName('');
-      setInputKey('');
-      setInputValue('');
-      await loadData();
-      setActiveTab('spreadsheet');
-    } catch (e: any) {
-      alert(`Failed to insert: ${e.message}`);
-    }
-  };
+  if (checkingSession) {
+    return (
+      <SafeAreaView style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
+        <StatusBar style="dark" />
+        <ActivityIndicator size="large" color="#2563eb" />
+      </SafeAreaView>
+    );
+  }
 
   if (!isAuthenticated) {
     return (
@@ -94,13 +107,40 @@ export default function App() {
     );
   }
 
+  // Mandatory MFA gate across all roles (viewer, analyst, admin)
+  if (currentUser && currentUser.mfaEnrolled === false) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <StatusBar style="dark" />
+        <AccountSecurityModal
+          visible={true}
+          user={currentUser}
+          mandatoryEnrollment={true}
+          onClose={() => {}}
+          onSignOut={handleLogout}
+          onSecurityChanged={hydrateSession}
+        />
+      </SafeAreaView>
+    );
+  }
+
   const role = (currentUser?.role || 'viewer').toLowerCase();
+  const isPenpal = role === 'penpal';
   const isAdmin = role === 'admin';
   const canModify = role === 'admin' || role === 'analyst';
+  const canManagePenpals = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+  const canAccessAnalytics = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+
+  const formatRoleLabel = (userRole: string) => {
+    if (userRole === 'penpal_coordinator') return 'PENPAL COORDINATOR';
+    return userRole.toUpperCase();
+  };
 
   const getRoleBadgeStyle = (userRole: string) => {
     if (userRole === 'admin') return { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c' };
     if (userRole === 'analyst') return { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' };
+    if (userRole === 'penpal_coordinator') return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
+    if (userRole === 'penpal') return { bg: '#f0fdfa', border: '#99f6e4', text: '#0f766e' };
     return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
   };
 
@@ -118,11 +158,16 @@ export default function App() {
         </View>
         <View style={styles.headerRight}>
           {currentUser?.email && (
-            <View style={[styles.userBadge, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}>
+            <TouchableOpacity
+              style={[styles.userBadge, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}
+              onPress={() => setShowSecurityModal(true)}
+              accessibilityRole="button"
+              accessibilityLabel="Account Security Settings"
+            >
               <Text style={[styles.userText, { color: roleStyle.text }]} numberOfLines={1}>
-                {currentUser.email} • {role.toUpperCase()}
+                🔐 {currentUser.email} • {formatRoleLabel(role)}
               </Text>
-            </View>
+            </TouchableOpacity>
           )}
           <View style={styles.badge}>
             <Text style={styles.badgeText}>
@@ -142,114 +187,139 @@ export default function App() {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.tabBarScroll}
         >
-          <TouchableOpacity 
-            style={[styles.tab, activeTab === 'dashboard' && styles.activeTab]} 
-            onPress={() => {
-              setActiveTab('dashboard');
-              loadData();
-            }}
-          >
-            <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity 
-            style={[styles.tab, activeTab === 'spreadsheet' && styles.activeTab]} 
-            onPress={() => {
-              setActiveTab('spreadsheet');
-              loadData();
-            }}
-          >
-            <Text style={[styles.tabText, activeTab === 'spreadsheet' && styles.activeTabText]}>📊 Spreadsheet Grid</Text>
-          </TouchableOpacity>
-
-          {canModify && (
-            <TouchableOpacity 
-              style={[styles.tab, activeTab === 'import' && styles.activeTab]} 
-              onPress={() => setActiveTab('import')}
-            >
-              <Text style={[styles.tabText, activeTab === 'import' && styles.activeTabText]}>📂 Import File</Text>
-            </TouchableOpacity>
-          )}
-
-          {canModify && (
-            <TouchableOpacity 
-              style={[styles.tab, activeTab === 'insert' && styles.activeTab]} 
-              onPress={() => setActiveTab('insert')}
-            >
-              <Text style={[styles.tabText, activeTab === 'insert' && styles.activeTabText]}>➕ Add Record</Text>
-            </TouchableOpacity>
-          )}
-
-          {isAdmin && (
-            <TouchableOpacity 
-              style={[styles.tab, activeTab === 'admin' && styles.activeTab]} 
+          {isPenpal ? (
+            <TouchableOpacity
+              style={[styles.tab, activeTab === 'my_penpals' && styles.activeTab]}
               onPress={() => {
-                setActiveTab('admin');
-                loadData();
+                setActiveTab('my_penpals');
+                loadData('penpal');
               }}
             >
-              <Text style={[styles.tabText, activeTab === 'admin' && styles.activeTabText]}>🛡️ Admin</Text>
+              <Text style={[styles.tabText, activeTab === 'my_penpals' && styles.activeTabText]}>✉️ My Penpals</Text>
             </TouchableOpacity>
+          ) : (
+            <>
+              <TouchableOpacity 
+                style={[styles.tab, activeTab === 'dashboard' && styles.activeTab]} 
+                onPress={() => {
+                  setActiveTab('dashboard');
+                  loadData();
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
+              </TouchableOpacity>
+
+              {canManagePenpals && (
+                <TouchableOpacity
+                  style={[styles.tab, activeTab === 'penpals' && styles.activeTab]}
+                  onPress={() => {
+                    setActiveTab('penpals');
+                    loadData();
+                  }}
+                >
+                  <Text style={[styles.tabText, activeTab === 'penpals' && styles.activeTabText]}>✉️ Penpals</Text>
+                </TouchableOpacity>
+              )}
+
+              {canAccessAnalytics && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'analytics' && styles.activeTab]} 
+                  onPress={() => setActiveTab('analytics')}
+                >
+                  <Text style={[styles.tabText, activeTab === 'analytics' && styles.activeTabText]}>🔬 Analytics</Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity 
+                style={[styles.tab, activeTab === 'spreadsheet' && styles.activeTab]} 
+                onPress={() => {
+                  setActiveTab('spreadsheet');
+                  loadData();
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'spreadsheet' && styles.activeTabText]}>📊 Spreadsheet Grid</Text>
+              </TouchableOpacity>
+
+              {canModify && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'import' && styles.activeTab]} 
+                  onPress={() => setActiveTab('import')}
+                >
+                  <Text style={[styles.tabText, activeTab === 'import' && styles.activeTabText]}>📂 Import File</Text>
+                </TouchableOpacity>
+              )}
+
+              {canModify && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'insert' && styles.activeTab]} 
+                  onPress={() => setActiveTab('insert')}
+                >
+                  <Text style={[styles.tabText, activeTab === 'insert' && styles.activeTabText]}>➕ Add Record</Text>
+                </TouchableOpacity>
+              )}
+
+              {isAdmin && (
+                <TouchableOpacity 
+                  style={[styles.tab, activeTab === 'admin' && styles.activeTab]} 
+                  onPress={() => {
+                    setActiveTab('admin');
+                    loadData();
+                  }}
+                >
+                  <Text style={[styles.tabText, activeTab === 'admin' && styles.activeTabText]}>🛡️ Admin</Text>
+                </TouchableOpacity>
+              )}
+            </>
           )}
         </ScrollView>
       </View>
 
       {/* Active View Content */}
       <View style={styles.contentContainer}>
-        {activeTab === 'dashboard' && (
+        {isPenpal && (
+          <MyPenpalsView currentUser={currentUser} refreshKey={refreshKey} />
+        )}
+        {!isPenpal && activeTab === 'dashboard' && (
           <DashboardView 
-            records={records} 
+            refreshKey={refreshKey}
             storageMode={storageMode} 
             tables={tables} 
             currentUser={currentUser} 
             onDataChanged={loadData} 
           />
         )}
-        {activeTab === 'spreadsheet' && <SpreadsheetView records={records} />}
-        {activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} />}
-        {activeTab === 'admin' && isAdmin && (
+        {!isPenpal && activeTab === 'penpals' && canManagePenpals && (
+          <PenpalCoordinatorView refreshKey={refreshKey} onDataChanged={loadData} />
+        )}
+        {!isPenpal && activeTab === 'analytics' && canAccessAnalytics && <AnalyticsView onDataChanged={loadData} />}
+        {!isPenpal && activeTab === 'spreadsheet' && <SpreadsheetView refreshKey={refreshKey} />}
+        {!isPenpal && activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} />}
+        {!isPenpal && activeTab === 'admin' && isAdmin && (
           <AdminView 
-            currentUser={currentUser} 
-            onDataChanged={loadData} 
+            currentUser={currentUser}
+            storageMode={storageMode}
+            onDataChanged={loadData}
+            onForceRelogin={handleLogout}
           />
         )}
-        {activeTab === 'insert' && canModify && (
-          <ScrollView contentContainerStyle={styles.insertContainer}>
-            <Text style={styles.sectionTitle}>Add New Record</Text>
-            
-            <Text style={styles.label}>Name (From Jail Tracker)</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. JOHN DOE"
-              placeholderTextColor="#888"
-              value={inputName}
-              onChangeText={setInputName}
-            />
-
-            <Text style={styles.label}>Custom Field Key</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. Charges, Age, Cell"
-              placeholderTextColor="#888"
-              value={inputKey}
-              onChangeText={setInputKey}
-            />
-
-            <Text style={styles.label}>Custom Field Value</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="e.g. Grand Larceny"
-              placeholderTextColor="#888"
-              value={inputValue}
-              onChangeText={setInputValue}
-            />
-
-            <TouchableOpacity style={styles.button} onPress={handleAddRecord}>
-              <Text style={styles.buttonText}>Save to Database</Text>
-            </TouchableOpacity>
-          </ScrollView>
+        {!isPenpal && activeTab === 'insert' && canModify && (
+          <AddRecordView
+            onRecordSaved={async (navigateToGrid) => {
+              await loadData();
+              if (navigateToGrid) {
+                setActiveTab('spreadsheet');
+              }
+            }}
+          />
         )}
       </View>
+
+      <AccountSecurityModal
+        visible={showSecurityModal}
+        user={currentUser}
+        onClose={() => setShowSecurityModal(false)}
+        onSecurityChanged={hydrateSession}
+      />
     </SafeAreaView>
   );
 }
@@ -362,45 +432,5 @@ const styles = StyleSheet.create({
   },
   contentContainer: {
     flex: 1,
-  },
-  insertContainer: {
-    padding: 24,
-    maxWidth: 600,
-    alignSelf: 'center',
-    width: '100%',
-  },
-  sectionTitle: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: '#0f172a',
-    marginBottom: 16,
-  },
-  label: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: '#334155',
-    marginBottom: 6,
-  },
-  input: {
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
-    borderRadius: 8,
-    padding: 12,
-    fontSize: 14,
-    marginBottom: 16,
-    color: '#0f172a',
-  },
-  button: {
-    backgroundColor: '#2563eb',
-    padding: 14,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  buttonText: {
-    color: '#ffffff',
-    fontSize: 15,
-    fontWeight: '600',
   },
 });

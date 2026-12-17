@@ -1,4 +1,36 @@
 import { Platform } from 'react-native';
+import { API_URL, authClient } from './authClient';
+
+export type UserRole = 'penpal' | 'viewer' | 'penpal_coordinator' | 'analyst' | 'admin';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name?: string;
+  role: UserRole;
+  status?: 'active' | 'suspended';
+  twoFactorEnabled?: boolean;
+  passkeyCount?: number;
+  mfaEnrolled?: boolean;
+  mfaRequired?: boolean;
+  sessionCreatedAt?: number;
+  stepUpVerifiedAt?: number | null;
+}
+
+export class StepUpRequiredError extends Error {
+  readonly code = 'STEP_UP_REQUIRED';
+  constructor(message = 'Recent authentication required. Please confirm your identity to continue.') {
+    super(message);
+    this.name = 'StepUpRequiredError';
+  }
+}
+
+function throwApiError(data: any, fallback: string): never {
+  if (data?.code === 'STEP_UP_REQUIRED') {
+    throw new StepUpRequiredError(data.error || fallback);
+  }
+  throw new Error(data?.error || fallback);
+}
 
 export interface DynamicRecord {
   id: string;
@@ -22,11 +54,38 @@ export interface DetaineeSummary {
   detention_id?: string;
   book_date_gcj?: string;
   departure_date?: string;
+  days_in_gcj?: number | null;
   cell?: string;
+  days_prior_facility?: number | null;
+  came_from?: string;
+  sent_to?: string;
+  sent_to_note?: string;
   delivering_agency?: string;
+  stay_count?: number;
   charge_count?: number;
   charges_summary?: string;
+  judge_ordered?: string;
+  decision_date?: string;
+  day_wait?: number | null;
+  habeas_notes?: string;
   penpal?: string;
+  penpal_user_id?: string | null;
+  loc_note?: string;
+  note_count?: number;
+  my_match_active?: number | boolean;
+  my_assigned_at?: string | null;
+  my_ended_at?: string | null;
+}
+
+export interface CorrespondenceNote {
+  id: number;
+  detainee_id: string;
+  correspondence_id?: number | null;
+  author_user_id?: string | null;
+  author_email?: string | null;
+  author_name?: string | null;
+  note: string;
+  created_at: string;
 }
 
 export interface DetaineeDetail {
@@ -35,9 +94,40 @@ export interface DetaineeDetail {
   charges: Record<string, any>[];
   legalProceedings: Record<string, any>[];
   correspondence: Record<string, any>[];
+  correspondenceNotes?: CorrespondenceNote[];
+  canAddCorrespondenceNote?: boolean;
+  hasActivePenpalMatch?: boolean;
+}
+
+export interface PenpalVolunteer {
+  id: string;
+  name: string;
+  email: string;
+  activeMatches: number;
+  totalMatches: number;
+  createdAt?: string | null;
+}
+
+export interface UnlinkedPenpalName {
+  penpalName: string;
+  activeCount: number;
+  totalCount: number;
+}
+
+export interface PenpalDirectoryResponse {
+  volunteers: PenpalVolunteer[];
+  unlinkedNames: UnlinkedPenpalName[];
+  summary: {
+    inCustodyTotal: number;
+    inCustodyWithPenpal: number;
+    inCustodyUnassigned: number;
+    activeVolunteerCount: number;
+    unlinkedActiveCount: number;
+  };
 }
 
 export interface DashboardStats {
+  asOfDate?: string;
   totalDynamic: number;
   counts: {
     detainees: number;
@@ -45,6 +135,10 @@ export interface DashboardStats {
     charges: number;
     legal_proceedings: number;
     correspondence: number;
+    correspondence_notes?: number;
+    facilities: number;
+    agencies: number;
+    habeas: number;
   };
   currentCount: number;
   releasedCount: number;
@@ -53,17 +147,25 @@ export interface DashboardStats {
   removalsByMonth?: { month: string; count: number }[];
   intakeVelocity?: { month: string; total: number; avgPerDay: number }[];
   ageDistribution?: { group: string; count: number; percentage: number }[];
+  ageDistributionCurrent?: { group: string; count: number; percentage: number }[];
   originDistribution?: { country: string; count: number; percentage: number }[];
+  originDistributionCurrent?: { country: string; count: number; percentage: number }[];
+  originMapAll?: { country: string; count: number; percentage: number }[];
+  originMapCurrent?: { country: string; count: number; percentage: number }[];
   topCountries: [string, number][];
+  topCountriesCurrent?: [string, number][];
   topAgencies: [string, number][];
+  topAgenciesCurrent?: [string, number][];
   sexDistribution: [string, number][];
+  sexDistributionCurrent?: [string, number][];
   rollups: any[];
 }
 
 export interface AdminUser {
   id: string;
+  name?: string;
   email: string;
-  role: 'viewer' | 'analyst' | 'admin';
+  role: UserRole;
   status: 'active' | 'suspended';
   created_at: string;
   last_login?: string | null;
@@ -72,6 +174,22 @@ export interface AdminUser {
   failed_attempts: number;
   locked_until?: string | null;
   is_locked: number | boolean;
+  two_factor_enabled?: boolean | number;
+  passkey_count?: number;
+  has_google?: boolean | number;
+  active_sessions?: number;
+  active_penpal_matches?: number;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  actor_id: string | null;
+  actor_email: string | null;
+  action: string;
+  target_id: string | null;
+  metadata: string | null;
+  ip_address: string | null;
+  created_at: string;
 }
 
 export interface FieldDiff {
@@ -99,9 +217,22 @@ export interface ExistingDetentionRef {
   book_date_gcj: string | null;
   departure_date: string | null;
   cell: string | null;
-  days_in_gcj: string | null;
+  days_in_gcj?: string | null;
+  days_prior_facility?: number | string | null;
+  came_from?: string | null;
+  sent_to?: string | null;
   delivering_agency: string | null;
   charges_summary?: string;
+  judge_ordered?: string | null;
+  decision_date?: string | null;
+  habeas_notes?: string | null;
+}
+
+export interface ExistingCorrespondenceRef {
+  id: number;
+  detainee_id: string;
+  penpal: string | null;
+  loc_note: string | null;
 }
 
 export interface FlaggedRecord {
@@ -113,11 +244,14 @@ export interface FlaggedRecord {
   suggestedAction: 'skip' | 'merge' | 'create_new';
   existingDetainee: ExistingDetaineeRef;
   existingDetention?: ExistingDetentionRef | null;
+  matchedStayId?: string | null;
   existingCharges: string[];
+  existingCorrespondence?: ExistingCorrespondenceRef | null;
   incomingDetainee: Record<string, any>;
   incomingDetention: Record<string, any>;
   incomingCharges: string[];
   incomingLegal: Record<string, any>;
+  incomingHabeas?: { notes?: string };
   incomingCorrespondence: Record<string, any>;
   rawJson: string;
   diffs: FieldDiff[];
@@ -153,6 +287,7 @@ export interface CuratedDecision {
   targetDetentionId?: string;
   detaineeOverrides?: Record<string, string | null>;
   detentionOverrides?: Record<string, string | null>;
+  fieldOverrides?: Record<string, string | null>;
   incomingRow: Record<string, any>;
 }
 
@@ -170,53 +305,41 @@ export interface IngestionCommitResult {
   updatedDetentions: number;
   skippedRows: number;
   totalProcessed: number;
+  manualOverrideRecordsCount?: number;
+  manualOverrideFieldsCount?: number;
 }
 
-const API_URL = process.env.EXPO_PUBLIC_API_BASE_URL || 'https://aildata.khanis.workers.dev';
-
-// In-memory fallback for environments without localStorage
-const memoryStorage: Record<string, string> = {};
-
-function storageGet(key: string): string | null {
-  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-    return localStorage.getItem(key);
-  }
-  return memoryStorage[key] || null;
-}
-
-function storageSet(key: string, value: string): void {
-  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-    localStorage.setItem(key, value);
-  } else {
-    memoryStorage[key] = value;
-  }
-}
-
-function storageRemove(key: string): void {
-  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
-    localStorage.removeItem(key);
-  } else {
-    delete memoryStorage[key];
-  }
-}
-
+// Session state is held in memory only; authentication uses HttpOnly cookies managed by Better Auth.
+let cachedSessionUser: AuthUser | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+
+function scrubLegacyAuthStorage(): void {
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem('aildata_auth_token');
+      localStorage.removeItem('aildata_user_email');
+      localStorage.removeItem('aildata_user_role');
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }
+}
 
 export function setUnauthorizedCallback(callback: () => void) {
   unauthorizedHandler = callback;
 }
 
 async function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  const token = getAuthToken();
   const headers = new Headers(options.headers || {});
-  if (token && !headers.has('Authorization')) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-
-  const response = await fetch(url, { ...options, headers });
+  const response = await fetch(url, {
+    ...options,
+    headers,
+    credentials: 'include',
+  });
 
   if (response.status === 401) {
-    logoutUser();
+    cachedSessionUser = null;
+    scrubLegacyAuthStorage();
     if (unauthorizedHandler) {
       unauthorizedHandler();
     }
@@ -225,30 +348,54 @@ async function apiFetch(url: string, options: RequestInit = {}): Promise<Respons
   return response;
 }
 
-export async function getSetupStatus(): Promise<{ needsSetup: boolean }> {
+export async function getSetupStatus(): Promise<{ googleEnabled: boolean }> {
   try {
-    const res = await fetch(`${API_URL}/api/auth/setup-status`);
-    if (!res.ok) return { needsSetup: false };
-    return await res.json();
+    const res = await fetch(`${API_URL}/api/auth/setup-status`, { credentials: 'include' });
+    if (!res.ok) return { googleEnabled: false };
+    const data = await res.json();
+    return {
+      googleEnabled: Boolean(data.googleEnabled),
+    };
   } catch {
-    return { needsSetup: false };
+    return { googleEnabled: false };
   }
 }
 
-export async function inviteUser(email: string, role: string = 'viewer'): Promise<{ success: boolean; inviteToken: string; email: string; role: string; expiresAt: string }> {
+export async function getCurrentSessionUser(): Promise<AuthUser | null> {
+  scrubLegacyAuthStorage();
+  try {
+    const res = await fetch(`${API_URL}/api/auth/me`, { credentials: 'include' });
+    if (!res.ok) {
+      cachedSessionUser = null;
+      return null;
+    }
+    const data = await res.json();
+    if (data?.user?.id) {
+      cachedSessionUser = data.user as AuthUser;
+      return cachedSessionUser;
+    }
+    cachedSessionUser = null;
+    return null;
+  } catch {
+    cachedSessionUser = null;
+    return null;
+  }
+}
+
+export async function inviteUser(email: string, role: string = 'viewer', name?: string): Promise<{ success: boolean; inviteToken: string; email: string; name?: string; role: string; expiresAt: string }> {
   const res = await apiFetch(`${API_URL}/api/auth/invite`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.toLowerCase().trim(), role })
+    body: JSON.stringify({ email: email.toLowerCase().trim(), role, ...(name?.trim() ? { name: name.trim() } : {}) })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to create invitation link');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to create invitation link');
   return data;
 }
 
 export async function validateInvite(token: string): Promise<{ valid: boolean; email?: string; role?: string; error?: string }> {
   try {
-    const res = await fetch(`${API_URL}/api/auth/invite/${encodeURIComponent(token)}`);
+    const res = await fetch(`${API_URL}/api/auth/invite/${encodeURIComponent(token)}`, { credentials: 'include' });
     const data = await res.json();
     return data;
   } catch {
@@ -256,74 +403,125 @@ export async function validateInvite(token: string): Promise<{ valid: boolean; e
   }
 }
 
-export async function activateAccount(token: string, password: string): Promise<{ success: boolean; token: string; user: { id: string; email: string; role: string } }> {
+export async function activateAccount(token: string, password: string): Promise<{ success: boolean; user: AuthUser }> {
   const res = await fetch(`${API_URL}/api/auth/activate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
     body: JSON.stringify({ token, password })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to activate account');
-  if (data.token && data.user) {
-    storageSet('aildata_auth_token', data.token);
-    storageSet('aildata_user_email', data.user.email);
-    storageSet('aildata_user_role', data.user.role);
+  if (data.user) {
+    cachedSessionUser = data.user as AuthUser;
   }
   return data;
 }
 
-export async function registerUser(email: string, password: string, role: string = 'viewer') {
-  const currentToken = getAuthToken();
+export async function registerUser(email: string, password: string, role: string = 'viewer', name?: string) {
   const res = await apiFetch(`${API_URL}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.toLowerCase().trim(), password, role })
+    body: JSON.stringify({ email: email.toLowerCase().trim(), password, role, ...(name?.trim() ? { name: name.trim() } : {}) })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Registration failed');
-  
-  // Only persist to session storage if we are not already logged in (i.e. first-use admin setup)
-  if (!currentToken && data.token && data.user) {
-    storageSet('aildata_auth_token', data.token);
-    storageSet('aildata_user_email', data.user.email);
-    storageSet('aildata_user_role', data.user.role);
-  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Registration failed');
   return data;
 }
 
-export async function loginUser(email: string, password: string) {
-  const res = await fetch(`${API_URL}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.toLowerCase().trim(), password })
+export async function loginUser(
+  email: string,
+  password: string
+): Promise<{ twoFactorRedirect: boolean; user: AuthUser | null }> {
+  const res = await authClient.signIn.email({
+    email: email.toLowerCase().trim(),
+    password,
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Login failed');
-  if (data.token && data.user) {
-    storageSet('aildata_auth_token', data.token);
-    storageSet('aildata_user_email', data.user.email);
-    storageSet('aildata_user_role', data.user.role);
+
+  if (res.error) {
+    throw new Error(res.error.message || 'Invalid email or password');
   }
-  return data;
-}
 
-export function getAuthToken(): string | null {
-  return storageGet('aildata_auth_token');
-}
-
-export function getAuthUser(): { email: string | null; role: string | null } | null {
-  const email = storageGet('aildata_user_email');
-  const role = storageGet('aildata_user_role');
-  if (email || role) {
-    return { email, role };
+  if ((res.data as any)?.twoFactorRedirect) {
+    return { twoFactorRedirect: true, user: null };
   }
-  return null;
+
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Session could not be verified after sign-in');
+  }
+  return { twoFactorRedirect: false, user };
 }
 
-export function logoutUser() {
-  storageRemove('aildata_auth_token');
-  storageRemove('aildata_user_email');
-  storageRemove('aildata_user_role');
+export async function verifyTotpLogin(code: string, trustDevice: boolean = true): Promise<AuthUser> {
+  const res = await authClient.twoFactor.verifyTotp({
+    code: code.trim(),
+    trustDevice,
+  });
+  if (res.error) {
+    throw new Error(res.error.message || 'Invalid verification code');
+  }
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Two-factor verification succeeded, but session could not be loaded');
+  }
+  return user;
+}
+
+export async function verifyBackupCodeLogin(code: string, trustDevice: boolean = true): Promise<AuthUser> {
+  const res = await authClient.twoFactor.verifyBackupCode({
+    code: code.trim(),
+    trustDevice,
+  });
+  if (res.error) {
+    throw new Error(res.error.message || 'Invalid backup code');
+  }
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Backup code accepted, but session could not be loaded');
+  }
+  return user;
+}
+
+export async function signInWithPasskey(): Promise<AuthUser> {
+  const res = await authClient.signIn.passkey();
+  if (res?.error) {
+    throw new Error(res.error.message || 'Passkey sign-in failed or was cancelled');
+  }
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Passkey authenticated, but session could not be loaded');
+  }
+  return user;
+}
+
+export async function signInWithGoogle(): Promise<void> {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://aildata-web.pages.dev';
+  const res = await authClient.signIn.social({
+    provider: 'google',
+    callbackURL: `${origin}/`,
+    errorCallbackURL: `${origin}/?authError=oauth_denied`,
+  });
+  if (res?.error) {
+    throw new Error(res.error.message || 'Google sign-in failed');
+  }
+}
+
+export function getAuthUser(): AuthUser | null {
+  return cachedSessionUser;
+}
+
+export async function logoutUser(): Promise<void> {
+  cachedSessionUser = null;
+  scrubLegacyAuthStorage();
+  try {
+    await authClient.signOut();
+  } catch {
+    // Ignore network errors on sign-out so local UI always clears
+  }
 }
 
 export async function getAdminUsers(): Promise<AdminUser[]> {
@@ -336,26 +534,115 @@ export async function getAdminUsers(): Promise<AdminUser[]> {
   return data.users || [];
 }
 
-export async function updateUserRole(userId: string, role: 'viewer' | 'analyst' | 'admin'): Promise<{ id: string; email: string; role: string }> {
+export async function getAuditLogs(limit = 100, offset = 0, action?: string): Promise<{ logs: AuditLogEntry[]; total: number; limit: number; offset: number; availableActions?: string[] }> {
+  let url = `${API_URL}/api/admin/audit-logs?limit=${limit}&offset=${offset}`;
+  if (action) {
+    url += `&action=${encodeURIComponent(action)}`;
+  }
+  const res = await apiFetch(url);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to fetch audit logs');
+  }
+  return await res.json();
+}
+
+export type EntityTableName =
+  | 'detainees'
+  | 'detentions'
+  | 'charges'
+  | 'legal_proceedings'
+  | 'correspondence'
+  | 'correspondence_notes'
+  | 'facilities'
+  | 'agencies'
+  | 'habeas';
+
+export interface EntityInspectorColumn {
+  key: string;
+  label: string;
+  align?: 'left' | 'right';
+}
+
+export interface EntityInspectorResponse {
+  table: EntityTableName;
+  mode: 'grouped' | 'rows';
+  groupBy: string;
+  groupOptions: { key: string; label: string }[];
+  repeatsOnly: boolean;
+  sortBy: 'count' | 'label';
+  sortOrder: 'asc' | 'desc';
+  columns: EntityInspectorColumn[];
+  rows: Record<string, string | number | null>[];
+  total: number;
+  totalTableRows: number;
+  repeatGroupsCount: number;
+  limit: number;
+  offset: number;
+}
+
+export async function getAdminEntityInspection(params: {
+  table: EntityTableName;
+  mode?: 'grouped' | 'rows';
+  groupBy?: string;
+  repeatsOnly?: boolean;
+  search?: string;
+  sortBy?: 'count' | 'label';
+  sortOrder?: 'asc' | 'desc';
+  limit?: number;
+  offset?: number;
+}): Promise<EntityInspectorResponse> {
+  const query = new URLSearchParams();
+  if (params.mode) query.set('mode', params.mode);
+  if (params.groupBy) query.set('groupBy', params.groupBy);
+  if (params.repeatsOnly) query.set('repeatsOnly', 'true');
+  if (params.search && params.search.trim()) query.set('search', params.search.trim());
+  if (params.sortBy) query.set('sortBy', params.sortBy);
+  if (params.sortOrder) query.set('sortOrder', params.sortOrder);
+  if (params.limit) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+
+  const qs = query.toString();
+  const res = await apiFetch(`${API_URL}/api/admin/entities/${encodeURIComponent(params.table)}${qs ? '?' + qs : ''}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to inspect entity table');
+  return data;
+}
+
+export async function verifyStepUp(password: string): Promise<{ success: boolean; stepUpVerifiedAt: number; expiresAt: string }> {
+  const res = await apiFetch(`${API_URL}/api/auth/step-up`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Identity confirmation failed');
+  if (cachedSessionUser && typeof data.stepUpVerifiedAt === 'number') {
+    cachedSessionUser = { ...cachedSessionUser, stepUpVerifiedAt: data.stepUpVerifiedAt };
+  }
+  return data;
+}
+
+export async function updateUserRole(userId: string, role: UserRole): Promise<{ id: string; email: string; role: string }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/role`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ role })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to update user role');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update user role');
   return data.user;
 }
 
-export async function updateUserStatus(userId: string, status: 'active' | 'suspended'): Promise<{ id: string; email: string; status: string }> {
+export async function updateUserStatus(userId: string, status: 'active' | 'suspended'): Promise<{ id: string; email: string; status: string; autoEndedMatches?: number }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/status`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ status })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to update user status');
-  return data.user;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update user status');
+  return { ...data.user, autoEndedMatches: data.autoEndedMatches };
 }
 
 export async function unlockUserAccount(userId: string): Promise<void> {
@@ -370,8 +657,8 @@ export async function reissueUserInvite(userId: string): Promise<{ inviteToken: 
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/reset-invite`, {
     method: 'POST'
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to re-issue invitation link');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to re-issue invitation link');
   return data;
 }
 
@@ -381,16 +668,17 @@ export async function resetUserPasswordDirect(userId: string, password: string):
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ password })
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to reset user password');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to reset user password');
 }
 
-export async function deleteUserAccount(userId: string): Promise<void> {
+export async function deleteUserAccount(userId: string): Promise<{ autoEndedMatches?: number }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}`, {
     method: 'DELETE'
   });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || 'Failed to delete user');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to delete user');
+  return { autoEndedMatches: data.autoEndedMatches };
 }
 
 export async function initializeDatabase() {
@@ -441,29 +729,116 @@ export async function commitCuratedBatch(payload: IngestionCommitPayload): Promi
   return data;
 }
 
-export async function getRecords(category?: string): Promise<DynamicRecord[]> {
-  const url = category ? `${API_URL}/api/records?category=${encodeURIComponent(category)}` : `${API_URL}/api/records`;
+export async function getRecords(category?: string, limit = 100, offset = 0): Promise<DynamicRecord[]> {
+  const query = new URLSearchParams();
+  if (category) query.set('category', category);
+  query.set('limit', String(limit));
+  query.set('offset', String(offset));
+  const url = `${API_URL}/api/records?${query.toString()}`;
   const res = await apiFetch(url);
   if (!res.ok) throw new Error('Failed to fetch records from Cloudflare D1 API');
-  return await res.json();
+  const data = await res.json();
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray(data.results)) return data.results;
+  if (data && Array.isArray(data.data)) return data.data;
+  return [];
 }
 
-export async function getDetainees(params?: { search?: string; limit?: number; offset?: number }): Promise<DetaineeSummary[]> {
+export interface DetaineeListResponse {
+  results: DetaineeSummary[];
+  total: number;
+}
+
+export async function getDetainees(params?: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+  sortBy?: string;
+  sortOrder?: 'asc' | 'desc';
+  matchStatus?: 'active' | 'former' | 'all';
+  custody?: 'active' | 'released' | 'all';
+  penpalFilter?: 'unassigned' | 'assigned' | 'linked' | 'unlinked' | 'all';
+  penpalUserId?: string;
+}): Promise<DetaineeListResponse> {
   const query = new URLSearchParams();
   if (params?.search) query.set('search', params.search);
   if (params?.limit) query.set('limit', String(params.limit));
   if (params?.offset) query.set('offset', String(params.offset));
+  if (params?.sortBy) query.set('sortBy', params.sortBy);
+  if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+  if (params?.matchStatus && params.matchStatus !== 'all') query.set('matchStatus', params.matchStatus);
+  if (params?.custody && params.custody !== 'all') query.set('custody', params.custody);
+  if (params?.penpalFilter && params.penpalFilter !== 'all') query.set('penpalFilter', params.penpalFilter);
+  if (params?.penpalUserId) query.set('penpalUserId', params.penpalUserId);
 
   const url = `${API_URL}/api/detainees${query.toString() ? '?' + query.toString() : ''}`;
   const res = await apiFetch(url);
   if (!res.ok) throw new Error('Failed to fetch normalized detainees');
-  return await res.json();
+  const data = await res.json();
+  
+  if (Array.isArray(data)) {
+    return { results: data, total: data.length };
+  }
+  if (data && Array.isArray(data.results)) {
+    return { results: data.results, total: typeof data.total === 'number' ? data.total : data.results.length };
+  }
+  if (data && Array.isArray(data.data)) {
+    return { results: data.data, total: typeof data.total === 'number' ? data.total : data.data.length };
+  }
+  return { results: [], total: 0 };
 }
 
 export async function getDetaineeDetail(id: string): Promise<DetaineeDetail> {
   const res = await apiFetch(`${API_URL}/api/detainees/${encodeURIComponent(id)}`);
   if (!res.ok) throw new Error('Failed to fetch detainee detail');
   return await res.json();
+}
+
+export async function addCorrespondenceNote(detaineeId: string, note: string): Promise<CorrespondenceNote> {
+  const res = await apiFetch(`${API_URL}/api/detainees/${encodeURIComponent(detaineeId)}/correspondence-notes`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ note })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to add correspondence note');
+  return data.note;
+}
+
+export async function getPenpalVolunteers(): Promise<PenpalDirectoryResponse> {
+  const res = await apiFetch(`${API_URL}/api/penpals/volunteers`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load penpal volunteers');
+  return data;
+}
+
+export async function linkLegacyPenpal(
+  penpalName: string,
+  penpalUserId: string,
+  includeHistory: boolean = true
+): Promise<{ success: boolean; updatedRows: number; linkedDisplayName: string }> {
+  const res = await apiFetch(`${API_URL}/api/penpals/link-legacy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ penpalName, penpalUserId, includeHistory })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to link legacy penpal name');
+  return data;
+}
+
+export async function exportPenpalRosterCsv(
+  scope: 'active_matches' | 'unassigned_in_custody' | 'all_in_custody' | 'all_matches' = 'active_matches',
+  penpalUserId?: string
+): Promise<{ success: boolean; filename: string; rowCount: number; csv: string }> {
+  const res = await apiFetch(`${API_URL}/api/penpals/export`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope, ...(penpalUserId ? { penpalUserId } : {}) })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to export penpal roster');
+  return data;
 }
 
 export async function updateDetainee(id: string, updates: Record<string, any>): Promise<any> {
@@ -477,10 +852,272 @@ export async function updateDetainee(id: string, updates: Record<string, any>): 
   return data;
 }
 
-export async function getDashboardStats(): Promise<DashboardStats> {
-  const res = await apiFetch(`${API_URL}/api/stats`);
+export async function getDashboardStats(asOfDate?: string): Promise<DashboardStats> {
+  const qs = asOfDate && asOfDate.trim() ? `?asOf=${encodeURIComponent(asOfDate.trim())}` : '';
+  const res = await apiFetch(`${API_URL}/api/stats${qs}`);
   if (!res.ok) throw new Error('Failed to fetch dashboard stats');
   return await res.json();
+}
+
+export interface AnalyticsFilter {
+  custodyStatus?: 'current' | 'departed' | 'all';
+  asOfDate?: string;
+  bookDateFrom?: string;
+  bookDateTo?: string;
+  country?: string;
+  agency?: string;
+  cameFrom?: string;
+  sentTo?: string;
+  judgeOrdered?: string;
+  chargedStatus?: 'all' | 'charged' | 'uncharged';
+  sex?: string;
+  ageGroup?: string;
+  penpalStatus?: 'all' | 'yes' | 'no';
+  habeasStatus?: 'all' | 'yes' | 'no';
+}
+
+export type PivotDimension =
+  | 'country'
+  | 'agency'
+  | 'came_from'
+  | 'sent_to'
+  | 'judge_ordered'
+  | 'charged_status'
+  | 'age_group'
+  | 'sex'
+  | 'custody_status'
+  | 'los_bucket'
+  | 'penpal_status'
+  | 'habeas_status';
+
+export interface AnalyticsDrilldownSlice {
+  rowDim?: PivotDimension;
+  rowVal?: string;
+  colDim?: PivotDimension;
+  colVal?: string;
+  losBucket?: string;
+  cameFrom?: string;
+  sentTo?: string;
+  charge?: string;
+  judgeOrdered?: string;
+  chargedStatus?: 'charged' | 'uncharged';
+  habeasStatus?: 'yes' | 'no';
+  agency?: string;
+  bookRangeStart?: string;
+  bookRangeEnd?: string;
+  departRangeStart?: string;
+  departRangeEnd?: string;
+  repeatOnly?: boolean;
+}
+
+export interface AnalyticsOptions {
+  countries: string[];
+  agencies: string[];
+  cameFromFacilities: string[];
+  sentToFacilities: string[];
+  judgeOrders: string[];
+  sexes: string[];
+  ageGroups: string[];
+}
+
+export interface PercentileStats {
+  count: number;
+  mean: number;
+  median: number;
+  p75: number;
+  p90: number;
+  max: number;
+}
+
+export interface AnalyticsSummary {
+  asOfDate: string;
+  cohort: {
+    detentionCount: number;
+    detaineeCount: number;
+    activeCount: number;
+    departedCount: number;
+    chargedCount: number;
+    unchargedCount: number;
+    habeasCount: number;
+    penpalCount: number;
+  };
+  pivot: {
+    rowDim: PivotDimension;
+    colDim: PivotDimension;
+    rowLabels: string[];
+    colLabels: string[];
+    cells: Record<string, Record<string, number>>;
+    rowTotals: Record<string, number>;
+    colTotals: Record<string, number>;
+    grandTotal: number;
+  };
+  lengthOfStay: {
+    daysInGcj: PercentileStats;
+    daysPriorFacility: PercentileStats;
+    totalCombinedDays: PercentileStats;
+    decisionWaitDays: PercentileStats;
+    buckets: { label: string; count: number; percentage: number }[];
+    byJudgeOrder: { label: string; count: number; meanDays: number; medianDays: number }[];
+    byChargedStatus: { label: string; count: number; meanDays: number; medianDays: number }[];
+  };
+  facilityFlows: {
+    topOrigins: { facility: string; count: number; avgDaysPrior: number | null }[];
+    topDestinations: { facility: string; count: number }[];
+    topPairs: { from: string; to: string; count: number }[];
+  };
+  legalAndCharges: {
+    chargedSplit: {
+      charged: number;
+      uncharged: number;
+      chargedPct: number;
+      unchargedPct: number;
+    };
+    chargedByAgency: { agency: string; charged: number; uncharged: number; total: number; unchargedPct: number }[];
+    topCharges: { charge: string; count: number }[];
+    judgeOutcomes: { outcome: string; count: number; percentage: number; avgStayDays: number | null; avgWaitDays: number | null }[];
+    habeasImpact: {
+      withHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
+      withoutHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
+    };
+  };
+}
+
+export async function getAnalyticsOptions(): Promise<AnalyticsOptions> {
+  const res = await apiFetch(`${API_URL}/api/analytics/options`);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load analytics options');
+  return data;
+}
+
+export async function queryAnalyticsSummary(
+  filter: AnalyticsFilter,
+  rowDim: PivotDimension,
+  colDim: PivotDimension
+): Promise<AnalyticsSummary> {
+  const res = await apiFetch(`${API_URL}/api/analytics/summary`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, rowDim, colDim })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to query analytics summary');
+  return data;
+}
+
+export async function queryAnalyticsDrilldown(
+  filter: AnalyticsFilter,
+  slice: AnalyticsDrilldownSlice,
+  limit = 50,
+  offset = 0
+): Promise<{ results: DetaineeSummary[]; total: number; asOfDate: string }> {
+  const res = await apiFetch(`${API_URL}/api/analytics/drilldown`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, slice, limit, offset })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load analytics drill-down');
+  return data;
+}
+
+export type TimeSeriesGranularity = 'day' | 'week' | 'month';
+
+export interface TimeSeriesPoint {
+  bucketKey: string;
+  label: string;
+  bucketStart: string;
+  bucketEnd: string;
+  activeCensus: number;
+  bookings: number;
+  departures: number;
+  netFlow: number;
+  repeatBookings: number;
+  source: 'live' | 'rollup';
+}
+
+export interface AnalyticsTimeSeriesResult {
+  startDate: string;
+  endDate: string;
+  granularity: TimeSeriesGranularity;
+  summary: {
+    peakCensus: number;
+    peakBucketLabel: string;
+    avgCensus: number;
+    totalBookings: number;
+    totalDepartures: number;
+    totalNetFlow: number;
+    repeatBookingsCount: number;
+    repeatBookingRatePct: number;
+    distinctReturnees: number;
+    medianDaysBetweenStays: number | null;
+  };
+  sourceBreakdown: {
+    liveBuckets: number;
+    rollupBuckets: number;
+  };
+  series: TimeSeriesPoint[];
+}
+
+export interface PeriodMetrics {
+  startDate: string;
+  endDate: string;
+  totalBookings: number;
+  totalDepartures: number;
+  netFlow: number;
+  avgCensus: number;
+  peakCensus: number;
+  medianStayDays: number;
+  unchargedPct: number;
+  topCountry: string;
+  topAgency: string;
+}
+
+export interface AnalyticsCompareResult {
+  periodA: PeriodMetrics;
+  periodB: PeriodMetrics;
+  deltas: {
+    bookingsDiff: number;
+    bookingsPct: number | null;
+    departuresDiff: number;
+    departuresPct: number | null;
+    netFlowDiff: number;
+    avgCensusDiff: number;
+    avgCensusPct: number | null;
+    peakCensusDiff: number;
+    medianStayDiff: number;
+    unchargedPctDiff: number;
+  };
+}
+
+export async function queryAnalyticsTimeSeries(
+  filter: AnalyticsFilter,
+  startDate?: string,
+  endDate?: string,
+  granularity: TimeSeriesGranularity = 'month'
+): Promise<AnalyticsTimeSeriesResult> {
+  const res = await apiFetch(`${API_URL}/api/analytics/timeseries`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, startDate, endDate, granularity })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load historical census time series');
+  return data;
+}
+
+export async function queryAnalyticsCompare(
+  filter: AnalyticsFilter,
+  periodA: { start: string; end: string },
+  periodB: { start: string; end: string }
+): Promise<AnalyticsCompareResult> {
+  const res = await apiFetch(`${API_URL}/api/analytics/compare`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter, periodA, periodB })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to compare time periods');
+  return data;
 }
 
 export async function runRetentionPurge(): Promise<any> {
@@ -490,14 +1127,46 @@ export async function runRetentionPurge(): Promise<any> {
   return data;
 }
 
-export async function clearDatabase(): Promise<void> {
-  const res = await apiFetch(`${API_URL}/api/records`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Failed to clear database via Cloudflare D1 API');
+export interface CategoryBreakdown {
+  category: string;
+  stagingCount: number;
+  detentionCount: number;
 }
 
-export async function deleteCategoryRecords(category: string): Promise<void> {
-  const res = await apiFetch(`${API_URL}/api/records/category/${encodeURIComponent(category)}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Failed to delete category records via Cloudflare D1 API');
+export async function getSpreadsheetCategories(): Promise<CategoryBreakdown[]> {
+  const res = await apiFetch(`${API_URL}/api/records/categories`);
+  if (!res.ok) throw new Error('Failed to fetch spreadsheet categories');
+  const data = await res.json();
+  if (Array.isArray(data)) {
+    return data.map((r: any) => ({
+      category: r.category,
+      stagingCount: Number(r.stagingCount || 0),
+      detentionCount: Number(r.detentionCount || 0)
+    }));
+  }
+  return [];
+}
+
+export async function clearDatabase(scope: 'all' | 'staging' | 'relational' = 'all'): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/records?scope=${encodeURIComponent(scope)}`, {
+    method: 'DELETE',
+    headers: { 'X-Confirm-Destructive': 'true' }
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throwApiError(data, 'Failed to clear database via Cloudflare D1 API');
+  }
+}
+
+export async function deleteCategoryRecords(category: string, scope: 'staging' | 'relational' | 'all' = 'all'): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/records/category/${encodeURIComponent(category)}?scope=${encodeURIComponent(scope)}`, {
+    method: 'DELETE',
+    headers: { 'X-Confirm-Destructive': 'true' }
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throwApiError(data, 'Failed to delete category records via Cloudflare D1 API');
+  }
 }
 
 export async function getTableNames(): Promise<string[]> {

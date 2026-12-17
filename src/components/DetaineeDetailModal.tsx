@@ -1,5 +1,101 @@
-import React from 'react';
-import { StyleSheet, Text, View, Modal, TouchableOpacity, ScrollView } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { StyleSheet, Text, TextInput, View, Modal, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
+import { DatePickerModal } from './DatePicker';
+import { updateDetainee, getDetaineeDetail, getAuthUser, addCorrespondenceNote, CorrespondenceNote } from '../services/dataService';
+
+export interface CorrespondenceHistoryItem {
+  id?: number | string;
+  penpal?: string | null;
+  penpal_user_id?: string | null;
+  penpal_user_name?: string | null;
+  penpal_user_email?: string | null;
+  loc_note?: string | null;
+  is_active?: number | boolean | null;
+  assigned_at?: string | null;
+  ended_at?: string | null;
+}
+
+export interface DetentionStayDetail {
+  id: string;
+  category?: string | null;
+  book_date_gcj?: string | null;
+  departure_date?: string | null;
+  cell?: string | null;
+  days_prior_facility?: string | number | null;
+  came_from?: string | null;
+  sent_to?: string | null;
+  sent_to_note?: string | null;
+  delivering_agency?: string | null;
+  charges: string[];
+  judge_ordered?: string | null;
+  decision_date?: string | null;
+  notes?: string | null;
+}
+
+export function buildDetentionStays(
+  detentions: Record<string, any>[] = [],
+  charges: Record<string, any>[] = [],
+  legalProceedings: Record<string, any>[] = []
+): DetentionStayDetail[] {
+  const chargesByStay = new Map<string, string[]>();
+  for (const ch of charges || []) {
+    if (!ch?.detention_id || !ch?.charge_description) continue;
+    const list = chargesByStay.get(ch.detention_id) || [];
+    list.push(String(ch.charge_description));
+    chargesByStay.set(ch.detention_id, list);
+  }
+
+  const legalByStay = new Map<string, Record<string, any>>();
+  for (const lp of legalProceedings || []) {
+    if (!lp?.detention_id) continue;
+    if (!legalByStay.has(lp.detention_id)) {
+      legalByStay.set(lp.detention_id, lp);
+    }
+  }
+
+  return (detentions || []).map((st) => {
+    const legal = legalByStay.get(st.id);
+    return {
+      id: st.id,
+      category: st.category ?? null,
+      book_date_gcj: st.book_date_gcj ?? null,
+      departure_date: st.departure_date ?? null,
+      cell: st.cell ?? null,
+      days_prior_facility: st.days_prior_facility ?? null,
+      came_from: st.came_from ?? null,
+      sent_to: st.sent_to ?? null,
+      sent_to_note: st.sent_to_note ?? st.sent_to ?? null,
+      delivering_agency: st.delivering_agency ?? null,
+      charges: chargesByStay.get(st.id) || [],
+      judge_ordered: legal?.judge_ordered ?? null,
+      decision_date: legal?.decision_date ?? null,
+      notes: legal?.notes ?? null,
+    };
+  });
+}
+
+const ISO_DATE_RE = /^(\d{4}-\d{2}-\d{2})/;
+
+function computeDayDiff(startStr?: string | null, endStr?: string | null): string | null {
+  const startMatch = startStr ? String(startStr).trim().match(ISO_DATE_RE) : null;
+  if (!startMatch) return null;
+  const startMs = Date.parse(`${startMatch[1]}T00:00:00Z`);
+  if (Number.isNaN(startMs)) return null;
+
+  let endIso: string;
+  const endMatch = endStr ? String(endStr).trim().match(ISO_DATE_RE) : null;
+  if (endMatch) {
+    endIso = endMatch[1];
+  } else if (endStr === undefined || endStr === null || String(endStr).trim() === '') {
+    endIso = new Date().toISOString().split('T')[0];
+  } else {
+    return null;
+  }
+
+  const endMs = Date.parse(`${endIso}T00:00:00Z`);
+  if (Number.isNaN(endMs)) return null;
+  return String(Math.max(0, Math.round((endMs - startMs) / 86400000)));
+}
 
 export interface DetaineeDetailRecord {
   id?: string;
@@ -20,6 +116,7 @@ export interface DetaineeDetailRecord {
   sent_to_note?: string;
   delivering_agency?: string;
   duplicate_jacket_returned?: string;
+  stays?: DetentionStayDetail[];
   // Charges & Legal
   charges?: string[];
   judge_ordered?: string;
@@ -29,6 +126,9 @@ export interface DetaineeDetailRecord {
   // Correspondence
   penpal?: string;
   loc_note?: string;
+  correspondenceHistory?: CorrespondenceHistoryItem[];
+  correspondenceNotes?: CorrespondenceNote[];
+  canAddCorrespondenceNote?: boolean;
   // Raw Data fallback
   rawAttributes?: Record<string, any>;
 }
@@ -37,10 +137,252 @@ interface DetaineeDetailModalProps {
   visible: boolean;
   onClose: () => void;
   detainee: DetaineeDetailRecord | null;
+  onDetaineeUpdated?: () => void;
 }
 
-export function DetaineeDetailModal({ visible, onClose, detainee }: DetaineeDetailModalProps) {
+export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpdated }: DetaineeDetailModalProps) {
+  const [localDates, setLocalDates] = useState<{
+    book_date_gcj: string;
+    departure_date: string;
+    decision_date: string;
+  }>({
+    book_date_gcj: '',
+    departure_date: '',
+    decision_date: ''
+  });
+
+  const [activeDateField, setActiveDateField] = useState<null | {
+    key: 'book_date_gcj' | 'departure_date' | 'decision_date';
+    label: string;
+  }>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [savingField, setSavingField] = useState<string | null>(null);
+
+  // Multi-booking / stays state
+  const [staysList, setStaysList] = useState<DetentionStayDetail[]>([]);
+  const [selectedStayIndex, setSelectedStayIndex] = useState<number>(0);
+
+  // Penpal editing, history & check-in notes state
+  const [activePenpal, setActivePenpal] = useState<string>('');
+  const [correspondenceHistory, setCorrespondenceHistory] = useState<CorrespondenceHistoryItem[]>([]);
+  const [correspondenceNotes, setCorrespondenceNotes] = useState<CorrespondenceNote[]>([]);
+  const [canAddNote, setCanAddNote] = useState<boolean>(false);
+  const [noteDraft, setNoteDraft] = useState<string>('');
+  const [savingNote, setSavingNote] = useState<boolean>(false);
+  const [editingPenpal, setEditingPenpal] = useState<boolean>(false);
+  const [penpalDraft, setPenpalDraft] = useState<string>('');
+
+  const authUser = getAuthUser();
+  const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
+  const canEditCorrespondence =
+    authUser?.role === 'admin' || authUser?.role === 'analyst' || authUser?.role === 'penpal_coordinator';
+
+  useEffect(() => {
+    if (detainee) {
+      const nextStays = Array.isArray(detainee.stays) ? detainee.stays : [];
+      setStaysList(nextStays);
+      setSelectedStayIndex(0);
+      const firstStay = nextStays[0];
+      setLocalDates({
+        book_date_gcj: firstStay?.book_date_gcj || detainee.book_date_gcj || '',
+        departure_date: firstStay ? (firstStay.departure_date || '') : (detainee.departure_date || ''),
+        decision_date: firstStay ? (firstStay.decision_date || '') : (detainee.decision_date || '')
+      });
+      setActivePenpal(detainee.penpal || '');
+      setCorrespondenceHistory(detainee.correspondenceHistory || []);
+      setCorrespondenceNotes(detainee.correspondenceNotes || []);
+      setCanAddNote(
+        typeof detainee.canAddCorrespondenceNote === 'boolean'
+          ? detainee.canAddCorrespondenceNote
+          : canEditCorrespondence
+      );
+      setNoteDraft('');
+      setEditingPenpal(false);
+      setPenpalDraft(detainee.penpal || '');
+      setToastMessage(null);
+    }
+  }, [detainee?.id]);
+
+  // Sync hydrated stays & correspondence when async getDetaineeDetail resolves for the same detainee
+  useEffect(() => {
+    if (!detainee) return;
+    if (Array.isArray(detainee.stays) && detainee.stays.length > 0) {
+      setStaysList(detainee.stays);
+      const idx = selectedStayIndex < detainee.stays.length ? selectedStayIndex : 0;
+      const st = detainee.stays[idx];
+      if (st) {
+        setLocalDates({
+          book_date_gcj: st.book_date_gcj || '',
+          departure_date: st.departure_date || '',
+          decision_date: st.decision_date || ''
+        });
+      }
+    }
+    if (Array.isArray(detainee.correspondenceHistory)) {
+      setCorrespondenceHistory(detainee.correspondenceHistory);
+      setActivePenpal(detainee.penpal || '');
+    }
+    if (Array.isArray(detainee.correspondenceNotes)) {
+      setCorrespondenceNotes(detainee.correspondenceNotes);
+    }
+    if (typeof detainee.canAddCorrespondenceNote === 'boolean') {
+      setCanAddNote(detainee.canAddCorrespondenceNote);
+    }
+  }, [
+    detainee?.stays,
+    detainee?.correspondenceHistory,
+    detainee?.correspondenceNotes,
+    detainee?.canAddCorrespondenceNote,
+    detainee?.penpal
+  ]);
+
   if (!detainee) return null;
+
+  const activeStay: DetentionStayDetail | null =
+    staysList.length > 0 ? (staysList[selectedStayIndex] || staysList[0]) : null;
+
+  const handleSelectStay = (idx: number) => {
+    setSelectedStayIndex(idx);
+    const st = staysList[idx];
+    if (st) {
+      setLocalDates({
+        book_date_gcj: st.book_date_gcj || '',
+        departure_date: st.departure_date || '',
+        decision_date: st.decision_date || ''
+      });
+    }
+  };
+
+  const displayCell = activeStay ? activeStay.cell : detainee.cell;
+  const displayDaysPrior = activeStay
+    ? (activeStay.days_prior_facility != null ? String(activeStay.days_prior_facility) : null)
+    : detainee.days_prior_facility;
+  const displayAgency = activeStay ? activeStay.delivering_agency : detainee.delivering_agency;
+  const displayCameFrom = activeStay ? activeStay.came_from : detainee.came_from;
+  const displaySentTo = activeStay ? (activeStay.sent_to_note || activeStay.sent_to) : detainee.sent_to_note;
+  const displayCharges = activeStay ? activeStay.charges : (detainee.charges || []);
+  const displayJudgeOrdered = activeStay ? activeStay.judge_ordered : detainee.judge_ordered;
+  const displayNotes = activeStay ? activeStay.notes : detainee.notes;
+  const displayDaysInGcj = activeStay
+    ? (computeDayDiff(localDates.book_date_gcj, localDates.departure_date) ?? 'N/A')
+    : (detainee.days_in_gcj || 'N/A');
+  const displayDayWait = activeStay
+    ? (localDates.departure_date && localDates.decision_date
+        ? (computeDayDiff(localDates.decision_date, localDates.departure_date) ?? 'N/A')
+        : 'N/A')
+    : (detainee.day_wait || 'N/A');
+
+  const formatShortDate = (val?: string | null) => {
+    if (!val) return null;
+    const s = String(val).trim();
+    const match = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : s;
+  };
+
+  const disabledPenpals = correspondenceHistory.filter(
+    item => Number(item.is_active ?? 1) === 0 && item.penpal && String(item.penpal).trim() !== ''
+  );
+
+  const handleSavePenpal = async (nextValue: string) => {
+    if (!detainee.id) return;
+    const cleaned = nextValue.trim();
+    setSavingField('penpal');
+    try {
+      await updateDetainee(detainee.id, { penpal: cleaned });
+      const refreshed = await getDetaineeDetail(detainee.id);
+      const corrList: CorrespondenceHistoryItem[] = Array.isArray(refreshed.correspondence)
+        ? (refreshed.correspondence as CorrespondenceHistoryItem[])
+        : [];
+      const activeRow = corrList.find(
+        c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
+      );
+      const resolvedPenpal = activeRow?.penpal || '';
+      setActivePenpal(resolvedPenpal);
+      setCorrespondenceHistory(corrList);
+      detainee.penpal = resolvedPenpal || undefined;
+      detainee.correspondenceHistory = corrList;
+      setEditingPenpal(false);
+      setPenpalDraft(resolvedPenpal);
+      setToastMessage(cleaned ? `✓ Penpal updated to "${cleaned}"` : '✓ Active penpal disabled and moved to history');
+      setTimeout(() => setToastMessage(null), 3500);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      setToastMessage(`⚠️ Failed to update penpal: ${e.message}`);
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      setSavingField(null);
+    }
+  };
+
+  const handleAddCorrespondenceNote = async () => {
+    if (!detainee.id) return;
+    const cleaned = noteDraft.trim();
+    if (!cleaned) return;
+    setSavingNote(true);
+    try {
+      const created = await addCorrespondenceNote(detainee.id, cleaned);
+      setCorrespondenceNotes(prev => [created, ...prev]);
+      detainee.correspondenceNotes = [created, ...(detainee.correspondenceNotes || [])];
+      setNoteDraft('');
+      setToastMessage('✓ Correspondence note logged');
+      setTimeout(() => setToastMessage(null), 3500);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      setToastMessage(`⚠️ Failed to log note: ${e.message}`);
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  const handleOpenDatePicker = (key: 'book_date_gcj' | 'departure_date' | 'decision_date', label: string) => {
+    if (!detainee.id) return;
+    setActiveDateField({ key, label });
+  };
+
+  const handleSelectDate = async (newDateStr: string) => {
+    if (!activeDateField || !detainee.id) return;
+    const { key, label } = activeDateField;
+    const prevDate = localDates[key];
+    setActiveDateField(null);
+
+    if (newDateStr === prevDate) return;
+
+    // Optimistic update
+    setLocalDates(prev => ({ ...prev, [key]: newDateStr }));
+    setSavingField(key);
+
+    try {
+      const payload: Record<string, any> = { [key]: newDateStr };
+      if (activeStay?.id) {
+        payload.detention_id = activeStay.id;
+      }
+      await updateDetainee(detainee.id, payload);
+      if (activeStay) {
+        setStaysList(prev =>
+          prev.map((st, idx) =>
+            idx === selectedStayIndex ? { ...st, [key]: newDateStr || null } : st
+          )
+        );
+      }
+      if (selectedStayIndex === 0) {
+        if (key === 'book_date_gcj') detainee.book_date_gcj = newDateStr;
+        if (key === 'departure_date') detainee.departure_date = newDateStr;
+        if (key === 'decision_date') detainee.decision_date = newDateStr;
+      }
+      
+      setToastMessage(`✓ Updated ${label}`);
+      setTimeout(() => setToastMessage(null), 3000);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      // Revert on error
+      setLocalDates(prev => ({ ...prev, [key]: prevDate }));
+      setToastMessage(`⚠️ Failed to update ${label}: ${e.message}`);
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      setSavingField(null);
+    }
+  };
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
@@ -53,6 +395,11 @@ export function DetaineeDetailModal({ visible, onClose, detainee }: DetaineeDeta
               <Text style={styles.subtitle}>
                 Jacket: {detainee.jacket_number || 'N/A'} • ICE Case / A#: {detainee.ice_case_number || 'N/A'}
               </Text>
+              {toastMessage && (
+                <View style={styles.toastBanner}>
+                  <Text style={styles.toastText}>{toastMessage}</Text>
+                </View>
+              )}
             </View>
             <TouchableOpacity style={styles.closeButton} onPress={onClose}>
               <Text style={styles.closeButtonText}>✕</Text>
@@ -83,46 +430,125 @@ export function DetaineeDetailModal({ visible, onClose, detainee }: DetaineeDeta
               </View>
             </View>
 
+            {/* Multi-Booking / Detention Stays Switcher */}
+            {staysList.length > 1 && (
+              <View style={styles.staysBanner}>
+                <View style={styles.staysHeaderRow}>
+                  <Text style={styles.staysTitle}>
+                    🗓️ All Bookings ({staysList.length} Stays Recorded)
+                  </Text>
+                  <Text style={styles.staysHint}>Select a stay to inspect its dates, charges & legal orders</Text>
+                </View>
+                <View style={styles.staysPillRow}>
+                  {staysList.map((st, idx) => {
+                    const stayNum = staysList.length - idx;
+                    const isSelected = idx === selectedStayIndex;
+                    const isCurrent = !st.departure_date || String(st.departure_date).trim() === '';
+                    return (
+                      <TouchableOpacity
+                        key={st.id}
+                        style={[styles.stayPill, isSelected && styles.stayPillActive]}
+                        onPress={() => handleSelectStay(idx)}
+                      >
+                        <Text style={[styles.stayPillTitle, isSelected && styles.stayPillTitleActive]}>
+                          Stay #{stayNum}{idx === 0 ? ' (Latest)' : ''}
+                        </Text>
+                        <Text style={[styles.stayPillDates, isSelected && styles.stayPillDatesActive]}>
+                          {st.book_date_gcj || 'Unknown'} → {isCurrent ? 'In Custody' : st.departure_date}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
             {/* Detention & Custody Info */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>🏢 Detention & Facility History</Text>
+              <View style={styles.sectionTitleRow}>
+                <Text style={styles.sectionTitle}>
+                  🏢 Detention & Facility History
+                  {staysList.length > 1 ? ` — Stay #${staysList.length - selectedStayIndex} of ${staysList.length}` : ''}
+                </Text>
+                {staysList.length === 1 && (
+                  <View style={styles.singleStayPill}>
+                    <Text style={styles.singleStayPillText}>1 Booking</Text>
+                  </View>
+                )}
+              </View>
               <View style={styles.grid}>
                 <View style={styles.field}>
-                  <Text style={styles.label}>Book Date in GCJ</Text>
-                  <Text style={styles.value}>{detainee.book_date_gcj || 'N/A'}</Text>
+                  <View style={styles.dateLabelRow}>
+                    <Text style={styles.label}>Book Date in GCJ</Text>
+                    {canEdit && detainee.id && (
+                      <TouchableOpacity
+                        style={styles.dateEditBtn}
+                        onPress={() => handleOpenDatePicker('book_date_gcj', 'Booking Date')}
+                        accessibilityLabel="Change Book Date"
+                      >
+                        <Text style={styles.dateEditBtnText}>📅 Change</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  <View style={styles.dateValueRow}>
+                    <Text style={styles.value}>{localDates.book_date_gcj || 'N/A'}</Text>
+                    {savingField === 'book_date_gcj' && <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 6 }} />}
+                  </View>
                 </View>
+
                 <View style={styles.field}>
-                  <Text style={styles.label}>Departure / Release Date</Text>
-                  <Text style={styles.value}>{detainee.departure_date || 'Present / In Custody'}</Text>
+                  <View style={styles.dateLabelRow}>
+                    <Text style={styles.label}>Departure / Release Date</Text>
+                    {canEdit && detainee.id && (
+                      <TouchableOpacity
+                        style={styles.dateEditBtn}
+                        onPress={() => handleOpenDatePicker('departure_date', 'Departure Date')}
+                        accessibilityLabel="Change Departure Date"
+                      >
+                        <Text style={styles.dateEditBtnText}>📅 Change</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  <View style={styles.dateValueRow}>
+                    <Text style={styles.value}>{localDates.departure_date || 'Present / In Custody'}</Text>
+                    {savingField === 'departure_date' && <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 6 }} />}
+                  </View>
                 </View>
+
                 <View style={styles.field}>
                   <Text style={styles.label}>Housing Cell</Text>
-                  <Text style={styles.value}>{detainee.cell || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayCell || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Days in GCJ</Text>
-                  <Text style={styles.value}>{detainee.days_in_gcj || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayDaysInGcj}</Text>
+                </View>
+                <View style={styles.field}>
+                  <Text style={styles.label}>Days Prior Facility</Text>
+                  <Text style={styles.value}>{displayDaysPrior || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Delivering Agency</Text>
-                  <Text style={styles.value}>{detainee.delivering_agency || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayAgency || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Came From</Text>
-                  <Text style={styles.value}>{detainee.came_from || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayCameFrom || 'N/A'}</Text>
                 </View>
                 <View style={styles.fieldFull}>
                   <Text style={styles.label}>Sent To / Release Note</Text>
-                  <Text style={styles.value}>{detainee.sent_to_note || 'None recorded'}</Text>
+                  <Text style={styles.value}>{displaySentTo || 'None recorded'}</Text>
                 </View>
               </View>
             </View>
 
             {/* Charges */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>⚖️ Charges & Offenses</Text>
-              {detainee.charges && detainee.charges.length > 0 ? (
-                detainee.charges.map((charge, idx) => (
+              <Text style={styles.sectionTitle}>
+                ⚖️ Charges & Offenses{staysList.length > 1 ? ` (Stay #${staysList.length - selectedStayIndex})` : ''}
+              </Text>
+              {displayCharges && displayCharges.length > 0 ? (
+                displayCharges.map((charge, idx) => (
                   <View key={idx} style={styles.chargeItem}>
                     <Text style={styles.chargeBullet}>•</Text>
                     <Text style={styles.chargeText}>{charge}</Text>
@@ -135,23 +561,39 @@ export function DetaineeDetailModal({ visible, onClose, detainee }: DetaineeDeta
 
             {/* Legal Proceedings */}
             <View style={styles.section}>
-              <Text style={styles.sectionTitle}>🏛️ Legal Proceedings & Orders</Text>
+              <Text style={styles.sectionTitle}>
+                🏛️ Legal Proceedings & Orders{staysList.length > 1 ? ` (Stay #${staysList.length - selectedStayIndex})` : ''}
+              </Text>
               <View style={styles.grid}>
                 <View style={styles.field}>
                   <Text style={styles.label}>Judge Ordered?</Text>
-                  <Text style={styles.value}>{detainee.judge_ordered || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayJudgeOrdered || 'N/A'}</Text>
                 </View>
                 <View style={styles.field}>
-                  <Text style={styles.label}>Decision Date</Text>
-                  <Text style={styles.value}>{detainee.decision_date || 'N/A'}</Text>
+                  <View style={styles.dateLabelRow}>
+                    <Text style={styles.label}>Decision Date</Text>
+                    {canEdit && detainee.id && (
+                      <TouchableOpacity
+                        style={styles.dateEditBtn}
+                        onPress={() => handleOpenDatePicker('decision_date', 'Decision Date')}
+                        accessibilityLabel="Change Decision Date"
+                      >
+                        <Text style={styles.dateEditBtnText}>📅 Change</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  <View style={styles.dateValueRow}>
+                    <Text style={styles.value}>{localDates.decision_date || 'N/A'}</Text>
+                    {savingField === 'decision_date' && <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 6 }} />}
+                  </View>
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Day Wait</Text>
-                  <Text style={styles.value}>{detainee.day_wait || 'N/A'}</Text>
+                  <Text style={styles.value}>{displayDayWait}</Text>
                 </View>
                 <View style={styles.fieldFull}>
                   <Text style={styles.label}>Habeas / Legal Notes</Text>
-                  <Text style={styles.value}>{detainee.notes || 'None recorded'}</Text>
+                  <Text style={styles.value}>{displayNotes || 'None recorded'}</Text>
                 </View>
               </View>
             </View>
@@ -161,14 +603,161 @@ export function DetaineeDetailModal({ visible, onClose, detainee }: DetaineeDeta
               <Text style={styles.sectionTitle}>✉️ Correspondence & Penpals</Text>
               <View style={styles.grid}>
                 <View style={styles.field}>
-                  <Text style={styles.label}>Penpal</Text>
-                  <Text style={styles.value}>{detainee.penpal || 'None'}</Text>
+                  <Text style={styles.label}>Active Penpal</Text>
+                  {editingPenpal ? (
+                    <View style={styles.penpalEditBox}>
+                      <TextInput
+                        style={styles.penpalInput}
+                        value={penpalDraft}
+                        onChangeText={setPenpalDraft}
+                        placeholder="Enter penpal name..."
+                        placeholderTextColor="#94a3b8"
+                        autoFocus
+                      />
+                      <View style={styles.penpalActionRow}>
+                        <TouchableOpacity
+                          style={styles.penpalSaveBtn}
+                          disabled={savingField === 'penpal'}
+                          onPress={() => handleSavePenpal(penpalDraft)}
+                        >
+                          {savingField === 'penpal' ? (
+                            <ActivityIndicator size="small" color="#ffffff" />
+                          ) : (
+                            <Text style={styles.penpalSaveBtnText}>Save</Text>
+                          )}
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.penpalCancelBtn}
+                          disabled={savingField === 'penpal'}
+                          onPress={() => {
+                            setEditingPenpal(false);
+                            setPenpalDraft(activePenpal);
+                          }}
+                        >
+                          <Text style={styles.penpalCancelBtnText}>Cancel</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.penpalValueRow}>
+                      <Text style={styles.value}>{activePenpal || 'None'}</Text>
+                      {Boolean(activePenpal) && (
+                        <View style={styles.activePill}>
+                          <Text style={styles.activePillText}>ACTIVE</Text>
+                        </View>
+                      )}
+                      {canEditCorrespondence && Boolean(detainee.id) && (
+                        <View style={styles.penpalActionRow}>
+                          <TouchableOpacity
+                            style={styles.penpalEditBtn}
+                            disabled={savingField === 'penpal'}
+                            onPress={() => {
+                              setPenpalDraft(activePenpal);
+                              setEditingPenpal(true);
+                            }}
+                          >
+                            <Text style={styles.penpalEditBtnText}>
+                              {activePenpal ? '✏️ Change' : '➕ Assign'}
+                            </Text>
+                          </TouchableOpacity>
+                          {Boolean(activePenpal) && (
+                            <TouchableOpacity
+                              style={styles.penpalDisableBtn}
+                              disabled={savingField === 'penpal'}
+                              onPress={() => handleSavePenpal('')}
+                            >
+                              <Text style={styles.penpalDisableBtnText}>Disable</Text>
+                            </TouchableOpacity>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  )}
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Location / Former Penpal Note</Text>
                   <Text style={styles.value}>{detainee.loc_note || 'None'}</Text>
                 </View>
               </View>
+
+              {disabledPenpals.length > 0 && (
+                <View style={styles.historyBox}>
+                  <Text style={styles.historyTitle}>
+                    Former / Disabled Penpal History ({disabledPenpals.length})
+                  </Text>
+                  {disabledPenpals.map((entry, idx) => {
+                    const start = formatShortDate(entry.assigned_at);
+                    const end = formatShortDate(entry.ended_at);
+                    return (
+                      <View key={String(entry.id ?? idx)} style={styles.historyRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.historyPenpalName}>
+                            {entry.penpal}
+                            {entry.penpal_user_email ? ` (${entry.penpal_user_email})` : ''}
+                          </Text>
+                          {(start || end) && (
+                            <Text style={styles.historyDates}>
+                              {start ? `Assigned ${start}` : ''}
+                              {start && end ? ' • ' : ''}
+                              {end ? `Disabled ${end}` : ''}
+                            </Text>
+                          )}
+                        </View>
+                        <View style={styles.disabledPill}>
+                          <Text style={styles.disabledPillText}>DISABLED</Text>
+                        </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+
+              {/* Chronological Outreach & Check-In Notes */}
+              {(correspondenceNotes.length > 0 || (canAddNote && Boolean(detainee.id))) && (
+                <View style={styles.notesLogBox}>
+                  <Text style={styles.notesLogTitle}>
+                    Correspondence Updates & Check-In Notes ({correspondenceNotes.length})
+                  </Text>
+
+                  {canAddNote && Boolean(detainee.id) && (
+                    <View style={styles.noteComposerRow}>
+                      <TextInput
+                        style={styles.noteComposerInput}
+                        multiline
+                        numberOfLines={2}
+                        placeholder="Log an outreach update (e.g., letter sent, reply received, mail returned)..."
+                        placeholderTextColor="#94a3b8"
+                        value={noteDraft}
+                        onChangeText={setNoteDraft}
+                        maxLength={2000}
+                      />
+                      <TouchableOpacity
+                        style={[styles.noteSubmitBtn, (!noteDraft.trim() || savingNote) && { opacity: 0.5 }]}
+                        disabled={!noteDraft.trim() || savingNote}
+                        onPress={handleAddCorrespondenceNote}
+                      >
+                        <Text style={styles.noteSubmitBtnText}>{savingNote ? 'Saving...' : 'Log Note'}</Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
+                  {correspondenceNotes.length === 0 ? (
+                    <Text style={styles.notesEmptyText}>No outreach notes logged yet.</Text>
+                  ) : (
+                    correspondenceNotes.map((entry, idx) => (
+                      <View key={String(entry.id ?? idx)} style={styles.noteEntryRow}>
+                        <View style={styles.noteEntryHeader}>
+                          <Text style={styles.noteEntryAuthor}>
+                            {entry.author_name || entry.author_email || 'Team Member'}
+                          </Text>
+                          <Text style={styles.noteEntryDate}>{formatShortDate(entry.created_at) || ''}</Text>
+                        </View>
+                        <Text style={styles.noteEntryBody}>{entry.note}</Text>
+                      </View>
+                    ))
+                  )}
+                </View>
+              )}
             </View>
 
             {/* Raw attributes preview if present */}
@@ -186,6 +775,17 @@ export function DetaineeDetailModal({ visible, onClose, detainee }: DetaineeDeta
               </View>
             )}
           </ScrollView>
+
+          {/* Date Picker Modal for editing dates */}
+          <DatePickerModal
+            visible={activeDateField !== null}
+            value={activeDateField ? localDates[activeDateField.key] : ''}
+            onSelect={handleSelectDate}
+            onClose={() => setActiveDateField(null)}
+            title={activeDateField ? `Set ${activeDateField.label}` : 'Select Date'}
+            allowClear
+            onClear={() => handleSelectDate('')}
+          />
 
           <View style={styles.footer}>
             <TouchableOpacity style={styles.dismissButton} onPress={onClose}>
@@ -284,6 +884,44 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     marginBottom: 2,
   },
+  dateLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 2,
+  },
+  dateEditBtn: {
+    paddingVertical: 2,
+    paddingHorizontal: 6,
+    borderRadius: 4,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  dateEditBtnText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  dateValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  toastBanner: {
+    marginTop: 6,
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+    backgroundColor: '#ecfdf5',
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+    alignSelf: 'flex-start',
+  },
+  toastText: {
+    fontSize: 12,
+    color: '#065f46',
+    fontWeight: '600',
+  },
   value: {
     fontSize: 14,
     fontWeight: '500',
@@ -351,5 +989,283 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontWeight: '600',
     fontSize: 14,
+  },
+  penpalValueRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  penpalEditBox: {
+    marginTop: 4,
+    gap: 6,
+  },
+  penpalInput: {
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 13,
+    color: '#0f172a',
+    backgroundColor: '#f8fafc',
+  },
+  penpalActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  penpalEditBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+  },
+  penpalEditBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#1d4ed8',
+  },
+  penpalDisableBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+  },
+  penpalDisableBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#b91c1c',
+  },
+  penpalSaveBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#2563eb',
+  },
+  penpalSaveBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  penpalCancelBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#f1f5f9',
+  },
+  penpalCancelBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  activePill: {
+    backgroundColor: '#dcfce7',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  activePillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#166534',
+  },
+  historyBox: {
+    marginTop: 12,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    gap: 6,
+  },
+  historyTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#64748b',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  historyPenpalName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  historyDates: {
+    fontSize: 11,
+    color: '#94a3b8',
+    marginTop: 2,
+  },
+  disabledPill: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  disabledPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#64748b',
+  },
+  staysBanner: {
+    backgroundColor: '#f5f3ff',
+    borderWidth: 1,
+    borderColor: '#ddd6fe',
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 16,
+  },
+  staysHeaderRow: {
+    marginBottom: 8,
+  },
+  staysTitle: {
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#5b21b6',
+  },
+  staysHint: {
+    fontSize: 11,
+    color: '#6d28d9',
+    marginTop: 2,
+  },
+  staysPillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  stayPill: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  stayPillActive: {
+    backgroundColor: '#5b21b6',
+    borderColor: '#5b21b6',
+  },
+  stayPillTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1e293b',
+  },
+  stayPillTitleActive: {
+    color: '#ffffff',
+  },
+  stayPillDates: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  stayPillDatesActive: {
+    color: '#ede9fe',
+  },
+  sectionTitleRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 10,
+  },
+  singleStayPill: {
+    backgroundColor: '#f1f5f9',
+    borderRadius: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  singleStayPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#64748b',
+  },
+  notesLogBox: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    gap: 8,
+  },
+  notesLogTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  noteComposerRow: {
+    gap: 8,
+  },
+  noteComposerInput: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    padding: 10,
+    fontSize: 13,
+    color: '#0f172a',
+    minHeight: 60,
+    textAlignVertical: 'top',
+  },
+  noteSubmitBtn: {
+    alignSelf: 'flex-end',
+    backgroundColor: '#15803d',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  noteSubmitBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  notesEmptyText: {
+    fontSize: 12,
+    color: '#94a3b8',
+    fontStyle: 'italic',
+  },
+  noteEntryRow: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 8,
+    padding: 10,
+    gap: 4,
+  },
+  noteEntryHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  noteEntryAuthor: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1e293b',
+  },
+  noteEntryDate: {
+    fontSize: 11,
+    color: '#64748b',
+  },
+  noteEntryBody: {
+    fontSize: 13,
+    color: '#334155',
+    lineHeight: 18,
   },
 });
