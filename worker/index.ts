@@ -5,6 +5,7 @@ import { recordAuditLog } from './src/auditLogger';
 import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
 import { getAnalyticsFilterOptions, runAnalyticsSummary, runAnalyticsDrilldown, ALLOWED_DIMENSIONS, PivotDimension } from './src/analytics';
 import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
+import { inspectAdminEntityTable, isAllowedEntityTable } from './src/entityInspector';
 import {
   AuthenticatedUser,
   AuthEnv,
@@ -867,6 +868,41 @@ export default {
         });
 
         return new Response(JSON.stringify({ users: mapped }), { status: 200, headers: corsHeaders });
+      }
+
+      // 6h2. Admin: Paginated Normalized Relational Entity Inspector (Repeats, Counts & Rows — Admin strictly required)
+      if (path.startsWith('/api/admin/entities/') && method === 'GET') {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        const rawTable = decodeURIComponent(path.slice('/api/admin/entities/'.length)).trim().toLowerCase();
+        if (!rawTable || rawTable.includes('/') || !isAllowedEntityTable(rawTable)) {
+          return new Response(JSON.stringify({ error: 'Invalid or unsupported entity table specified' }), { status: 400, headers: corsHeaders });
+        }
+
+        const modeParam = url.searchParams.get('mode') === 'rows' ? 'rows' : 'grouped';
+        const groupByParam = url.searchParams.get('groupBy')?.trim() || undefined;
+        const repeatsOnly = url.searchParams.get('repeatsOnly') === 'true' || url.searchParams.get('repeatsOnly') === '1';
+        const searchParam = url.searchParams.get('search') || undefined;
+        const sortByParam = url.searchParams.get('sortBy') === 'label' ? 'label' : 'count';
+        const sortOrderParam = url.searchParams.get('sortOrder') === 'asc' ? 'asc' : 'desc';
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 25, 1, 100);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+
+        const inspection = await inspectAdminEntityTable(env.DB, {
+          table: rawTable,
+          mode: modeParam,
+          groupBy: groupByParam,
+          repeatsOnly,
+          search: searchParam,
+          sortBy: sortByParam,
+          sortOrder: sortOrderParam,
+          limit,
+          offset
+        });
+
+        return new Response(JSON.stringify(inspection), { status: 200, headers: corsHeaders });
       }
 
       // 6h. Admin: Get Audit Logs (Admin role strictly required)
@@ -2106,6 +2142,7 @@ export default {
         const totalCharges = (await env.DB.prepare('SELECT COUNT(*) as c FROM charges').first<{ c: number }>())?.c ?? 0;
         const totalLegal = (await env.DB.prepare('SELECT COUNT(*) as c FROM legal_proceedings').first<{ c: number }>())?.c ?? 0;
         const totalCorrespondence = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence').first<{ c: number }>())?.c ?? 0;
+        const totalCorrespondenceNotes = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence_notes').first<{ c: number }>())?.c ?? 0;
         const totalFacilities = (await env.DB.prepare('SELECT COUNT(*) as c FROM facilities').first<{ c: number }>())?.c ?? 0;
         const totalAgencies = (await env.DB.prepare('SELECT COUNT(*) as c FROM agencies').first<{ c: number }>())?.c ?? 0;
         const totalHabeas = (await env.DB.prepare('SELECT COUNT(*) as c FROM habeas').first<{ c: number }>())?.c ?? 0;
@@ -2368,6 +2405,7 @@ export default {
             charges: totalCharges,
             legal_proceedings: totalLegal,
             correspondence: totalCorrespondence,
+            correspondence_notes: totalCorrespondenceNotes,
             facilities: totalFacilities,
             agencies: totalAgencies,
             habeas: totalHabeas

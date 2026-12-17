@@ -15,6 +15,7 @@ import {
   AdminUser,
   AuditLogEntry,
   DashboardStats,
+  EntityTableName,
   UserRole,
   getAdminUsers,
   getAuditLogs,
@@ -37,6 +38,7 @@ import {
   StepUpRequiredError,
   verifyStepUp
 } from '../services/dataService';
+import { AdminEntityInspectorModal } from '../components/AdminEntityInspectorModal';
 
 interface AdminViewProps {
   currentUser?: { email?: string | null; role?: string | null } | null;
@@ -211,9 +213,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
   const [deletingCategoryAction, setDeletingCategoryAction] = useState<{ category: string; scope: 'staging' | 'relational' } | null>(null);
 
-  // State: Normalized Relational Entity Live Counts
+  // State: Normalized Relational Entity Live Counts & Inspector Modal
   const [entityCounts, setEntityCounts] = useState<DashboardStats['counts'] | null>(null);
   const [loadingEntityCounts, setLoadingEntityCounts] = useState<boolean>(true);
+  const [inspectedEntityTable, setInspectedEntityTable] = useState<EntityTableName | null>(null);
 
   // Action busy indicators per user id
   const [busyUsers, setBusyUsers] = useState<Record<string, string>>({});
@@ -1651,7 +1654,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           <View style={{ flex: 1, minWidth: 220 }}>
             <Text style={styles.cardTitle}>🗄️ Normalized Relational Entities (Live D1 Counts)</Text>
             <Text style={styles.cardSubtitle}>
-              Live row counts across normalized Cloudflare D1 relational tables.
+              Live row counts across normalized Cloudflare D1 relational tables. Click any table to inspect grouped counts, repeats, and paginated rows.
             </Text>
           </View>
           <View style={styles.storageEngineBadge}>
@@ -1665,46 +1668,31 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           </View>
         ) : (
           <View style={styles.entityBadgeContainer}>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                detainees: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.detainees ?? '-'}</Text>
-              </Text>
-            </View>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                detentions: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.detentions ?? '-'}</Text>
-              </Text>
-            </View>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                charges: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.charges ?? '-'}</Text>
-              </Text>
-            </View>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                legal_proceedings: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.legal_proceedings ?? '-'}</Text>
-              </Text>
-            </View>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                correspondence: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.correspondence ?? '-'}</Text>
-              </Text>
-            </View>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                facilities: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.facilities ?? '-'}</Text>
-              </Text>
-            </View>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                agencies: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.agencies ?? '-'}</Text>
-              </Text>
-            </View>
-            <View style={styles.entityTableBadge}>
-              <Text style={styles.entityTableBadgeText}>
-                habeas: <Text style={styles.entityTableBadgeHighlight}>{entityCounts?.habeas ?? '-'}</Text>
-              </Text>
-            </View>
+            {(
+              [
+                { key: 'detainees', count: entityCounts?.detainees },
+                { key: 'detentions', count: entityCounts?.detentions },
+                { key: 'charges', count: entityCounts?.charges },
+                { key: 'legal_proceedings', count: entityCounts?.legal_proceedings },
+                { key: 'correspondence', count: entityCounts?.correspondence },
+                { key: 'correspondence_notes', count: entityCounts?.correspondence_notes },
+                { key: 'facilities', count: entityCounts?.facilities },
+                { key: 'agencies', count: entityCounts?.agencies },
+                { key: 'habeas', count: entityCounts?.habeas },
+              ] as { key: EntityTableName; count: number | undefined }[]
+            ).map(item => (
+              <TouchableOpacity
+                key={item.key}
+                style={styles.entityTableBadge}
+                onPress={() => setInspectedEntityTable(item.key)}
+                accessibilityRole="button"
+                accessibilityLabel={`Inspect ${item.key} table counts and repeats`}
+              >
+                <Text style={styles.entityTableBadgeText}>
+                  {item.key}: <Text style={styles.entityTableBadgeHighlight}>{item.count ?? '-'}</Text> 🔍
+                </Text>
+              </TouchableOpacity>
+            ))}
           </View>
         )}
       </View>
@@ -2037,6 +2025,13 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           </View>
         </View>
       </Modal>
+
+      {/* Modal: Normalized Relational Entity Inspector */}
+      <AdminEntityInspectorModal
+        visible={inspectedEntityTable !== null}
+        table={inspectedEntityTable}
+        onClose={() => setInspectedEntityTable(null)}
+      />
     </ScrollView>
   );
 }

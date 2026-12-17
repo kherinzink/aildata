@@ -102,6 +102,7 @@ To balance historical data retention with privacy and storage efficiency:
 | `POST /api/auth/activate` | Public | Allows invited users to choose their own password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
 | `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
+| `GET /api/admin/entities/:table` | **Admin** | Server-paginated (`limit` `1..100`) entity inspector (`worker/src/entityInspector.ts`) for allowlisted normalized tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `correspondence_notes`, `facilities`, `agencies`, `habeas`) supporting grouped counts, `?repeatsOnly=true` (`COUNT > 1`), per-table `?groupBy=`, search, and `?mode=rows` |
 | `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `penpal_coordinator`, `viewer`, `penpal`), revokes active sessions, enforces last-admin guard |
 | `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates user account, revokes active sessions & pending invites, auto-ends active penpal matches on suspend (`CORRESPONDENCE_AUTO_ENDED`), enforces self/sole-admin safeguards |
 | `POST /api/admin/users/:id/unlock` | **Admin** | Clears 2FA lockout and auth/step-up D1 rate-limit entries for a user (audit-logged `ACCOUNT_UNLOCKED`) |
@@ -186,7 +187,7 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
    - **`analyst`, `admin`:** Full access to manually enter a detainee/detention/charge/legal/correspondence record with pre-flight duplicate review and commit.
    - **`penpal`, `viewer`, `penpal_coordinator`:** Tab hidden; ingestion APIs return `403`.
 9. **`src/views/AdminView.tsx` (`🛡️ Admin`)**
-   - **`admin` only:** Exclusive access to invite or directly provision users across all 5 roles, change roles, suspend/reactivate or delete accounts (auto-ending active penpal matches on suspend/delete), unlock 2FA/rate-limit lockouts, reset invites/passwords, inspect immutable paginated audit logs, view normalized entity counts, run scoped staging/relational deletions, and trigger 1-year retention purges (with 10-minute Step-Up re-authentication on high-risk actions).
+   - **`admin` only:** Exclusive access to invite or directly provision users across all 5 roles, change roles, suspend/reactivate or delete accounts (auto-ending active penpal matches on suspend/delete), unlock 2FA/rate-limit lockouts, reset invites/passwords, inspect immutable paginated audit logs, view & click normalized entity counts (opening `AdminEntityInspectorModal` to inspect grouped counts, repeats `>1`, and paginated rows per table), run scoped staging/relational deletions, and trigger 1-year retention purges (with 10-minute Step-Up re-authentication on high-risk actions).
    - **`penpal`, `viewer`, `penpal_coordinator`, `analyst`:** Tab hidden; all `/api/admin/*`, `/api/auth/invite`, `/api/auth/register`, `DELETE /api/records*`, and `/api/maintenance/purge` routes return `403`.
 
 ### Shared Role-Aware Modals

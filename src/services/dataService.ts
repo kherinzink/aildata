@@ -135,6 +135,7 @@ export interface DashboardStats {
     charges: number;
     legal_proceedings: number;
     correspondence: number;
+    correspondence_notes?: number;
     facilities: number;
     agencies: number;
     habeas: number;
@@ -544,6 +545,68 @@ export async function getAuditLogs(limit = 100, offset = 0, action?: string): Pr
     throw new Error(err.error || 'Failed to fetch audit logs');
   }
   return await res.json();
+}
+
+export type EntityTableName =
+  | 'detainees'
+  | 'detentions'
+  | 'charges'
+  | 'legal_proceedings'
+  | 'correspondence'
+  | 'correspondence_notes'
+  | 'facilities'
+  | 'agencies'
+  | 'habeas';
+
+export interface EntityInspectorColumn {
+  key: string;
+  label: string;
+  align?: 'left' | 'right';
+}
+
+export interface EntityInspectorResponse {
+  table: EntityTableName;
+  mode: 'grouped' | 'rows';
+  groupBy: string;
+  groupOptions: { key: string; label: string }[];
+  repeatsOnly: boolean;
+  sortBy: 'count' | 'label';
+  sortOrder: 'asc' | 'desc';
+  columns: EntityInspectorColumn[];
+  rows: Record<string, string | number | null>[];
+  total: number;
+  totalTableRows: number;
+  repeatGroupsCount: number;
+  limit: number;
+  offset: number;
+}
+
+export async function getAdminEntityInspection(params: {
+  table: EntityTableName;
+  mode?: 'grouped' | 'rows';
+  groupBy?: string;
+  repeatsOnly?: boolean;
+  search?: string;
+  sortBy?: 'count' | 'label';
+  sortOrder?: 'asc' | 'desc';
+  limit?: number;
+  offset?: number;
+}): Promise<EntityInspectorResponse> {
+  const query = new URLSearchParams();
+  if (params.mode) query.set('mode', params.mode);
+  if (params.groupBy) query.set('groupBy', params.groupBy);
+  if (params.repeatsOnly) query.set('repeatsOnly', 'true');
+  if (params.search && params.search.trim()) query.set('search', params.search.trim());
+  if (params.sortBy) query.set('sortBy', params.sortBy);
+  if (params.sortOrder) query.set('sortOrder', params.sortOrder);
+  if (params.limit) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+
+  const qs = query.toString();
+  const res = await apiFetch(`${API_URL}/api/admin/entities/${encodeURIComponent(params.table)}${qs ? '?' + qs : ''}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to inspect entity table');
+  return data;
 }
 
 export async function verifyStepUp(password: string): Promise<{ success: boolean; stepUpVerifiedAt: number; expiresAt: string }> {

@@ -27,7 +27,7 @@
   - Client-side header scanner (`xlsx@0.20.3`) detects headers across rows `0..4` and strips `=TODAY()` departure formulas as active custody.
   - Worker pipeline populates raw staging (`dynamic_records`) alongside normalized relational tables (`detainees`, `facilities`, `agencies`, `habeas`, `detentions`, `charges`, `legal_proceedings`, `correspondence`), sanitizing Excel cross-sheet errors (`#REF!`, `#N/A`, `"Unclear: ..."`, `0`, `FALSE`), facility match suffixes (`A#match w/...`), A-number/prompt placeholders, and computing `days_in_gcj` and `day_wait` (`Departure Date − Decision Date`) dynamically in SQL.
 - **🔬 Advanced Analytics & Historical Census:**
-  - **UI notes:** The Admin tab's *Normalized Relational Entities* card shows live counts for every relational table (including lookup tables `facilities`, `agencies`, `habeas`). Spreadsheet cells open a centered multiline editor modal (Ctrl/Cmd+Enter saves, Esc cancels); derived columns (`Days in GCJ`, `Day Wait`, `Returned?`) are read-only. The Dashboard world heat map uses an 8-step red ramp on a square-root scale with a data-driven legend of count ranges and hover tooltips (country, detainee count, share).
+  - **UI notes:** The Admin tab's *Normalized Relational Entities* card shows live clickable counts for all 9 relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `correspondence_notes`, `facilities`, `agencies`, `habeas`), opening a server-paginated Admin Entity Inspector modal (`AdminEntityInspectorModal`) to audit grouped counts, repeats (`>1`), and raw rows. Spreadsheet cells open a centered multiline editor modal (Ctrl/Cmd+Enter saves, Esc cancels); derived columns (`Days in GCJ`, `Day Wait`, `Returned?`) are read-only. The Dashboard world heat map uses an 8-step red ramp on a square-root scale with a data-driven legend of count ranges and hover tooltips (country, detainee count, share).
   - Analyst/Admin workbench offering cohort filters, allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, facility transfer flows, legal/charge/habeas outcomes, audit-logged drill-downs, and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
 - **🧹 Automated 1-Year Retention Lifecycle:**
   - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` and purges departed detentions older than 365 days, cascading to orphaned charges, legal proceedings, `habeas` notes, correspondence, and detainees.
@@ -81,6 +81,7 @@ aildata/
 │       ├── analytics.ts        # Multi-dimensional cohort pivot, LOS, facility flow, and drill-down engine
 │       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, and period comparison engine
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
+│       ├── entityInspector.ts  # Allowlisted, bounded Admin entity counts, repeats (>1) & row inspector
 │       └── retention.ts        # 1-year retention purge & aggregate_rollups snapshot engine
 ├── migrations/                 # D1 SQL migrations (0002_ through 0018_*.sql)
 ├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
@@ -109,6 +110,7 @@ aildata/
 | `POST /api/auth/activate` | Public | Allows invited users to set their password (>= 8 chars), activate account, and receive an `HttpOnly` session cookie |
 | `GET /api/admin/users` | **Admin** | Lists all team accounts with roles, statuses, last login, 2FA/Passkey/Google badges, and active session counts |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
+| `GET /api/admin/entities/:table` | **Admin** | Paginated (`1..100`) grouped counts, repeats (`?repeatsOnly=true`), and raw rows for allowlisted normalized tables |
 | `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `penpal_coordinator`, `viewer`, `penpal`), revokes active sessions, last-admin guard |
 | `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates account, revokes active sessions & pending invites, auto-ends active penpal matches on suspend, self/sole-admin safeguards |
 | `POST /api/admin/users/:id/unlock` | **Admin** | Clears 2FA lockout and auth/step-up D1 rate-limit buckets (`ACCOUNT_UNLOCKED`) |
