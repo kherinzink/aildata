@@ -779,8 +779,12 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      await updateUserRole(user.id, newRole);
-      setSuccessMessage(`Updated ${user.email} role to ${formatRoleLabel(newRole)}.`);
+      const res = await updateUserRole(user.id, newRole);
+      const endedNote =
+        res.autoEndedMatches && res.autoEndedMatches > 0
+          ? ` (${res.autoEndedMatches} active penpal match${res.autoEndedMatches === 1 ? '' : 'es'} automatically ended.)`
+          : '';
+      setSuccessMessage(`Updated ${user.email} role to ${formatRoleLabel(newRole)}.${endedNote}`);
       await loadUsers(true);
     } catch (err: any) {
       if (err instanceof StepUpRequiredError) {
@@ -946,7 +950,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     setPurgeResult(null);
     try {
       const res = await runRetentionPurge();
-      setPurgeResult(`Purge complete: ${res.result?.purged_records ?? 0} records rolled up & removed.`);
+      const r = res.result || {};
+      setPurgeResult(
+        `3-year sweep complete (cutoff ${r.cutoffDate || '3y ago'}): ${r.purgedDetentionsCount ?? 0} stay(s), ${r.purgedDetaineesCount ?? 0} profile(s), ${r.purgedCorrespondenceCount ?? 0} penpal link(s), ${r.purgedCorrespondenceNotesCount ?? 0} note(s), and ${r.purgedDynamicRecordsCount ?? 0} staging row(s) purged.`
+      );
       loadEntityCounts(true);
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
@@ -2312,9 +2319,9 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         <View style={styles.maintenanceRow}>
           {/* 1. Retention Purge */}
           <View style={styles.maintenanceCol}>
-            <Text style={styles.maintenanceHeading}>1-Year Retention Policy Sweep</Text>
+            <Text style={styles.maintenanceHeading}>3-Year Retention Policy Sweep</Text>
             <Text style={styles.maintenanceDesc}>
-              Archives inactive historical bookings older than 365 days into permanent rollup metrics and frees staging records.
+              Archives inactive historical stays older than 3 years into permanent rollup metrics and cascades deletion to charges, legal notes, correspondence, outreach notes, orphaned profiles, and staging records.
             </Text>
             <TouchableOpacity
               style={[styles.purgeButton, purgeLoading && styles.disabledButton]}
@@ -2324,7 +2331,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               {purgeLoading ? (
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
-                <Text style={styles.purgeButtonText}>🧹 Run 1-Year Retention Sweep</Text>
+                <Text style={styles.purgeButtonText}>🧹 Run 3-Year Retention Sweep</Text>
               )}
             </TouchableOpacity>
           </View>

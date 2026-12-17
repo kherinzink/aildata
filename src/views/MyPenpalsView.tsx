@@ -80,6 +80,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
     try {
       const [listRes, activeCountRes, formerCountRes] = await Promise.all([
         getDetainees({
+          myMatches: true,
           matchStatus,
           search: debouncedSearch || undefined,
           limit: 200,
@@ -87,8 +88,8 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
           sortBy: 'name',
           sortOrder: 'asc',
         }),
-        getDetainees({ matchStatus: 'active', limit: 1, offset: 0 }),
-        getDetainees({ matchStatus: 'former', limit: 1, offset: 0 }),
+        getDetainees({ myMatches: true, matchStatus: 'active', limit: 1, offset: 0 }),
+        getDetainees({ myMatches: true, matchStatus: 'former', limit: 1, offset: 0 }),
       ]);
       setMatches(listRes.results || []);
       setCounts({
@@ -270,7 +271,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
           <Text style={styles.emptyTitle}>No matching detainees found</Text>
           <Text style={styles.emptySubtitle}>
             {matchStatus === 'active'
-              ? 'You do not currently have any active penpal matches assigned. A Penpal Coordinator can assign matches to your account.'
+              ? 'You do not currently have any active penpal matches assigned. If you participate in penpal outreach, a Penpal Coordinator can assign matches to your account.'
               : 'No detainees match the current filter.'}
           </Text>
         </View>

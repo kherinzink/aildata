@@ -64,6 +64,16 @@ function getMatchScore(volunteer: PenpalVolunteer, hint: string): number {
   return Math.round((tokenHits / hintTokens.length) * 50);
 }
 
+function isDedicatedPenpal(volunteer: PenpalVolunteer): boolean {
+  return !volunteer.role || volunteer.role === 'penpal';
+}
+
+function formatTeamRoleTag(role?: string): string | null {
+  if (!role || role === 'penpal') return null;
+  if (role === 'penpal_coordinator') return 'COORDINATOR';
+  return role.toUpperCase();
+}
+
 function getCaseloadColors(activeMatches: number): { bg: string; border: string; text: string } {
   if (activeMatches === 0) {
     return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
@@ -143,7 +153,12 @@ function VolunteerSearchList({
         });
 
     matched.sort((a, b) => {
-      // When search is empty and a legacy hint is provided, bubble strong name matches to top
+      // Dedicated `penpal` users always sort above non-penpal team roles (coordinator/analyst/admin sort to the bottom)
+      const aDedicated = isDedicatedPenpal(a) ? 0 : 1;
+      const bDedicated = isDedicatedPenpal(b) ? 0 : 1;
+      if (aDedicated !== bDedicated) return aDedicated - bDedicated;
+
+      // When search is empty and a legacy hint is provided, bubble strong name matches to top within each tier
       if (tokens.length === 0 && suggestedScores.size > 0) {
         const sa = suggestedScores.get(a.id) || 0;
         const sb = suggestedScores.get(b.id) || 0;
@@ -185,7 +200,7 @@ function VolunteerSearchList({
     return (
       <View style={styles.stateBox}>
         <Text style={styles.stateText}>
-          No active `penpal` volunteer accounts are available yet. Ask an Admin to invite volunteer accounts, or use Free-Text mode.
+          No active penpal-eligible accounts are available yet. Ask an Admin to invite volunteer accounts, or use Free-Text mode.
         </Text>
       </View>
     );
@@ -289,6 +304,7 @@ function VolunteerSearchList({
             const isSelected = selectedId === item.id;
             const caseloadStyle = getCaseloadColors(item.activeMatches);
             const isSuggested = query.trim().length === 0 && (suggestedScores.get(item.id) || 0) >= 40;
+            const roleTag = formatTeamRoleTag(item.role);
             return (
               <TouchableOpacity
                 style={[styles.optionRow, isSelected && styles.optionRowSelected]}
@@ -303,6 +319,11 @@ function VolunteerSearchList({
                     >
                       {item.name}
                     </Text>
+                    {roleTag && (
+                      <View style={styles.roleTagPill}>
+                        <Text style={styles.roleTagText}>{roleTag}</Text>
+                      </View>
+                    )}
                     {isSuggested && (
                       <View style={styles.suggestedPill}>
                         <Text style={styles.suggestedPillText}>Likely match</Text>
@@ -727,6 +748,19 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: '#92400e',
+  },
+  roleTagPill: {
+    backgroundColor: '#f1f5f9',
+    borderColor: '#cbd5e1',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  roleTagText: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: '#475569',
   },
   optionRight: {
     flexDirection: 'row',

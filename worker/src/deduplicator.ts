@@ -993,7 +993,7 @@ export async function buildActivePenpalNameLookup(db: D1Database): Promise<Activ
   const lookup: ActivePenpalNameLookup = new Map();
   const { results } = await db
     .prepare(
-      `SELECT id, name, email FROM user WHERE role = 'penpal' AND COALESCE(status, 'active') = 'active'`
+      `SELECT id, name, email FROM user WHERE COALESCE(status, 'active') = 'active' AND role != 'viewer'`
     )
     .all<{ id: string; name: string | null; email: string }>();
 
@@ -1049,7 +1049,7 @@ export async function resolveValidPenpalUsers(
     const placeholders = chunk.map(() => '?').join(', ');
     const { results } = await db
       .prepare(
-        `SELECT id, name, email FROM user WHERE id IN (${placeholders}) AND role = 'penpal' AND COALESCE(status, 'active') = 'active'`
+        `SELECT id, name, email FROM user WHERE id IN (${placeholders}) AND COALESCE(status, 'active') = 'active' AND role != 'viewer'`
       )
       .bind(...chunk)
       .all<{ id: string; name: string | null; email: string }>();
@@ -1064,7 +1064,7 @@ export async function resolveValidPenpalUsers(
   for (const id of uniqueIds) {
     if (!resolved.has(id)) {
       throw new Error(
-        `INVALID_PENPAL_USER_ERROR: Selected penpal account (${id}) was not found, is suspended, or does not have the penpal role.`
+        `INVALID_PENPAL_USER_ERROR: Selected penpal account (${id}) was not found, is suspended, or is a read-only viewer account.`
       );
     }
   }

@@ -1,10 +1,14 @@
 export interface RetentionResult {
   snapshotDate: string;
+  retentionYears: number;
+  cutoffDate: string;
   totalActive: number;
   totalReleased: number;
   withPenpal: number;
   purgedDetentionsCount: number;
   purgedDetaineesCount: number;
+  purgedCorrespondenceCount: number;
+  purgedCorrespondenceNotesCount: number;
   purgedDynamicRecordsCount: number;
 }
 
@@ -117,11 +121,13 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
     JSON.stringify(bySex)
   ).run();
 
-  // 3. Ephemeral TTL Purge (1-Year Retention Window)
-  // Date threshold: 365 days ago
-  const d365 = new Date(Date.now() - 365 * 86400000).toISOString().split('T')[0];
+  // 3. Ephemeral TTL Purge (3-Year Retention Window with Full Cascading Deletes)
+  // Calendar date threshold: 3 years ago (UTC)
+  const cutoff = new Date();
+  cutoff.setUTCFullYear(cutoff.getUTCFullYear() - 3);
+  const d3Years = cutoff.toISOString().split('T')[0];
 
-  // A. Purge detentions where departed older than 1 year (365 days)
+  // A. Purge detentions where the person left the facility more than 3 years ago
   const delDetentions = await db.prepare(`
     DELETE FROM detentions
     WHERE departure_date IS NOT NULL
@@ -129,21 +135,38 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
       AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
       AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
       AND substr(departure_date, 1, 10) < ?
-  `).bind(d365).run();
+  `).bind(d3Years).run();
 
   const purgedDetentionsCount = delDetentions.meta?.changes ?? 0;
 
-  // A2. Purge orphaned habeas notes whose legal_proceedings were cascaded
+  // A2. Explicitly cascade orphaned charges, legal_proceedings, and habeas notes (defense-in-depth alongside FK ON DELETE CASCADE)
+  await db.prepare(`
+    DELETE FROM charges
+    WHERE detention_id NOT IN (SELECT id FROM detentions)
+  `).run();
+
+  await db.prepare(`
+    DELETE FROM legal_proceedings
+    WHERE detention_id NOT IN (SELECT id FROM detentions)
+  `).run();
+
   await db.prepare(`
     DELETE FROM habeas
     WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
   `).run();
 
-  // B. Purge orphaned detainees who now have no detention records (and any orphaned correspondence notes)
-  await db.prepare(`
+  // B. Cascade orphaned correspondence notes, correspondence assignments, and detainees with no remaining detentions
+  const delOrphanNotes = await db.prepare(`
     DELETE FROM correspondence_notes
     WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
   `).run();
+  const purgedCorrespondenceNotesCount = delOrphanNotes.meta?.changes ?? 0;
+
+  const delOrphanCorr = await db.prepare(`
+    DELETE FROM correspondence
+    WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+  `).run();
+  const purgedCorrespondenceCount = delOrphanCorr.meta?.changes ?? 0;
 
   const delOrphanDetainees = await db.prepare(`
     DELETE FROM detainees
@@ -151,20 +174,24 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
   `).run();
   const purgedDetaineesCount = delOrphanDetainees.meta?.changes ?? 0;
 
-  // C. Purge dynamic_records older than 1 year (365 days)
+  // C. Purge dynamic_records older than 3 years
   const delDynamic = await db.prepare(`
     DELETE FROM dynamic_records
-    WHERE created_at < datetime('now', '-1 year')
+    WHERE created_at < datetime('now', '-3 years')
   `).run();
   const purgedDynamicRecordsCount = delDynamic.meta?.changes ?? 0;
 
   return {
     snapshotDate: today,
+    retentionYears: 3,
+    cutoffDate: d3Years,
     totalActive,
     totalReleased,
     withPenpal,
     purgedDetentionsCount,
     purgedDetaineesCount,
+    purgedCorrespondenceCount,
+    purgedCorrespondenceNotesCount,
     purgedDynamicRecordsCount
   };
 }

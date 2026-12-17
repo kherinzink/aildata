@@ -66,8 +66,8 @@ Every account has one server-enforced role:
 | Role | Access | Restrictions |
 | :--- | :--- | :--- |
 | **Penpal** | Dedicated **My Penpals** workspace showing only their active and former matches, logging outreach check-in notes on active matches, plus read-only aggregate **Dashboard** charts. | Cannot view unmatched detainees, Spreadsheet Grid, Analytics drill-downs, imports, or exports. |
-| **Viewer** | Read-only **Dashboard** and **Spreadsheet Grid**. | Cannot edit records, log notes, import files, view raw imports, open Analytics, or run exports. |
-| **Penpal Coordinator** | **Dashboard**, **Penpals** coordination workbench (matching, volunteer caseloads, legacy name linking, audited mailing CSV export), **Analytics**, and **Spreadsheet Grid** (correspondence columns editable). | Cannot import files, add records, edit legal/booking fields, manage user accounts, or view audit logs. |
+| **Viewer** | Read-only **Dashboard** and **Spreadsheet Grid**. | Cannot participate as a penpal, access My Penpals, edit records, log notes, import files, view raw imports, open Analytics, or run exports. |
+| **Penpal Coordinator** | **Dashboard**, **My Penpals** (if participating in outreach), **Penpal Coord** workbench (matching, volunteer caseloads with dedicated penpals listed first, legacy name linking, audited mailing CSV export), **Analytics**, and **Spreadsheet Grid** (correspondence columns editable). | Cannot import files, add records, edit legal/booking fields, manage user accounts, or view audit logs. |
 | **Analyst** | Coordinator access plus **Import File**, **Add/Edit Records** (all fields), raw imports, and full audited **Exports**. | Cannot manage users, view security audit logs, delete datasets, or reset data. |
 | **Administrator** | Full access, including **Team Directory**, **Audit Logs**, **Data Cleanup**, and **Retention Maintenance**. | Safeguards prevent deleting or locking out the last active administrator. |
 
@@ -87,9 +87,9 @@ Aildata records sign-ins, failed login attempts, lockouts, role/status changes, 
 
 ---
 
-## 6. Automatic 1-Year Data Retention
+## 6. Automatic 3-Year Data Retention
 
-To limit how long sensitive personal data is held:
+To limit how long sensitive personal data is held while supporting multi-year penpal correspondence:
 - **Daily Anonymous Rollup:** Every night at 3:00 AM UTC, Aildata saves anonymous aggregate totals (headcount, releases, active penpals, and demographic/agency breakdowns) so multi-year trends remain available for reporting.
-- **365-Day Purge:** Completed stays where the person left the facility more than one year ago—along with their charges, legal notes, raw import rows, and profiles with no remaining recent stays—are automatically deleted.
-- **Active Protection:** People currently in custody, or who left the facility less than a year ago, are never removed by the automated sweep.
+- **3-Year Cascading Purge:** Completed stays where the person left the facility more than three years ago—along with their charges, legal notes, penpal assignments, outreach check-in notes, raw import rows, and profiles with no remaining recent stays—are automatically deleted.
+- **Active Protection:** People currently in custody, or who left the facility less than three years ago, are never removed by the automated sweep.

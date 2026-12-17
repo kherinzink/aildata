@@ -103,6 +103,7 @@ export interface PenpalVolunteer {
   id: string;
   name: string;
   email: string;
+  role?: UserRole;
   activeMatches: number;
   totalMatches: number;
   createdAt?: string | null;
@@ -688,7 +689,10 @@ export async function updateUserDisplayName(
   return { ...data.user, syncedActiveMatches: Number(data.syncedActiveMatches || 0) };
 }
 
-export async function updateUserRole(userId: string, role: UserRole): Promise<{ id: string; email: string; role: string }> {
+export async function updateUserRole(
+  userId: string,
+  role: UserRole
+): Promise<{ id: string; email: string; role: string; autoEndedMatches?: number }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/role`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -696,7 +700,7 @@ export async function updateUserRole(userId: string, role: UserRole): Promise<{ 
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to update user role');
-  return data.user;
+  return { ...data.user, autoEndedMatches: data.autoEndedMatches };
 }
 
 export async function updateUserStatus(userId: string, status: 'active' | 'suspended'): Promise<{ id: string; email: string; status: string; autoEndedMatches?: number }> {
@@ -820,6 +824,7 @@ export async function getDetainees(params?: {
   offset?: number;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
+  myMatches?: boolean;
   matchStatus?: 'active' | 'former' | 'all';
   custody?: 'active' | 'released' | 'all';
   penpalFilter?: 'unassigned' | 'assigned' | 'linked' | 'unlinked' | 'all';
@@ -831,6 +836,7 @@ export async function getDetainees(params?: {
   if (params?.offset) query.set('offset', String(params.offset));
   if (params?.sortBy) query.set('sortBy', params.sortBy);
   if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+  if (params?.myMatches) query.set('myMatches', 'true');
   if (params?.matchStatus && params.matchStatus !== 'all') query.set('matchStatus', params.matchStatus);
   if (params?.custody && params.custody !== 'all') query.set('custody', params.custody);
   if (params?.penpalFilter && params.penpalFilter !== 'all') query.set('penpalFilter', params.penpalFilter);

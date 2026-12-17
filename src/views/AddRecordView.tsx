@@ -767,7 +767,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                             modalSubtitle="Linked accounts immediately see this detainee in their My Penpals tab."
                           />
                           <Text style={styles.helperText}>
-                            Optional. Leave unassigned or pick an active `penpal` account (sorted by lightest caseload by default).
+                            Optional. Leave unassigned or pick an active volunteer or team account (dedicated penpals appear first, sorted by lightest caseload).
                           </Text>
                         </>
                       ) : (

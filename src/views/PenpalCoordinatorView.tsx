@@ -374,6 +374,10 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           return tokens.every(t => hay.includes(t));
         });
     list.sort((a, b) => {
+      // Dedicated `penpal` users always sort above non-penpal team roles
+      const aDedicated = !a.role || a.role === 'penpal' ? 0 : 1;
+      const bDedicated = !b.role || b.role === 'penpal' ? 0 : 1;
+      if (aDedicated !== bDedicated) return aDedicated - bDedicated;
       if (volunteerSort === 'least_active' && a.activeMatches !== b.activeMatches) {
         return a.activeMatches - b.activeMatches;
       }
@@ -635,13 +639,13 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Active Penpal Volunteer Accounts</Text>
           <Text style={styles.sectionHint}>
-            Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab. Suspending or deleting a volunteer automatically ends their active matches.
+            Dedicated penpal volunteers appear first; coordinators, analysts, and admins who also participate sort below them. Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab.
           </Text>
 
           {volunteers.length === 0 ? (
             <View style={styles.emptyBox}>
               <Text style={styles.emptyText}>
-                No active accounts with the `penpal` role exist yet. Ask an Administrator to invite volunteer accounts.
+                No active penpal-eligible accounts exist yet. Ask an Administrator to invite volunteer accounts.
               </Text>
             </View>
           ) : (
@@ -720,7 +724,16 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   {pagedDirectoryVolunteers.map(v => (
                     <View key={v.id} style={styles.volunteerRow}>
                       <View style={{ flex: 1 }}>
-                        <Text style={styles.detaineeName}>{v.name}</Text>
+                        <View style={styles.rowTitleLine}>
+                          <Text style={styles.detaineeName}>{v.name}</Text>
+                          {v.role && v.role !== 'penpal' && (
+                            <View style={[styles.badge, { backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' }]}>
+                              <Text style={[styles.badgeText, { color: '#475569' }]}>
+                                {v.role === 'penpal_coordinator' ? 'COORDINATOR' : v.role.toUpperCase()}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
                         <Text style={styles.detaineeMeta}>{v.email}</Text>
                       </View>
                       <View style={styles.caseloadPill}>
@@ -752,7 +765,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Link Legacy Free-Text Penpal Names to Accounts</Text>
           <Text style={styles.sectionHint}>
-            Spreadsheet imports create free-text penpal names without a user account link. Link a free-text name to an active `penpal` account so that volunteer can view their matches and log outreach notes.
+            Spreadsheet imports create free-text penpal names without a user account link. Link a free-text name to an active volunteer or team account so that person can view their matches and log outreach notes.
           </Text>
 
           <TouchableOpacity
@@ -774,7 +787,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           ) : volunteers.length === 0 ? (
             <View style={styles.emptyBox}>
               <Text style={styles.emptyText}>
-                There are {unlinkedNames.length} unlinked name(s), but no active `penpal` user accounts exist yet to link them to.
+                There are {unlinkedNames.length} unlinked name(s), but no active penpal-eligible accounts exist yet to link them to.
               </Text>
             </View>
           ) : (

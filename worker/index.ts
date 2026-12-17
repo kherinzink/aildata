@@ -324,7 +324,7 @@ async function autoEndPenpalAssignments(
   db: D1Database,
   actor: AuthenticatedUser,
   targetUser: { id: string; email: string; role: string },
-  reason: 'user_suspended' | 'user_deleted',
+  reason: 'user_suspended' | 'user_deleted' | 'role_changed_to_viewer',
   request: Request
 ): Promise<number> {
   const activeRows = (await db.prepare(
@@ -408,7 +408,7 @@ export default {
   <div class="card">
     <div class="badge">Aildata D1 Edge Worker Active</div>
     <h1>Aildata Relational & Ingestion Gateway</h1>
-    <p>Connected to Cloudflare D1 with Role-Based Access Control, HMAC token signatures, and automated 1-year retention lifecycle.</p>
+    <p>Connected to Cloudflare D1 with Role-Based Access Control, Better Auth sessions, and automated 3-year retention lifecycle.</p>
   </div>
 </body>
 </html>`;
@@ -1271,10 +1271,30 @@ export default {
 
         await env.DB.prepare('UPDATE user SET role = ?, updatedAt = ? WHERE id = ?').bind(newRole, Date.now(), userId).run();
         await revokeAllUserSessions(env.DB, userId);
-        await recordAuditLog(env.DB, authUser, 'ROLE_CHANGED', userId, { field: 'role', before: targetUser.role, after: newRole, previousRole: targetUser.role, newRole }, request);
+        // Viewers cannot participate as penpals, so auto-end any active penpal matches when moving a user to `viewer`
+        const autoEndedMatches =
+          newRole === 'viewer'
+            ? await autoEndPenpalAssignments(env.DB, authUser, targetUser, 'role_changed_to_viewer', request)
+            : 0;
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'ROLE_CHANGED',
+          userId,
+          {
+            field: 'role',
+            before: targetUser.role,
+            after: newRole,
+            previousRole: targetUser.role,
+            newRole,
+            ...(autoEndedMatches > 0 ? { autoEndedMatches } : {})
+          },
+          request
+        );
 
         return new Response(JSON.stringify({
           success: true,
+          autoEndedMatches,
           user: { id: userId, email: targetUser.email, role: newRole }
         }), { status: 200, headers: corsHeaders });
       }
@@ -1566,6 +1586,10 @@ export default {
         const penpalFilter = (url.searchParams.get('penpalFilter') || 'all').toLowerCase().trim();
         const penpalUserIdFilter = url.searchParams.get('penpalUserId')?.trim() || '';
         const isPenpalRole = authUser.role === 'penpal';
+        const scopeToMyMatches =
+          isPenpalRole ||
+          url.searchParams.get('myMatches') === 'true' ||
+          url.searchParams.get('myMatches') === '1';
 
         const today = new Date().toISOString().split('T')[0];
 
@@ -1611,13 +1635,13 @@ export default {
         `;
 
         const selectParams: any[] = [today];
-        const penpalSelectExtra = isPenpalRole
+        const penpalSelectExtra = scopeToMyMatches
           ? `,
             EXISTS (SELECT 1 FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? AND COALESCE(cp_me.is_active, 1) = 1) as my_match_active,
             (SELECT cp_me.assigned_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_assigned_at,
             (SELECT cp_me.ended_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_ended_at`
           : '';
-        if (isPenpalRole) {
+        if (scopeToMyMatches) {
           selectParams.push(authUser.id, authUser.id, authUser.id);
         }
 
@@ -1666,8 +1690,8 @@ export default {
         const whereParts: string[] = [];
         const whereParams: any[] = [];
 
-        // Mandatory server-side row scoping for `penpal` accounts
-        if (isPenpalRole) {
+        // Mandatory server-side row scoping for `penpal` accounts, or opt-in `?myMatches=true` for any role's My Penpals tab
+        if (scopeToMyMatches) {
           if (matchStatus === 'active') {
             whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 1)`);
             whereParams.push(authUser.id);
@@ -1754,7 +1778,7 @@ export default {
         return new Response(JSON.stringify({ results, total }), { status: 200, headers: corsHeaders });
       }
 
-      // 8b. Detainees: Log Correspondence Note (Active matched penpal, or penpal_coordinator / analyst / admin)
+      // 8b. Detainees: Log Correspondence Note (Coordinator+ on any detainee; Penpal on own active matches only; Viewer blocked)
       if (path.startsWith('/api/detainees/') && path.endsWith('/correspondence-notes') && method === 'POST') {
         if (authUser.role === 'viewer') {
           return new Response(JSON.stringify({ error: 'Forbidden: Viewers cannot log correspondence notes' }), { status: 403, headers: corsHeaders });
@@ -1771,7 +1795,12 @@ export default {
         }
 
         let linkedCorrId: number | null = null;
-        if (authUser.role === 'penpal') {
+        if (canManagePenpals(authUser.role)) {
+          const activeCorr = await env.DB.prepare(
+            'SELECT id FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          ).bind(detaineeId).first<{ id: number }>();
+          linkedCorrId = activeCorr?.id ?? null;
+        } else if (authUser.role === 'penpal') {
           const activeMatch = await env.DB.prepare(
             'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
           ).bind(detaineeId, authUser.id).first<{ id: number }>();
@@ -1789,11 +1818,6 @@ export default {
             );
           }
           linkedCorrId = activeMatch.id;
-        } else if (canManagePenpals(authUser.role)) {
-          const activeCorr = await env.DB.prepare(
-            'SELECT id FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
-          ).bind(detaineeId).first<{ id: number }>();
-          linkedCorrId = activeCorr?.id ?? null;
         } else {
           return new Response(JSON.stringify({ error: 'Forbidden: Insufficient permissions to log correspondence notes' }), { status: 403, headers: corsHeaders });
         }
@@ -1844,19 +1868,16 @@ export default {
           return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
         }
 
-        let hasActivePenpalMatch = false;
-        if (authUser.role === 'penpal') {
-          const matchRow = await env.DB.prepare(
-            `SELECT MAX(CASE WHEN COALESCE(is_active, 1) = 1 THEN 1 ELSE 0 END) as has_active, COUNT(*) as match_count
-             FROM correspondence
-             WHERE detainee_id = ? AND penpal_user_id = ?`
-          ).bind(detaineeId, authUser.id).first<{ has_active: number | null; match_count: number }>();
+        const matchRow = await env.DB.prepare(
+          `SELECT MAX(CASE WHEN COALESCE(is_active, 1) = 1 THEN 1 ELSE 0 END) as has_active, COUNT(*) as match_count
+           FROM correspondence
+           WHERE detainee_id = ? AND penpal_user_id = ?`
+        ).bind(detaineeId, authUser.id).first<{ has_active: number | null; match_count: number }>();
 
-          if (!matchRow || Number(matchRow.match_count || 0) === 0) {
-            return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
-          }
-          hasActivePenpalMatch = Number(matchRow.has_active || 0) === 1;
+        if (authUser.role === 'penpal' && (!matchRow || Number(matchRow.match_count || 0) === 0)) {
+          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
         }
+        const hasActivePenpalMatch = Number(matchRow?.has_active || 0) === 1;
 
         const detainee = await env.DB.prepare(
           'SELECT * FROM detainees WHERE id = ?'
@@ -1915,9 +1936,9 @@ export default {
           ORDER BY created_at DESC, id DESC
         `).bind(detaineeId).all()).results || [];
 
-        const canAddCorrespondenceNote = authUser.role === 'penpal'
-          ? hasActivePenpalMatch
-          : canManagePenpals(authUser.role);
+        const canAddCorrespondenceNote = authUser.role === 'viewer'
+          ? false
+          : canManagePenpals(authUser.role) || hasActivePenpalMatch;
 
         return new Response(JSON.stringify({
           detainee,
@@ -2162,8 +2183,8 @@ export default {
               if (targetPenpalUser.status !== 'active') {
                 return new Response(JSON.stringify({ error: 'Cannot assign a suspended user as penpal' }), { status: 400, headers: corsHeaders });
               }
-              if (targetPenpalUser.role !== 'penpal') {
-                return new Response(JSON.stringify({ error: 'Only accounts with the penpal role can be linked as penpal assignments' }), { status: 400, headers: corsHeaders });
+              if (targetPenpalUser.role === 'viewer') {
+                return new Response(JSON.stringify({ error: 'Viewer accounts cannot be assigned as penpals' }), { status: 400, headers: corsHeaders });
               }
               nextPenpalUserId = targetPenpalUser.id;
               resolvedLinkedUserName = (targetPenpalUser.name && targetPenpalUser.name.trim()) ? targetPenpalUser.name.trim() : targetPenpalUser.email;
@@ -2814,12 +2835,14 @@ export default {
             u.id,
             u.name,
             u.email,
+            u.role,
             u.createdAt,
             (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id AND COALESCE(cp.is_active, 1) = 1) as activeMatches,
             (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id) as totalMatches
           FROM user u
-          WHERE u.role = 'penpal' AND COALESCE(u.status, 'active') = 'active'
-          ORDER BY LOWER(COALESCE(u.name, u.email)) ASC;
+          WHERE COALESCE(u.status, 'active') = 'active'
+            AND u.role != 'viewer'
+          ORDER BY CASE WHEN u.role = 'penpal' THEN 0 ELSE 1 END ASC, LOWER(COALESCE(u.name, u.email)) ASC;
         `).all();
 
         const unlinkedRes = await env.DB.prepare(`
@@ -2863,6 +2886,7 @@ export default {
           id: v.id,
           name: v.name || v.email,
           email: v.email,
+          role: v.role || 'viewer',
           activeMatches: Number(v.activeMatches || 0),
           totalMatches: Number(v.totalMatches || 0),
           createdAt: v.createdAt ? new Date(Number(v.createdAt)).toISOString() : null
@@ -2874,6 +2898,8 @@ export default {
           totalCount: Number(r.totalCount || 0)
         }));
 
+        const participatingVolunteerCount = volunteers.filter((v: any) => v.role === 'penpal' || v.activeMatches > 0).length;
+
         return new Response(JSON.stringify({
           volunteers,
           unlinkedNames,
@@ -2881,7 +2907,7 @@ export default {
             inCustodyTotal,
             inCustodyWithPenpal,
             inCustodyUnassigned: Math.max(0, inCustodyTotal - inCustodyWithPenpal),
-            activeVolunteerCount: volunteers.length,
+            activeVolunteerCount: participatingVolunteerCount,
             unlinkedActiveCount
           }
         }), { status: 200, headers: corsHeaders });
@@ -2909,8 +2935,8 @@ export default {
         if (!targetUser) {
           return new Response(JSON.stringify({ error: 'Target penpal user not found' }), { status: 404, headers: corsHeaders });
         }
-        if (targetUser.status !== 'active' || targetUser.role !== 'penpal') {
-          return new Response(JSON.stringify({ error: 'Target account must be an active user with the penpal role' }), { status: 400, headers: corsHeaders });
+        if (targetUser.status !== 'active' || targetUser.role === 'viewer') {
+          return new Response(JSON.stringify({ error: 'Target account must be an active penpal, coordinator, analyst, or admin account' }), { status: 400, headers: corsHeaders });
         }
 
         const displayName = (targetUser.name && targetUser.name.trim()) ? targetUser.name.trim() : targetUser.email;
@@ -3595,7 +3621,7 @@ export default {
         }
       }
 
-      // 14. Maintenance: Run 1-Year Retention Purge & Rollup (Admin only)
+      // 14. Maintenance: Run 3-Year Retention Purge & Rollup (Admin only)
       if (path === '/api/maintenance/purge' && method === 'POST') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to trigger retention purge' }), { status: 403, headers: corsHeaders });

@@ -361,8 +361,8 @@ export function AccountSecurityModal({
                     </View>
                     <Text style={styles.helperText}>
                       Choose a friendly name shown in the header, team lists, and outreach notes.
-                      {user?.role === 'penpal'
-                        ? ' Updating your display name also updates your name on all active penpal matches.'
+                      {user?.role !== 'viewer'
+                        ? ' Updating your display name also updates your name on any active penpal matches.'
                         : ''}
                     </Text>
                     <View style={styles.addRow}>
