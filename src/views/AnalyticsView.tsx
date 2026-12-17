@@ -321,7 +321,8 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
       decision_date: d.decision_date,
       day_wait: d.day_wait != null ? String(d.day_wait) : undefined,
       notes: d.habeas_notes,
-      penpal: d.penpal
+      penpal: d.penpal,
+      penpal_user_id: d.penpal_user_id ?? null
     };
     setSelectedDetainee(initial);
     setDetailModalVisible(true);
@@ -351,6 +352,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               decision_date: stay?.decision_date ?? prev.decision_date,
               notes: stay?.notes ?? prev.notes,
               penpal: activeCorr?.penpal ?? '',
+              penpal_user_id: activeCorr?.penpal_user_id ?? prev.penpal_user_id ?? null,
               loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
               correspondenceHistory: corrList,
               correspondenceNotes: full.correspondenceNotes || [],

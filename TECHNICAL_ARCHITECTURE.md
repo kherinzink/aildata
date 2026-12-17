@@ -166,10 +166,10 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
    - **`penpal`:** Tab hidden; `GET /api/stats` and `GET /api/records/categories` return `403`.
 4. **`src/views/PenpalCoordinatorView.tsx` (`✉️ Penpals`)**
    - **`penpal_coordinator`, `analyst`, `admin`:** Full access to all 4 sub-tabs:
-     - **Roster & Matching:** Unassigned in-custody queue, assigned/unlinked/volunteer filters, and assignment modal to assign registered `penpal` user accounts or free-text names, edit `LocNote`, or end active matches (preserving disabled history).
-     - **Volunteers:** Read-only directory of active `penpal`-role user accounts with active/total match counts and quick roster filtering (account invites/suspensions remain `admin`-only).
-     - **Legacy Linker:** Batch-links unlinked spreadsheet free-text penpal names to registered `penpal` accounts (`POST /api/penpals/link-legacy`, audited).
-     - **Export CSV:** Audited, formula-safe mailing/assignment CSV export (`POST /api/penpals/export`).
+     - **Roster & Matching:** Unassigned in-custody queue, assigned/unlinked/searchable volunteer filters (`PenpalVolunteerPicker`), and assignment modal with searchable, sortable, `FlatList`-virtualized volunteer selection (`PenpalVolunteerPicker`) to assign registered `penpal` user accounts or free-text names, edit `LocNote`, or end active matches (preserving disabled history).
+     - **Volunteers:** Searchable, sortable, paginated read-only directory of active `penpal`-role user accounts with active/total match counts and quick roster filtering (account invites/suspensions remain `admin`-only).
+     - **Legacy Linker:** Batch-links unlinked spreadsheet free-text penpal names to registered `penpal` accounts using a compact modal `PenpalVolunteerPicker` with name-similarity match suggestions (`POST /api/penpals/link-legacy`, audited).
+     - **Export CSV:** Audited, formula-safe mailing/assignment CSV export (`POST /api/penpals/export`) with searchable volunteer filter (`PenpalVolunteerPicker`).
    - **`penpal`, `viewer`:** Tab hidden; all `/api/penpals/*` routes return `403`.
 5. **`src/views/AnalyticsView.tsx` (`🔬 Analytics`)**
    - **`penpal_coordinator`, `analyst`, `admin`:** Full access to cohort filters, allowlisted cross-tab pivots, length-of-stay and post-decision wait percentiles, facility transfer flows, legal/charge/habeas breakdowns, historical time-series, period comparisons, and detainee drill-down.
@@ -177,8 +177,8 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
    - **`penpal`, `viewer`:** Tab hidden; all `/api/analytics/*` routes return `403`.
 6. **`src/views/SpreadsheetView.tsx` (`📊 Spreadsheet Grid`)**
    - **`viewer`:** Strictly read-only — clicking any cell opens the detail modal; `PATCH /api/detainees/:id` returns `403`.
-   - **`penpal_coordinator`:** All columns readable; **only `Penpal` and `LocNote / Fmr. Penpal` cells are editable** (enforced server-side — any other field in `PATCH /api/detainees/:id` returns `403`).
-   - **`analyst`, `admin`:** All non-derived columns are editable via the centered multiline editor modal (derived columns `Days in GCJ`, `Day Wait`, and `Returned?` stay read-only).
+   - **`penpal_coordinator`:** All columns readable; **only `Penpal` and `LocNote / Fmr. Penpal` cells are editable** (enforced server-side — any other field in `PATCH /api/detainees/:id` returns `403`). Clicking `Penpal` opens the `PenpalVolunteerPicker`-backed assignment editor (Registered Volunteer Account or Free-Text Name + End Match).
+   - **`analyst`, `admin`:** All non-derived columns are editable via the centered editor modal (including `PenpalVolunteerPicker` on the `Penpal` column; derived columns `Days in GCJ`, `Day Wait`, and `Returned?` stay read-only).
    - **`penpal`:** Tab hidden.
 7. **`src/views/ImportFileView.tsx` (`📂 Import File`)**
    - **`analyst`, `admin`:** Full access to upload XLSX/ODS/CSV files, run pre-flight deduplication (`POST /api/records/analyze`), review matches/conflicts with manual per-field overrides (`IngestionReviewModal`), and commit (`POST /api/records/commit`).
@@ -195,7 +195,9 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
 - **`src/components/DetaineeDetailModal.tsx`:**
   - `viewer`: Read-only profile, stays, legal/charges, correspondence history, and outreach notes.
   - `penpal`: Same read-only profile (for matched detainees only), plus an outreach note composer enabled **only on active matches**.
-  - `penpal_coordinator`: Profile/dates are read-only; **Penpal change/disable** and **outreach note logging** are enabled.
-  - `analyst` / `admin`: Date pickers (`Book Date`, `Departure Date`, `Decision Date`), **Penpal change/disable**, and **outreach note logging** are all enabled.
+  - `penpal_coordinator`: Profile/dates are read-only; **Penpal change/disable** (via searchable `PenpalVolunteerPicker` for registered accounts or free-text fallback) and **outreach note logging** are enabled.
+  - `analyst` / `admin`: Date pickers (`Book Date`, `Departure Date`, `Decision Date`), **Penpal change/disable** (via `PenpalVolunteerPicker` or free-text fallback), and **outreach note logging** are all enabled.
+- **`src/components/PenpalVolunteerPicker.tsx`:**
+  - Reusable, scalable volunteer selector supporting both `modal` (for filter bars, Legacy Linker rows, Export CSV) and `inline` (for already-open modals like Assign Penpal, `DetaineeDetailModal`, and `SpreadsheetView` cell editor to avoid nested iOS `<Modal>` issues) presentation modes, with multi-token name/email search, caseload sorting (`Name A–Z`, `Fewest Active`, `Most Active`), legacy name similarity suggestions, and `FlatList` virtualization.
 - **`src/components/AccountSecurityModal.tsx`:**
   - **All 5 roles:** Manage own TOTP 2FA (offline QR + backup codes), WebAuthn Passkeys, and active device sessions, and enforces the non-dismissible MFA enrollment gate until a factor is registered.

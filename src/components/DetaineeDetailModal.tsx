@@ -1,7 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, TextInput, View, Modal, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { DatePickerModal } from './DatePicker';
-import { updateDetainee, getDetaineeDetail, getAuthUser, addCorrespondenceNote, CorrespondenceNote } from '../services/dataService';
+import { PenpalVolunteerPicker } from './PenpalVolunteerPicker';
+import {
+  updateDetainee,
+  getDetaineeDetail,
+  getAuthUser,
+  addCorrespondenceNote,
+  getPenpalVolunteers,
+  CorrespondenceNote,
+  PenpalVolunteer,
+} from '../services/dataService';
 
 export interface CorrespondenceHistoryItem {
   id?: number | string;
@@ -125,6 +134,7 @@ export interface DetaineeDetailRecord {
   notes?: string;
   // Correspondence
   penpal?: string;
+  penpal_user_id?: string | null;
   loc_note?: string;
   correspondenceHistory?: CorrespondenceHistoryItem[];
   correspondenceNotes?: CorrespondenceNote[];
@@ -138,9 +148,11 @@ interface DetaineeDetailModalProps {
   onClose: () => void;
   detainee: DetaineeDetailRecord | null;
   onDetaineeUpdated?: () => void;
+  /** Optional preloaded active penpal volunteers (avoids extra network fetch when opened from PenpalCoordinatorView). */
+  volunteers?: PenpalVolunteer[];
 }
 
-export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpdated }: DetaineeDetailModalProps) {
+export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpdated, volunteers: propVolunteers }: DetaineeDetailModalProps) {
   const [localDates, setLocalDates] = useState<{
     book_date_gcj: string;
     departure_date: string;
@@ -164,18 +176,26 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
 
   // Penpal editing, history & check-in notes state
   const [activePenpal, setActivePenpal] = useState<string>('');
+  const [activePenpalUserId, setActivePenpalUserId] = useState<string | null>(null);
   const [correspondenceHistory, setCorrespondenceHistory] = useState<CorrespondenceHistoryItem[]>([]);
   const [correspondenceNotes, setCorrespondenceNotes] = useState<CorrespondenceNote[]>([]);
   const [canAddNote, setCanAddNote] = useState<boolean>(false);
   const [noteDraft, setNoteDraft] = useState<string>('');
   const [savingNote, setSavingNote] = useState<boolean>(false);
   const [editingPenpal, setEditingPenpal] = useState<boolean>(false);
+  const [penpalEditMode, setPenpalEditMode] = useState<'account' | 'freetext'>('account');
+  const [selectedVolunteerId, setSelectedVolunteerId] = useState<string>('');
   const [penpalDraft, setPenpalDraft] = useState<string>('');
+  const [fetchedVolunteers, setFetchedVolunteers] = useState<PenpalVolunteer[]>([]);
+  const [volunteersLoaded, setVolunteersLoaded] = useState<boolean>(false);
+  const [loadingVolunteers, setLoadingVolunteers] = useState<boolean>(false);
 
   const authUser = getAuthUser();
   const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
   const canEditCorrespondence =
     authUser?.role === 'admin' || authUser?.role === 'analyst' || authUser?.role === 'penpal_coordinator';
+
+  const availableVolunteers = propVolunteers !== undefined ? propVolunteers : fetchedVolunteers;
 
   useEffect(() => {
     if (detainee) {
@@ -189,6 +209,12 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
         decision_date: firstStay ? (firstStay.decision_date || '') : (detainee.decision_date || '')
       });
       setActivePenpal(detainee.penpal || '');
+      const initialActiveRow = Array.isArray(detainee.correspondenceHistory)
+        ? detainee.correspondenceHistory.find(
+            c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
+          )
+        : undefined;
+      setActivePenpalUserId(initialActiveRow?.penpal_user_id ?? detainee.penpal_user_id ?? null);
       setCorrespondenceHistory(detainee.correspondenceHistory || []);
       setCorrespondenceNotes(detainee.correspondenceNotes || []);
       setCanAddNote(
@@ -198,6 +224,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       );
       setNoteDraft('');
       setEditingPenpal(false);
+      setSelectedVolunteerId(initialActiveRow?.penpal_user_id ?? detainee.penpal_user_id ?? '');
       setPenpalDraft(detainee.penpal || '');
       setToastMessage(null);
     }
@@ -221,6 +248,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     if (Array.isArray(detainee.correspondenceHistory)) {
       setCorrespondenceHistory(detainee.correspondenceHistory);
       setActivePenpal(detainee.penpal || '');
+      const hydratedActive = detainee.correspondenceHistory.find(
+        c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
+      );
+      setActivePenpalUserId(hydratedActive?.penpal_user_id ?? detainee.penpal_user_id ?? null);
     }
     if (Array.isArray(detainee.correspondenceNotes)) {
       setCorrespondenceNotes(detainee.correspondenceNotes);
@@ -233,7 +264,8 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     detainee?.correspondenceHistory,
     detainee?.correspondenceNotes,
     detainee?.canAddCorrespondenceNote,
-    detainee?.penpal
+    detainee?.penpal,
+    detainee?.penpal_user_id
   ]);
 
   if (!detainee) return null;
@@ -283,12 +315,58 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     item => Number(item.is_active ?? 1) === 0 && item.penpal && String(item.penpal).trim() !== ''
   );
 
-  const handleSavePenpal = async (nextValue: string) => {
+  const openPenpalEditor = async () => {
+    setPenpalDraft(activePenpal);
+    setSelectedVolunteerId(activePenpalUserId || '');
+    if (activePenpalUserId) {
+      setPenpalEditMode('account');
+    } else if (activePenpal && activePenpal.trim()) {
+      setPenpalEditMode('freetext');
+    } else {
+      setPenpalEditMode('account');
+    }
+    setEditingPenpal(true);
+
+    if (propVolunteers === undefined && canEditCorrespondence && !volunteersLoaded) {
+      setLoadingVolunteers(true);
+      try {
+        const res = await getPenpalVolunteers();
+        const list = res.volunteers || [];
+        setFetchedVolunteers(list);
+        setVolunteersLoaded(true);
+        if (!activePenpalUserId && !activePenpal && list.length === 0) {
+          setPenpalEditMode('freetext');
+        }
+      } catch {
+        // Fallback silently to free-text mode if volunteer directory fails to load
+        if (!activePenpalUserId) setPenpalEditMode('freetext');
+      } finally {
+        setLoadingVolunteers(false);
+      }
+    } else if (propVolunteers !== undefined && !activePenpalUserId && !activePenpal && propVolunteers.length === 0) {
+      setPenpalEditMode('freetext');
+    }
+  };
+
+  const handleSavePenpal = async (opts: { disable?: boolean } = {}) => {
     if (!detainee.id) return;
-    const cleaned = nextValue.trim();
+    let payload: Record<string, any>;
+    if (opts.disable) {
+      payload = { penpal: '', penpal_user_id: null };
+    } else if (penpalEditMode === 'account') {
+      if (!selectedVolunteerId) {
+        setToastMessage('⚠️ Select a registered volunteer account or switch to Free-Text mode');
+        setTimeout(() => setToastMessage(null), 3500);
+        return;
+      }
+      payload = { penpal_user_id: selectedVolunteerId };
+    } else {
+      payload = { penpal: penpalDraft.trim(), penpal_user_id: null };
+    }
+
     setSavingField('penpal');
     try {
-      await updateDetainee(detainee.id, { penpal: cleaned });
+      await updateDetainee(detainee.id, payload);
       const refreshed = await getDetaineeDetail(detainee.id);
       const corrList: CorrespondenceHistoryItem[] = Array.isArray(refreshed.correspondence)
         ? (refreshed.correspondence as CorrespondenceHistoryItem[])
@@ -297,13 +375,21 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
         c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
       );
       const resolvedPenpal = activeRow?.penpal || '';
+      const resolvedUserId = activeRow?.penpal_user_id ?? null;
       setActivePenpal(resolvedPenpal);
+      setActivePenpalUserId(resolvedUserId);
       setCorrespondenceHistory(corrList);
       detainee.penpal = resolvedPenpal || undefined;
+      detainee.penpal_user_id = resolvedUserId;
       detainee.correspondenceHistory = corrList;
       setEditingPenpal(false);
       setPenpalDraft(resolvedPenpal);
-      setToastMessage(cleaned ? `✓ Penpal updated to "${cleaned}"` : '✓ Active penpal disabled and moved to history');
+      setSelectedVolunteerId(resolvedUserId || '');
+      setToastMessage(
+        resolvedPenpal
+          ? `✓ Penpal updated to "${resolvedPenpal}"${resolvedUserId ? ' (linked account)' : ''}`
+          : '✓ Active penpal disabled and moved to history'
+      );
       setTimeout(() => setToastMessage(null), 3500);
       onDetaineeUpdated?.();
     } catch (e: any) {
@@ -602,23 +688,71 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>✉️ Correspondence & Penpals</Text>
               <View style={styles.grid}>
-                <View style={styles.field}>
+                <View style={editingPenpal ? styles.fieldFull : styles.field}>
                   <Text style={styles.label}>Active Penpal</Text>
                   {editingPenpal ? (
                     <View style={styles.penpalEditBox}>
-                      <TextInput
-                        style={styles.penpalInput}
-                        value={penpalDraft}
-                        onChangeText={setPenpalDraft}
-                        placeholder="Enter penpal name..."
-                        placeholderTextColor="#94a3b8"
-                        autoFocus
-                      />
+                      <View style={styles.penpalModeRow}>
+                        <TouchableOpacity
+                          style={[styles.penpalModePill, penpalEditMode === 'account' && styles.penpalModePillActive]}
+                          onPress={() => setPenpalEditMode('account')}
+                          disabled={savingField === 'penpal'}
+                        >
+                          <Text
+                            style={[
+                              styles.penpalModePillText,
+                              penpalEditMode === 'account' && styles.penpalModePillTextActive,
+                            ]}
+                          >
+                            Registered Volunteer Account
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.penpalModePill, penpalEditMode === 'freetext' && styles.penpalModePillActive]}
+                          onPress={() => setPenpalEditMode('freetext')}
+                          disabled={savingField === 'penpal'}
+                        >
+                          <Text
+                            style={[
+                              styles.penpalModePillText,
+                              penpalEditMode === 'freetext' && styles.penpalModePillTextActive,
+                            ]}
+                          >
+                            Free-Text Name
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {penpalEditMode === 'account' ? (
+                        <PenpalVolunteerPicker
+                          key={`detail-picker-${detainee.id}`}
+                          volunteers={availableVolunteers}
+                          selectedId={selectedVolunteerId}
+                          onSelect={setSelectedVolunteerId}
+                          presentation="inline"
+                          defaultExpanded
+                          defaultSort="least_active"
+                          loading={loadingVolunteers}
+                          disabled={savingField === 'penpal'}
+                          placeholder="Search and select a volunteer account…"
+                          inlineMaxHeight={200}
+                        />
+                      ) : (
+                        <TextInput
+                          style={styles.penpalInput}
+                          value={penpalDraft}
+                          onChangeText={setPenpalDraft}
+                          placeholder="Enter penpal name..."
+                          placeholderTextColor="#94a3b8"
+                          autoFocus
+                        />
+                      )}
+
                       <View style={styles.penpalActionRow}>
                         <TouchableOpacity
                           style={styles.penpalSaveBtn}
                           disabled={savingField === 'penpal'}
-                          onPress={() => handleSavePenpal(penpalDraft)}
+                          onPress={() => handleSavePenpal()}
                         >
                           {savingField === 'penpal' ? (
                             <ActivityIndicator size="small" color="#ffffff" />
@@ -632,6 +766,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                           onPress={() => {
                             setEditingPenpal(false);
                             setPenpalDraft(activePenpal);
+                            setSelectedVolunteerId(activePenpalUserId || '');
                           }}
                         >
                           <Text style={styles.penpalCancelBtnText}>Cancel</Text>
@@ -642,8 +777,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     <View style={styles.penpalValueRow}>
                       <Text style={styles.value}>{activePenpal || 'None'}</Text>
                       {Boolean(activePenpal) && (
-                        <View style={styles.activePill}>
-                          <Text style={styles.activePillText}>ACTIVE</Text>
+                        <View style={activePenpalUserId ? styles.activePill : styles.legacyPill}>
+                          <Text style={activePenpalUserId ? styles.activePillText : styles.legacyPillText}>
+                            {activePenpalUserId ? '✓ LINKED' : 'LEGACY'}
+                          </Text>
                         </View>
                       )}
                       {canEditCorrespondence && Boolean(detainee.id) && (
@@ -651,10 +788,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                           <TouchableOpacity
                             style={styles.penpalEditBtn}
                             disabled={savingField === 'penpal'}
-                            onPress={() => {
-                              setPenpalDraft(activePenpal);
-                              setEditingPenpal(true);
-                            }}
+                            onPress={openPenpalEditor}
                           >
                             <Text style={styles.penpalEditBtnText}>
                               {activePenpal ? '✏️ Change' : '➕ Assign'}
@@ -664,7 +798,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                             <TouchableOpacity
                               style={styles.penpalDisableBtn}
                               disabled={savingField === 'penpal'}
-                              onPress={() => handleSavePenpal('')}
+                              onPress={() => handleSavePenpal({ disable: true })}
                             >
                               <Text style={styles.penpalDisableBtnText}>Disable</Text>
                             </TouchableOpacity>
@@ -998,8 +1132,46 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   penpalEditBox: {
-    marginTop: 4,
+    marginTop: 6,
+    gap: 10,
+  },
+  penpalModeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 6,
+  },
+  penpalModePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  penpalModePillActive: {
+    backgroundColor: '#1d4ed8',
+    borderColor: '#1d4ed8',
+  },
+  penpalModePillText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  penpalModePillTextActive: {
+    color: '#ffffff',
+  },
+  legacyPill: {
+    backgroundColor: '#fffbeb',
+    borderColor: '#fde68a',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  legacyPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#b45309',
   },
   penpalInput: {
     borderWidth: 1,
