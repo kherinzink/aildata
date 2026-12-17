@@ -1,9 +1,18 @@
 import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
 import { runRetentionJob } from './src/retention';
-import { analyzeSpreadsheetRows, commitCuratedIngestion } from './src/deduplicator';
+import { analyzeSpreadsheetRows, commitCuratedIngestion, resolveValidPenpalUsers } from './src/deduplicator';
 import { recordAuditLog } from './src/auditLogger';
 import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
-import { getAnalyticsFilterOptions, runAnalyticsSummary, runAnalyticsDrilldown, ALLOWED_DIMENSIONS, PivotDimension } from './src/analytics';
+import {
+  getAnalyticsFilterOptions,
+  runAnalyticsSummary,
+  runAnalyticsDrilldown,
+  ALLOWED_DIMENSIONS,
+  ALLOWED_DRILLDOWN_SORT_FIELDS,
+  PivotDimension,
+  AnalyticsDrilldownSortBy,
+  AnalyticsDrilldownSortOrder,
+} from './src/analytics';
 import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
 import { inspectAdminEntityTable, isAllowedEntityTable } from './src/entityInspector';
 import {
@@ -2465,8 +2474,13 @@ export default {
         const slice = body?.slice && typeof body.slice === 'object' ? body.slice : {};
         const limit = Math.min(Math.max(1, Number(body?.limit) || 50), 200);
         const offset = Math.max(0, Number(body?.offset) || 0);
+        const rawSortBy = typeof body?.sortBy === 'string' ? body.sortBy.trim() : '';
+        const sortBy: AnalyticsDrilldownSortBy = ALLOWED_DRILLDOWN_SORT_FIELDS.has(rawSortBy as AnalyticsDrilldownSortBy)
+          ? (rawSortBy as AnalyticsDrilldownSortBy)
+          : 'book_date_gcj';
+        const sortOrder: AnalyticsDrilldownSortOrder = body?.sortOrder === 'asc' ? 'asc' : 'desc';
 
-        const drilldown = await runAnalyticsDrilldown(env.DB, filter, slice, limit, offset);
+        const drilldown = await runAnalyticsDrilldown(env.DB, filter, slice, limit, offset, sortBy, sortOrder);
 
         return new Response(JSON.stringify(drilldown), { status: 200, headers: corsHeaders });
       }
@@ -2743,7 +2757,9 @@ export default {
               r.age,
               r.cell,
               r.book_date_gcj,
-              r.departure_date || 'In Custody',
+              (!r.departure_date || ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(r.departure_date).trim().toLowerCase()))
+                ? 'In Custody'
+                : r.departure_date,
               r.sent_to,
               r.penpal,
               r.penpal_email,
@@ -2827,6 +2843,9 @@ export default {
         } catch (err: any) {
           if (typeof err?.message === 'string' && err.message.startsWith('DETENTION_OWNERSHIP_ERROR:')) {
             return new Response(JSON.stringify({ error: 'Invalid merge target: detention does not belong to specified detainee' }), { status: 400, headers: corsHeaders });
+          }
+          if (typeof err?.message === 'string' && err.message.startsWith('INVALID_PENPAL_USER_ERROR:')) {
+            return new Response(JSON.stringify({ error: err.message.replace(/^INVALID_PENPAL_USER_ERROR:\s*/, '') }), { status: 400, headers: corsHeaders });
           }
           throw err;
         }
@@ -2962,6 +2981,20 @@ export default {
 
         const statements: D1PreparedStatement[] = [];
 
+        // Validate any explicitly linked penpal_user_id accounts before writing
+        let validBatchPenpals: Map<string, { id: string; displayName: string }>;
+        try {
+          validBatchPenpals = await resolveValidPenpalUsers(
+            env.DB,
+            normalizedRows.map(r => r.correspondence?.penpal_user_id)
+          );
+        } catch (err: any) {
+          if (typeof err?.message === 'string' && err.message.startsWith('INVALID_PENPAL_USER_ERROR:')) {
+            return new Response(JSON.stringify({ error: err.message.replace(/^INVALID_PENPAL_USER_ERROR:\s*/, '') }), { status: 400, headers: corsHeaders });
+          }
+          throw err;
+        }
+
         for (let idx = 0; idx < normalizedRows.length; idx++) {
           const dynamicId = `rec_${crypto.randomUUID()}`;
           const normalized = normalizedRows[idx];
@@ -3044,13 +3077,18 @@ export default {
           }
 
           // Insert correspondence if present
-          if (normalized.correspondence.penpal || normalized.correspondence.loc_note) {
+          const rawBatchPenpalUid = normalized.correspondence.penpal_user_id?.trim() || '';
+          const validBatchPenpal = rawBatchPenpalUid ? validBatchPenpals.get(rawBatchPenpalUid) : undefined;
+          const resolvedBatchPenpalName = validBatchPenpal ? validBatchPenpal.displayName : (normalized.correspondence.penpal || null);
+          const resolvedBatchPenpalUserId = validBatchPenpal ? validBatchPenpal.id : null;
+          if (resolvedBatchPenpalName || resolvedBatchPenpalUserId || normalized.correspondence.loc_note) {
             statements.push(
               env.DB.prepare(
-                'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
+                'INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
               ).bind(
                 detaineeId,
-                normalized.correspondence.penpal || null,
+                resolvedBatchPenpalName,
+                resolvedBatchPenpalUserId,
                 normalized.correspondence.loc_note || null
               )
             );

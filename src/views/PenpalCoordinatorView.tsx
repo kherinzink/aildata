@@ -41,6 +41,15 @@ type ExportScope = 'active_matches' | 'unassigned_in_custody' | 'all_in_custody'
 const PAGE_SIZE = 30;
 const VOLUNTEERS_PAGE_SIZE = 25;
 
+const IN_CUSTODY_PLACEHOLDERS = new Set(['present', 'today', 'ongoing', 'in custody', 'active', 'current']);
+
+function isInCustodyDate(val?: string | null): boolean {
+  if (!val) return true;
+  const trimmed = String(val).trim();
+  if (!trimmed) return true;
+  return IN_CUSTODY_PLACEHOLDERS.has(trimmed.toLowerCase());
+}
+
 function formatShortDate(val?: string | null): string {
   if (!val) return '—';
   const match = String(val).trim().match(/^(\d{4}-\d{2}-\d{2})/);
@@ -595,7 +604,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                     <Text style={styles.detaineeMeta}>
                       Jacket: {d.jacket_number || 'N/A'} • Country: {d.country || 'Unknown'} • Cell: {d.cell || '—'} • Booked:{' '}
                       {formatShortDate(d.book_date_gcj)}
-                      {d.departure_date ? ` • Departed: ${formatShortDate(d.departure_date)}` : ' • In Custody'}
+                      {isInCustodyDate(d.departure_date) ? ' • In Custody' : ` • Left Facility: ${formatShortDate(d.departure_date)}`}
                     </Text>
                     {d.loc_note ? (
                       <Text style={styles.locNoteInline} numberOfLines={2}>
@@ -847,7 +856,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 { key: 'active_matches', label: 'Active In-Custody Matches' },
                 { key: 'unassigned_in_custody', label: 'Unassigned In Custody' },
                 { key: 'all_in_custody', label: 'All In Custody' },
-                { key: 'all_matches', label: 'All Active Matches (Incl. Departed)' },
+                { key: 'all_matches', label: 'All Active Matches (Incl. Left Facility)' },
               ] as const
             ).map(opt => (
               <TouchableOpacity

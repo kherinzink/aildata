@@ -83,6 +83,13 @@ export function buildDetentionStays(
   });
 }
 
+const IN_CUSTODY_DATE_MARKERS = new Set(['present', 'today', 'ongoing', 'in custody', 'active', 'current']);
+function isInCustodyDateValue(val?: string | null): boolean {
+  if (!val) return true;
+  const trimmed = String(val).trim();
+  return !trimmed || IN_CUSTODY_DATE_MARKERS.has(trimmed.toLowerCase());
+}
+
 const ISO_DATE_RE = /^(\d{4}-\d{2}-\d{2})/;
 
 function computeDayDiff(startStr?: string | null, endStr?: string | null): string | null {
@@ -529,7 +536,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   {staysList.map((st, idx) => {
                     const stayNum = staysList.length - idx;
                     const isSelected = idx === selectedStayIndex;
-                    const isCurrent = !st.departure_date || String(st.departure_date).trim() === '';
+                    const isCurrent = isInCustodyDateValue(st.departure_date);
                     return (
                       <TouchableOpacity
                         key={st.id}
@@ -596,7 +603,9 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     )}
                   </View>
                   <View style={styles.dateValueRow}>
-                    <Text style={styles.value}>{localDates.departure_date || 'Present / In Custody'}</Text>
+                    <Text style={styles.value}>
+                      {isInCustodyDateValue(localDates.departure_date) ? 'In Custody' : localDates.departure_date}
+                    </Text>
                     {savingField === 'departure_date' && <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 6 }} />}
                   </View>
                 </View>

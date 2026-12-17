@@ -290,7 +290,13 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         COALESCE(d.name, dt.detainee_id) AS detainee_name,
         d.jacket_number,
         dt.book_date_gcj,
-        COALESCE(NULLIF(TRIM(dt.departure_date), ''), 'In Custody') AS departure_date,
+        CASE
+          WHEN dt.departure_date IS NULL
+            OR TRIM(dt.departure_date) = ''
+            OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+          THEN 'In Custody'
+          ELSE dt.departure_date
+        END AS departure_date,
         dt.cell,
         f_from.name AS came_from,
         f_to.name AS sent_to,
@@ -316,7 +322,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         { key: 'detainee_name', label: 'Detainee' },
         { key: 'jacket_number', label: 'Jacket #' },
         { key: 'book_date_gcj', label: 'Booked' },
-        { key: 'departure_date', label: 'Departed' },
+        { key: 'departure_date', label: 'Exit Date' },
         { key: 'cell', label: 'Cell' },
         { key: 'came_from', label: 'Came From' },
         { key: 'sent_to', label: 'Sent To' },

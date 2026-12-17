@@ -17,11 +17,14 @@ import {
   commitCuratedBatch,
   insertRecord,
   getAnalyticsOptions,
+  getPenpalVolunteers,
   AnalyticsOptions,
+  PenpalVolunteer,
   FlaggedRecord,
   CleanRecord
 } from '../services/dataService';
 import { DatePickerInput, getTodayISO, parseISODate } from '../components/DatePicker';
+import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
 
 interface AddRecordViewProps {
   onRecordSaved: (navigateToGrid: boolean) => void;
@@ -117,8 +120,24 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
   const isDesktop = width >= 900;
   const isCompactPhone = width < 600;
 
-  // Dynamic autocomplete options fetched from existing DB records
+  // Dynamic autocomplete options & active penpal volunteer accounts fetched from DB
   const [dbOptions, setDbOptions] = useState<AnalyticsOptions | null>(null);
+  const [volunteers, setVolunteers] = useState<PenpalVolunteer[]>([]);
+  const [volunteersLoading, setVolunteersLoading] = useState<boolean>(false);
+
+  const loadVolunteers = async () => {
+    setVolunteersLoading(true);
+    try {
+      const res = await getPenpalVolunteers();
+      const list = res.volunteers || [];
+      setVolunteers(list);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setVolunteersLoading(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -129,6 +148,11 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
       .catch(() => {
         // Gracefully work offline / empty DB without suggestions
       });
+    loadVolunteers().then(list => {
+      if (active && list.length === 0) {
+        setPenpalMode('freetext');
+      }
+    });
     return () => {
       active = false;
     };
@@ -139,6 +163,18 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     return Array.from(
       new Set([...(dbOptions.cameFromFacilities || []), ...(dbOptions.sentToFacilities || [])])
     ).sort((a, b) => a.localeCompare(b));
+  }, [dbOptions]);
+
+  const judgeOrderChoices = useMemo(() => {
+    const base: Array<{ label: string; value: string }> = JUDGE_ORDER_OPTIONS.map(o => ({ ...o }));
+    const seen = new Set(base.map(o => o.value.toLowerCase()));
+    for (const raw of dbOptions?.judgeOrders || []) {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed || seen.has(trimmed.toLowerCase())) continue;
+      seen.add(trimmed.toLowerCase());
+      base.push({ label: trimmed, value: trimmed });
+    }
+    return base;
   }, [dbOptions]);
 
   // Section 1: Detainee Profile
@@ -168,6 +204,8 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
   const [habeasNotes, setHabeasNotes] = useState('');
 
   // Section 4: Correspondence & Penpals
+  const [penpalMode, setPenpalMode] = useState<'account' | 'freetext'>('account');
+  const [selectedVolunteerId, setSelectedVolunteerId] = useState('');
   const [penpal, setPenpal] = useState('');
   const [locNote, setLocNote] = useState('');
 
@@ -266,7 +304,9 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     setJudgeOrdered('');
     setDecisionDate('');
     setHabeasNotes('');
+    setSelectedVolunteerId('');
     setPenpal('');
+    setPenpalMode(volunteers.length > 0 ? 'account' : 'freetext');
     setLocNote('');
     setFieldErrors({});
     setFormError(null);
@@ -304,7 +344,15 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     if (judgeOrdered.trim()) payload['Judge Ordered'] = judgeOrdered.trim();
     if (decisionDate.trim()) payload['Decision Date'] = decisionDate.trim();
     if (habeasNotes.trim()) payload['Notes for habeas'] = habeasNotes.trim();
-    if (penpal.trim()) payload['Penpal'] = penpal.trim();
+    if (penpalMode === 'account' && selectedVolunteerId) {
+      const matchedVol = volunteers.find(v => v.id === selectedVolunteerId);
+      payload['penpal_user_id'] = selectedVolunteerId;
+      if (matchedVol?.name) {
+        payload['Penpal'] = matchedVol.name;
+      }
+    } else if (penpalMode === 'freetext' && penpal.trim()) {
+      payload['Penpal'] = penpal.trim();
+    }
     if (locNote.trim()) payload['locnote/former penpal'] = locNote.trim();
 
     return payload;
@@ -321,11 +369,11 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     }
     if (!inCustody) {
       if (!departureDate.trim() || !parseISODate(departureDate)) {
-        errors.departureDate = 'Enter a departure date or switch status back to In Custody.';
+        errors.departureDate = 'Enter an exit date or switch status back to In Custody.';
       } else {
         const diff = computeDayDiff(bookDate, departureDate);
         if (diff !== null && diff < 0) {
-          errors.departureDate = 'Departure date cannot be earlier than Book Date.';
+          errors.departureDate = 'Exit date cannot be earlier than Book Date.';
         }
       }
     }
@@ -355,6 +403,9 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
   };
 
   const finalizeSuccess = (savedName: string, navigateToGrid: boolean, detailMsg?: string) => {
+    if (selectedVolunteerId) {
+      loadVolunteers();
+    }
     if (navigateToGrid) {
       resetForm(false);
       onRecordSaved(true);
@@ -454,7 +505,8 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     (decisionDate ? 1 : 0) +
     (habeasNotes.trim() ? 1 : 0);
 
-  const corrFilledCount = (penpal.trim() ? 1 : 0) + (locNote.trim() ? 1 : 0);
+  const hasActivePenpal = penpalMode === 'account' ? Boolean(selectedVolunteerId) : Boolean(penpal.trim());
+  const corrFilledCount = (hasActivePenpal ? 1 : 0) + (locNote.trim() ? 1 : 0);
 
   return (
     <KeyboardAvoidingView
@@ -482,7 +534,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
             <View style={styles.previewStrip}>
               <View style={[styles.statusPill, inCustody ? styles.statusPillActive : styles.statusPillDeparted]}>
                 <Text style={[styles.statusPillText, inCustody ? styles.statusPillTextActive : styles.statusPillTextDeparted]}>
-                  {inCustody ? '● In Custody' : '● Departed'}
+                  {inCustody ? '● In Custody' : '● Left Facility'}
                 </Text>
               </View>
               {liveDaysInGcj !== null && (
@@ -670,13 +722,68 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                   <View style={styles.cardBody}>
                     <View style={styles.fieldBlock}>
                       <Text style={styles.label}>Current GCJ Penpal</Text>
-                      <TextInput
-                        style={styles.input}
-                        placeholder="Active penpal name (counts toward active penpal stats)"
-                        placeholderTextColor="#94a3b8"
-                        value={penpal}
-                        onChangeText={setPenpal}
-                      />
+                      <View style={styles.penpalModeRow}>
+                        <TouchableOpacity
+                          style={[styles.penpalModePill, penpalMode === 'account' && styles.penpalModePillActive]}
+                          onPress={() => setPenpalMode('account')}
+                        >
+                          <Text
+                            style={[
+                              styles.penpalModePillText,
+                              penpalMode === 'account' && styles.penpalModePillTextActive,
+                            ]}
+                          >
+                            Registered Volunteer Account
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.penpalModePill, penpalMode === 'freetext' && styles.penpalModePillActive]}
+                          onPress={() => setPenpalMode('freetext')}
+                        >
+                          <Text
+                            style={[
+                              styles.penpalModePillText,
+                              penpalMode === 'freetext' && styles.penpalModePillTextActive,
+                            ]}
+                          >
+                            Free-Text Name
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {penpalMode === 'account' ? (
+                        <>
+                          <PenpalVolunteerPicker
+                            volunteers={volunteers}
+                            selectedId={selectedVolunteerId}
+                            onSelect={setSelectedVolunteerId}
+                            presentation="modal"
+                            allowClear
+                            clearLabel="None / Unassigned"
+                            defaultSort="least_active"
+                            loading={volunteersLoading}
+                            placeholder="Select a volunteer account (optional)…"
+                            modalTitle="Assign Active Penpal Volunteer"
+                            modalSubtitle="Linked accounts immediately see this detainee in their My Penpals tab."
+                          />
+                          <Text style={styles.helperText}>
+                            Optional. Leave unassigned or pick an active `penpal` account (sorted by lightest caseload by default).
+                          </Text>
+                        </>
+                      ) : (
+                        <>
+                          <TextInput
+                            style={styles.input}
+                            placeholder="Active penpal name (counts toward active penpal stats)"
+                            placeholderTextColor="#94a3b8"
+                            value={penpal}
+                            onChangeText={setPenpal}
+                          />
+                          <Text style={styles.helperText}>
+                            Free-text names are not linked to a volunteer login; they can be linked later in Penpal Coordination.
+                          </Text>
+                        </>
+                      )}
                     </View>
                     <View style={[styles.fieldBlock, { marginBottom: 0 }]}>
                       <Text style={styles.label}>LocNote / Former Penpal</Text>
@@ -724,7 +831,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                       onPress={() => setInCustody(false)}
                     >
                       <Text style={[styles.segmentText, !inCustody && styles.segmentTextActiveAmber]}>
-                        ↗ Departed / Released
+                        ↗ Released / Transferred
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -749,11 +856,11 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
 
                   <View style={[styles.fieldBlock, !isCompactPhone && styles.flexHalf]}>
                     <Text style={styles.label}>
-                      Departure Date {!inCustody ? <Text style={styles.reqStar}>*</Text> : null}
+                      Exit / Release Date {!inCustody ? <Text style={styles.reqStar}>*</Text> : null}
                     </Text>
                     {inCustody ? (
                       <View style={styles.inCustodyPlaceholder}>
-                        <Text style={styles.inCustodyPlaceholderText}>Still Present (In Custody)</Text>
+                        <Text style={styles.inCustodyPlaceholderText}>Currently in Custody</Text>
                       </View>
                     ) : (
                       <>
@@ -763,7 +870,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                             setDepartureDate(d);
                             if (fieldErrors.departureDate) setFieldErrors(prev => ({ ...prev, departureDate: '' }));
                           }}
-                          title="Select Departure Date"
+                          title="Select Exit / Release Date"
                           placeholder="YYYY-MM-DD"
                           allowClear
                         />
@@ -897,7 +1004,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                     <View style={styles.fieldBlock}>
                       <Text style={styles.label}>Judge Ordered (EOIR Outcome)</Text>
                       <View style={styles.chipRow}>
-                        {JUDGE_ORDER_OPTIONS.map(opt => {
+                        {judgeOrderChoices.map(opt => {
                           const selected = judgeOrdered === opt.value;
                           return (
                             <TouchableOpacity
@@ -1804,5 +1911,31 @@ const styles = StyleSheet.create({
     color: '#64748b',
     fontSize: 13,
     fontWeight: '600',
+  },
+  penpalModeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
+  },
+  penpalModePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  penpalModePillActive: {
+    backgroundColor: '#1d4ed8',
+    borderColor: '#1d4ed8',
+  },
+  penpalModePillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  penpalModePillTextActive: {
+    color: '#ffffff',
   },
 });

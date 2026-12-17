@@ -213,7 +213,11 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       Race: d?.race || '',
       Sex: d?.sex || '',
       'Book Date': d?.book_date_gcj || '',
-      'Depart Date': d?.departure_date || 'In Custody',
+      'Depart Date':
+        !d?.departure_date ||
+        ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(d.departure_date).trim().toLowerCase())
+          ? 'In Custody'
+          : d.departure_date,
       'Days in GCJ': d?.days_in_gcj != null ? String(d.days_in_gcj) : '',
       Cell: d?.cell || '',
       'Days Prior': d?.days_prior_facility != null ? String(d.days_prior_facility) : '',

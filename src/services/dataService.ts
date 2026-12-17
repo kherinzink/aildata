@@ -1004,16 +1004,36 @@ export async function queryAnalyticsSummary(
   return data;
 }
 
+export type AnalyticsDrilldownSortBy =
+  | 'name'
+  | 'jacket_number'
+  | 'country'
+  | 'book_date_gcj'
+  | 'departure_date'
+  | 'days_in_gcj'
+  | 'came_from'
+  | 'judge_ordered';
+
+export type AnalyticsDrilldownSortOrder = 'asc' | 'desc';
+
 export async function queryAnalyticsDrilldown(
   filter: AnalyticsFilter,
   slice: AnalyticsDrilldownSlice,
   limit = 50,
-  offset = 0
-): Promise<{ results: DetaineeSummary[]; total: number; asOfDate: string }> {
+  offset = 0,
+  sortBy: AnalyticsDrilldownSortBy = 'book_date_gcj',
+  sortOrder: AnalyticsDrilldownSortOrder = 'desc'
+): Promise<{
+  results: DetaineeSummary[];
+  total: number;
+  asOfDate: string;
+  sortBy?: AnalyticsDrilldownSortBy;
+  sortOrder?: AnalyticsDrilldownSortOrder;
+}> {
   const res = await apiFetch(`${API_URL}/api/analytics/drilldown`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ filter, slice, limit, offset })
+    body: JSON.stringify({ filter, slice, limit, offset, sortBy, sortOrder })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to load analytics drill-down');

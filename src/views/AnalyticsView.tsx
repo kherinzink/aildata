@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -14,6 +14,8 @@ import {
   AnalyticsOptions,
   AnalyticsSummary,
   AnalyticsDrilldownSlice,
+  AnalyticsDrilldownSortBy,
+  AnalyticsDrilldownSortOrder,
   AnalyticsTimeSeriesResult,
   AnalyticsCompareResult,
   TimeSeriesGranularity,
@@ -35,6 +37,22 @@ interface AnalyticsViewProps {
 }
 
 type ModuleTab = 'all' | 'pivot' | 'los' | 'flows' | 'legal' | 'timeseries';
+
+const DRILLDOWN_COLUMNS: {
+  key: AnalyticsDrilldownSortBy;
+  label: string;
+  colStyle: 'ddColName' | 'ddColSm' | 'ddColMd' | 'ddColXs';
+  defaultOrder: AnalyticsDrilldownSortOrder;
+}[] = [
+  { key: 'name', label: 'Name', colStyle: 'ddColName', defaultOrder: 'asc' },
+  { key: 'jacket_number', label: 'Jacket #', colStyle: 'ddColSm', defaultOrder: 'asc' },
+  { key: 'country', label: 'Country', colStyle: 'ddColMd', defaultOrder: 'asc' },
+  { key: 'book_date_gcj', label: 'Booked', colStyle: 'ddColSm', defaultOrder: 'desc' },
+  { key: 'departure_date', label: 'Exit Date', colStyle: 'ddColSm', defaultOrder: 'desc' },
+  { key: 'days_in_gcj', label: 'Days', colStyle: 'ddColXs', defaultOrder: 'desc' },
+  { key: 'came_from', label: 'Came From', colStyle: 'ddColMd', defaultOrder: 'asc' },
+  { key: 'judge_ordered', label: 'Judge Order', colStyle: 'ddColMd', defaultOrder: 'asc' },
+];
 
 function isoDateDaysAgo(daysAgo: number): string {
   return new Date(Date.now() - daysAgo * 86400000).toISOString().split('T')[0];
@@ -170,7 +188,10 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
   const [drilldownRows, setDrilldownRows] = useState<DetaineeSummary[]>([]);
   const [drilldownTotal, setDrilldownTotal] = useState<number>(0);
   const [drilldownPage, setDrilldownPage] = useState<number>(1);
+  const [drilldownSortBy, setDrilldownSortBy] = useState<AnalyticsDrilldownSortBy>('book_date_gcj');
+  const [drilldownSortOrder, setDrilldownSortOrder] = useState<AnalyticsDrilldownSortOrder>('desc');
   const [drilldownLoading, setDrilldownLoading] = useState<boolean>(false);
+  const drilldownRequestIdRef = useRef<number>(0);
   const DRILLDOWN_PAGE_SIZE = 25;
 
   // Nested Detainee Detail Modal
@@ -273,29 +294,51 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
     title: string,
     slice: AnalyticsDrilldownSlice,
     page = 1,
-    filterOverride?: AnalyticsFilter | null
+    filterOverride?: AnalyticsFilter | null,
+    sortByOverride?: AnalyticsDrilldownSortBy,
+    sortOrderOverride?: AnalyticsDrilldownSortOrder
   ) => {
+    const reqId = ++drilldownRequestIdRef.current;
     const effectiveFilter = filterOverride !== undefined ? (filterOverride || filter) : filter;
+    const nextSortBy: AnalyticsDrilldownSortBy = sortByOverride ?? 'book_date_gcj';
+    const nextSortOrder: AnalyticsDrilldownSortOrder = sortOrderOverride ?? 'desc';
     setDrilldownTitle(title);
     setDrilldownSlice(slice);
     setDrilldownFilterOverride(filterOverride ?? null);
     setDrilldownPage(page);
+    setDrilldownSortBy(nextSortBy);
+    setDrilldownSortOrder(nextSortOrder);
     setDrilldownLoading(true);
     try {
       const res = await queryAnalyticsDrilldown(
         effectiveFilter,
         slice,
         DRILLDOWN_PAGE_SIZE,
-        (page - 1) * DRILLDOWN_PAGE_SIZE
+        (page - 1) * DRILLDOWN_PAGE_SIZE,
+        nextSortBy,
+        nextSortOrder
       );
+      if (reqId !== drilldownRequestIdRef.current) return;
       setDrilldownRows(res.results || []);
       setDrilldownTotal(res.total || 0);
     } catch (e: any) {
+      if (reqId !== drilldownRequestIdRef.current) return;
       setDrilldownRows([]);
       setDrilldownTotal(0);
     } finally {
-      setDrilldownLoading(false);
+      if (reqId === drilldownRequestIdRef.current) {
+        setDrilldownLoading(false);
+      }
     }
+  };
+
+  const handleDrilldownSort = (colKey: AnalyticsDrilldownSortBy, defaultOrder: AnalyticsDrilldownSortOrder) => {
+    if (!drilldownSlice) return;
+    const nextOrder: AnalyticsDrilldownSortOrder =
+      drilldownSortBy === colKey
+        ? (drilldownSortOrder === 'asc' ? 'desc' : 'asc')
+        : defaultOrder;
+    openDrilldown(drilldownTitle, drilldownSlice, 1, drilldownFilterOverride, colKey, nextOrder);
   };
 
   const handleOpenDetainee = (d: DetaineeSummary) => {
@@ -429,7 +472,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
           <View style={styles.segmentedControl}>
             {([
               { key: 'current', label: 'Current (In Custody)' },
-              { key: 'departed', label: 'Departed' },
+              { key: 'departed', label: 'Left Facility' },
               { key: 'all', label: 'All Stays' }
             ] as const).map(item => (
               <TouchableOpacity
@@ -1570,6 +1613,29 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               </TouchableOpacity>
             </View>
 
+            <View style={styles.ddHeaderRow}>
+              {DRILLDOWN_COLUMNS.map(col => {
+                const isActive = drilldownSortBy === col.key;
+                const arrow = isActive ? (drilldownSortOrder === 'asc' ? ' ▲' : ' ▼') : '';
+                return (
+                  <TouchableOpacity
+                    key={col.key}
+                    style={[styles[col.colStyle], styles.ddHeaderCell]}
+                    onPress={() => handleDrilldownSort(col.key, col.defaultOrder)}
+                    activeOpacity={0.7}
+                    accessibilityLabel={`Sort by ${col.label}`}
+                  >
+                    <Text
+                      style={[styles.ddHeaderText, isActive && styles.ddHeaderTextActive]}
+                      numberOfLines={1}
+                    >
+                      {col.label}{arrow}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
             {drilldownLoading ? (
               <View style={styles.modalLoading}>
                 <ActivityIndicator size="large" color="#2563eb" />
@@ -1580,16 +1646,6 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               </View>
             ) : (
               <ScrollView style={styles.modalBody}>
-                <View style={styles.ddHeaderRow}>
-                  <Text style={[styles.ddColName, styles.ddHeaderText]}>Name</Text>
-                  <Text style={[styles.ddColSm, styles.ddHeaderText]}>Jacket #</Text>
-                  <Text style={[styles.ddColMd, styles.ddHeaderText]}>Country</Text>
-                  <Text style={[styles.ddColSm, styles.ddHeaderText]}>Booked</Text>
-                  <Text style={[styles.ddColSm, styles.ddHeaderText]}>Departed</Text>
-                  <Text style={[styles.ddColXs, styles.ddHeaderText]}>Days</Text>
-                  <Text style={[styles.ddColMd, styles.ddHeaderText]}>Came From</Text>
-                  <Text style={[styles.ddColMd, styles.ddHeaderText]}>Judge Order</Text>
-                </View>
                 {drilldownRows.map(r => (
                   <TouchableOpacity
                     key={`${r.id}_${r.detention_id}`}
@@ -1602,7 +1658,11 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     <Text style={styles.ddColSm} numberOfLines={1}>{r.jacket_number || '—'}</Text>
                     <Text style={styles.ddColMd} numberOfLines={1}>{r.country || 'Unknown'}</Text>
                     <Text style={styles.ddColSm} numberOfLines={1}>{r.book_date_gcj || '—'}</Text>
-                    <Text style={styles.ddColSm} numberOfLines={1}>{r.departure_date || 'In Custody'}</Text>
+                    <Text style={styles.ddColSm} numberOfLines={1}>
+                      {!r.departure_date || ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(r.departure_date).trim().toLowerCase())
+                        ? 'In Custody'
+                        : r.departure_date}
+                    </Text>
                     <Text style={styles.ddColXs} numberOfLines={1}>{r.days_in_gcj != null ? `${r.days_in_gcj}d` : '—'}</Text>
                     <Text style={styles.ddColMd} numberOfLines={1}>{r.came_from || '—'}</Text>
                     <Text style={styles.ddColMd} numberOfLines={1}>{r.judge_ordered || '—'}</Text>
@@ -1615,17 +1675,42 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               <TouchableOpacity
                 style={[styles.pageBtn, drilldownPage <= 1 && styles.pageBtnDisabled]}
                 disabled={drilldownPage <= 1 || drilldownLoading}
-                onPress={() => drilldownSlice && openDrilldown(drilldownTitle, drilldownSlice, drilldownPage - 1, drilldownFilterOverride)}
+                onPress={() =>
+                  drilldownSlice &&
+                  openDrilldown(
+                    drilldownTitle,
+                    drilldownSlice,
+                    drilldownPage - 1,
+                    drilldownFilterOverride,
+                    drilldownSortBy,
+                    drilldownSortOrder
+                  )
+                }
               >
                 <Text style={styles.pageBtnText}>‹ Prev</Text>
               </TouchableOpacity>
               <Text style={styles.pageInfo}>
-                Page {drilldownPage} of {drilldownTotalPages}
+                {drilldownTotal > 0
+                  ? `Showing ${(drilldownPage - 1) * DRILLDOWN_PAGE_SIZE + 1}–${Math.min(
+                      drilldownPage * DRILLDOWN_PAGE_SIZE,
+                      drilldownTotal
+                    )} of ${drilldownTotal.toLocaleString()} • Page ${drilldownPage} of ${drilldownTotalPages}`
+                  : `Page ${drilldownPage} of ${drilldownTotalPages}`}
               </Text>
               <TouchableOpacity
                 style={[styles.pageBtn, drilldownPage >= drilldownTotalPages && styles.pageBtnDisabled]}
                 disabled={drilldownPage >= drilldownTotalPages || drilldownLoading}
-                onPress={() => drilldownSlice && openDrilldown(drilldownTitle, drilldownSlice, drilldownPage + 1, drilldownFilterOverride)}
+                onPress={() =>
+                  drilldownSlice &&
+                  openDrilldown(
+                    drilldownTitle,
+                    drilldownSlice,
+                    drilldownPage + 1,
+                    drilldownFilterOverride,
+                    drilldownSortBy,
+                    drilldownSortOrder
+                  )
+                }
               >
                 <Text style={styles.pageBtnText}>Next ›</Text>
               </TouchableOpacity>
@@ -1641,6 +1726,16 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
         detainee={selectedDetainee}
         onDetaineeUpdated={() => {
           loadSummary();
+          if (drilldownSlice) {
+            openDrilldown(
+              drilldownTitle,
+              drilldownSlice,
+              drilldownPage,
+              drilldownFilterOverride,
+              drilldownSortBy,
+              drilldownSortOrder
+            );
+          }
           onDataChanged?.();
         }}
       />
@@ -2331,21 +2426,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalBody: {
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
   },
   ddHeaderRow: {
     flexDirection: 'row',
     paddingVertical: 8,
-    paddingHorizontal: 6,
+    paddingHorizontal: 18,
     backgroundColor: '#f1f5f9',
     borderBottomWidth: 1,
     borderBottomColor: '#cbd5e1',
+  },
+  ddHeaderCell: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 2,
   },
   ddHeaderText: {
     fontSize: 11,
     fontWeight: '700',
     color: '#475569',
     textTransform: 'uppercase',
+  },
+  ddHeaderTextActive: {
+    color: '#1d4ed8',
   },
   ddRow: {
     flexDirection: 'row',

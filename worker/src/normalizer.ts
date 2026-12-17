@@ -29,6 +29,7 @@ export interface ExtractedHabeas {
 
 export interface ExtractedCorrespondence {
   penpal?: string;
+  penpal_user_id?: string;
   loc_note?: string;
 }
 
@@ -88,6 +89,7 @@ const ALIAS_MAP: Record<string, string[]> = {
 
   // Correspondence
   penpal: ['penpal', 'pen pal', 'correspondent'],
+  penpal_user_id: ['penpal_user_id', 'penpal user id'],
   loc_note: [
     'locnote/former penpal',
     'locnote / former penpal',
@@ -478,6 +480,7 @@ export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEnt
 
   const correspondence: ExtractedCorrespondence = {
     penpal: normalizePenpal(getField(row, 'penpal')),
+    penpal_user_id: getField(row, 'penpal_user_id'),
     loc_note: normalizeLocNote(getField(row, 'loc_note'))
   };
 

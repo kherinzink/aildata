@@ -172,7 +172,7 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
      - **Export CSV:** Audited, formula-safe mailing/assignment CSV export (`POST /api/penpals/export`) with searchable volunteer filter (`PenpalVolunteerPicker`).
    - **`penpal`, `viewer`:** Tab hidden; all `/api/penpals/*` routes return `403`.
 5. **`src/views/AnalyticsView.tsx` (`🔬 Analytics`)**
-   - **`penpal_coordinator`, `analyst`, `admin`:** Full access to cohort filters, allowlisted cross-tab pivots, length-of-stay and post-decision wait percentiles, facility transfer flows, legal/charge/habeas breakdowns, historical time-series, period comparisons, and detainee drill-down.
+   - **`penpal_coordinator`, `analyst`, `admin`:** Full access to cohort filters, allowlisted cross-tab pivots, length-of-stay and post-decision wait percentiles, facility transfer flows, legal/charge/habeas breakdowns, historical time-series, period comparisons, and sortable, deterministically paginated detainee drill-down (`POST /api/analytics/drilldown` with allowlisted `sortBy`/`sortOrder` applied over the full filtered slice before pagination).
    - Inside drill-down modals (`DetaineeDetailModal`), `penpal_coordinator` can only edit correspondence fields and log notes, whereas `analyst`/`admin` can also edit dates.
    - **`penpal`, `viewer`:** Tab hidden; all `/api/analytics/*` routes return `403`.
 6. **`src/views/SpreadsheetView.tsx` (`📊 Spreadsheet Grid`)**
@@ -184,7 +184,7 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
    - **`analyst`, `admin`:** Full access to upload XLSX/ODS/CSV files, run pre-flight deduplication (`POST /api/records/analyze`), review matches/conflicts with manual per-field overrides (`IngestionReviewModal`), and commit (`POST /api/records/commit`).
    - **`penpal`, `viewer`, `penpal_coordinator`:** Tab hidden; ingestion and raw staging routes return `403`.
 8. **`src/views/AddRecordView.tsx` (`➕ Add Record`)**
-   - **`analyst`, `admin`:** Full access to manually enter a detainee/detention/charge/legal/correspondence record with pre-flight duplicate review and commit.
+   - **`analyst`, `admin`:** Full access to manually enter a detainee/detention/charge/legal/correspondence record with pre-flight duplicate review and commit, including `PenpalVolunteerPicker` for linking active `penpal` user accounts (validated server-side in `POST /api/records/commit` and `POST /api/records/batch` via `resolveValidPenpalUsers`, with free-text fallback) and dynamic DB-synced EOIR outcome options.
    - **`penpal`, `viewer`, `penpal_coordinator`:** Tab hidden; ingestion APIs return `403`.
 9. **`src/views/AdminView.tsx` (`🛡️ Admin`)**
    - **`admin` only:** Exclusive access to invite or directly provision users across all 5 roles, change roles, suspend/reactivate or delete accounts (auto-ending active penpal matches on suspend/delete), unlock 2FA/rate-limit lockouts, reset invites/passwords, inspect immutable paginated audit logs, view & click normalized entity counts (opening `AdminEntityInspectorModal` to inspect grouped counts, repeats `>1`, and paginated rows per table), run scoped staging/relational deletions, and trigger 1-year retention purges (with 10-minute Step-Up re-authentication on high-risk actions).

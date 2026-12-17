@@ -745,7 +745,7 @@ export async function analyzeSpreadsheetRows(
       // All prior stays are already departed and booking date is new -> genuine repeat booking
       matchType = 'REPEAT_BOOKING';
       severity = 'info';
-      reason = `Detainee profile exists (${matchedDetainee.name}, ICE A#: ${matchedDetainee.ice_case_number || 'N/A'}) with prior departed stay(s), and booking date (${incomingBookDate || 'Unknown'}) is new. Represents a repeat stay / recidivism.`;
+      reason = `Detainee profile exists (${matchedDetainee.name}, ICE A#: ${matchedDetainee.ice_case_number || 'N/A'}) with prior completed stay(s), and booking date (${incomingBookDate || 'Unknown'}) is new. Represents a repeat stay / recidivism.`;
       suggestedAction = 'merge';
       repeatBookingsCount++;
     }
@@ -957,6 +957,7 @@ function applyCuratedOverrides(
       case 'penpal':
         beforeVal = next.correspondence.penpal ?? null;
         next.correspondence.penpal = rawVal ? (normalizePenpal(rawVal) ?? undefined) : undefined;
+        next.correspondence.penpal_user_id = undefined;
         afterVal = next.correspondence.penpal ?? null;
         break;
       case 'loc_note':
@@ -975,6 +976,49 @@ function applyCuratedOverrides(
 // ---------------------------------------------------------------------------
 // Curated Ingestion Commit Pipeline
 // ---------------------------------------------------------------------------
+
+export async function resolveValidPenpalUsers(
+  db: D1Database,
+  rawIds: Array<string | null | undefined>
+): Promise<Map<string, { id: string; displayName: string }>> {
+  const uniqueIds = Array.from(
+    new Set(
+      rawIds
+        .map(v => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean)
+    )
+  );
+  const resolved = new Map<string, { id: string; displayName: string }>();
+  if (uniqueIds.length === 0) return resolved;
+
+  const CHUNK = 90;
+  for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+    const chunk = uniqueIds.slice(i, i + CHUNK);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const { results } = await db
+      .prepare(
+        `SELECT id, name, email FROM user WHERE id IN (${placeholders}) AND role = 'penpal' AND COALESCE(status, 'active') = 'active'`
+      )
+      .bind(...chunk)
+      .all<{ id: string; name: string | null; email: string }>();
+    for (const u of results || []) {
+      if (u && u.id) {
+        const displayName = u.name && u.name.trim() ? u.name.trim() : u.email;
+        resolved.set(u.id, { id: u.id, displayName });
+      }
+    }
+  }
+
+  for (const id of uniqueIds) {
+    if (!resolved.has(id)) {
+      throw new Error(
+        `INVALID_PENPAL_USER_ERROR: Selected penpal account (${id}) was not found, is suspended, or does not have the penpal role.`
+      );
+    }
+  }
+
+  return resolved;
+}
 
 export async function commitCuratedIngestion(
   db: D1Database,
@@ -1158,25 +1202,51 @@ export async function commitCuratedIngestion(
     }
   }
 
-  const existingCorrByDetainee = new Map<string, { id: number; penpal: string | null; loc_note: string | null }>();
+  // Validate any explicitly linked penpal_user_id accounts across clean rows & non-skipped decisions
+  const requestedPenpalUserIds: string[] = [];
+  for (const cr of cleanRows) {
+    const uid = cr.normalized?.correspondence?.penpal_user_id;
+    if (uid && uid.trim()) requestedPenpalUserIds.push(uid.trim());
+  }
+  for (let i = 0; i < curatedDecisions.length; i++) {
+    if (curatedDecisions[i].action === 'skip') continue;
+    const uid = preparedDecisions[i]?.normalized?.correspondence?.penpal_user_id;
+    if (uid && uid.trim()) requestedPenpalUserIds.push(uid.trim());
+  }
+  const validPenpalUsers = await resolveValidPenpalUsers(db, requestedPenpalUserIds);
+
+  const resolveCorrespondencePenpal = (corr?: { penpal?: string; penpal_user_id?: string }) => {
+    const rawUid = corr?.penpal_user_id?.trim() || '';
+    if (rawUid) {
+      const valid = validPenpalUsers.get(rawUid)!;
+      return { penpal: valid.displayName, penpalUserId: valid.id };
+    }
+    return { penpal: corr?.penpal || null, penpalUserId: null };
+  };
+
+  const existingCorrByDetainee = new Map<
+    string,
+    { id: number; penpal: string | null; penpal_user_id: string | null; loc_note: string | null }
+  >();
   for (let i = 0; i < mergeTargetDetaineeIds.length; i += 90) {
     const chunk = mergeTargetDetaineeIds.slice(i, i + 90);
     const placeholders = chunk.map(() => '?').join(', ');
     const { results } = await db
       .prepare(`
-        SELECT id, detainee_id, penpal, loc_note
+        SELECT id, detainee_id, penpal, penpal_user_id, loc_note
         FROM correspondence
         WHERE detainee_id IN (${placeholders})
           AND COALESCE(is_active, 1) = 1
         ORDER BY id DESC
       `)
       .bind(...chunk)
-      .all<{ id: number; detainee_id: string; penpal: string | null; loc_note: string | null }>();
+      .all<{ id: number; detainee_id: string; penpal: string | null; penpal_user_id: string | null; loc_note: string | null }>();
     for (const row of results || []) {
       if (row && !existingCorrByDetainee.has(row.detainee_id)) {
         existingCorrByDetainee.set(row.detainee_id, {
           id: row.id,
           penpal: row.penpal ?? null,
+          penpal_user_id: row.penpal_user_id ?? null,
           loc_note: row.loc_note ?? null
         });
       }
@@ -1369,18 +1439,20 @@ export async function commitCuratedIngestion(
         }
       }
 
-      if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
+      const batchCorr = resolveCorrespondencePenpal(normalized.correspondence);
+      if (batchCorr.penpal || batchCorr.penpalUserId || normalized.correspondence?.loc_note) {
         statements.push(
           db.prepare(`
-            INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at)
-            SELECT ?, ?, ?, 1, CURRENT_TIMESTAMP
+            INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at)
+            SELECT ?, ?, ?, ?, 1, CURRENT_TIMESTAMP
             WHERE NOT EXISTS (
               SELECT 1 FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1
             )
           `).bind(
             existingBatchDetaineeId,
-            normalized.correspondence.penpal || null,
-            normalized.correspondence.loc_note || null,
+            batchCorr.penpal,
+            batchCorr.penpalUserId,
+            normalized.correspondence?.loc_note || null,
             existingBatchDetaineeId
           )
         );
@@ -1464,12 +1536,14 @@ export async function commitCuratedIngestion(
     }
 
     // Insert correspondence
-    if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
+    const cleanCorr = resolveCorrespondencePenpal(normalized.correspondence);
+    if (cleanCorr.penpal || cleanCorr.penpalUserId || normalized.correspondence?.loc_note) {
       statements.push(
-        db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
+        db.prepare('INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
           detaineeId,
-          normalized.correspondence.penpal || null,
-          normalized.correspondence.loc_note || null
+          cleanCorr.penpal,
+          cleanCorr.penpalUserId,
+          normalized.correspondence?.loc_note || null
         )
       );
     }
@@ -1573,12 +1647,14 @@ export async function commitCuratedIngestion(
         );
       }
 
-      if (normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
+      const createCorr = resolveCorrespondencePenpal(normalized.correspondence);
+      if (createCorr.penpal || createCorr.penpalUserId || normalized.correspondence?.loc_note) {
         statements.push(
-          db.prepare('INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
+          db.prepare('INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
             newDetaineeId,
-            normalized.correspondence.penpal || null,
-            normalized.correspondence.loc_note || null
+            createCorr.penpal,
+            createCorr.penpalUserId,
+            normalized.correspondence?.loc_note || null
           )
         );
       }
@@ -1752,56 +1828,68 @@ export async function commitCuratedIngestion(
       // Update or rotate correspondence (preserve old penpal as disabled history when changed or explicitly cleared)
       const penpalOverridden = overriddenFields.has('penpal');
       const locNoteOverridden = overriddenFields.has('loc_note');
-      if (penpalOverridden || locNoteOverridden || normalized.correspondence?.penpal || normalized.correspondence?.loc_note) {
+      const mergeCorr = resolveCorrespondencePenpal(normalized.correspondence);
+      if (penpalOverridden || locNoteOverridden || mergeCorr.penpal || mergeCorr.penpalUserId || normalized.correspondence?.loc_note) {
         const existingCorr = existingCorrByDetainee.get(targetDetaineeId);
-        const incomingPenpal = normalized.correspondence?.penpal || null;
+        const incomingPenpal = mergeCorr.penpal;
+        const incomingPenpalUserId = mergeCorr.penpalUserId;
         const incomingLocNote = normalized.correspondence?.loc_note || null;
         const oldPenpal = existingCorr?.penpal?.trim() ? existingCorr.penpal.trim() : null;
+        const oldPenpalUserId = existingCorr?.penpal_user_id?.trim() ? existingCorr.penpal_user_id.trim() : null;
         const resolvedLocNote = locNoteOverridden ? incomingLocNote : (incomingLocNote || existingCorr?.loc_note || null);
 
-        const shouldDeactivatePrevious =
-          existingCorr &&
+        const penpalNameChanged =
           oldPenpal !== null &&
           ((incomingPenpal !== null && oldPenpal.toLowerCase() !== incomingPenpal.toLowerCase()) ||
             (penpalOverridden && incomingPenpal === null));
+        const penpalUserRotated =
+          oldPenpalUserId !== null &&
+          ((incomingPenpalUserId !== null && oldPenpalUserId !== incomingPenpalUserId) ||
+            (penpalOverridden && incomingPenpal === null));
 
-        if (shouldDeactivatePrevious) {
+        const shouldDeactivatePrevious = Boolean(existingCorr && (penpalNameChanged || penpalUserRotated));
+
+        if (shouldDeactivatePrevious && existingCorr) {
           statements.push(
             db.prepare(
               'UPDATE correspondence SET is_active = 0, ended_at = CURRENT_TIMESTAMP WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1'
             ).bind(targetDetaineeId)
           );
-          if (incomingPenpal !== null || resolvedLocNote !== null) {
+          if (incomingPenpal !== null || incomingPenpalUserId !== null || resolvedLocNote !== null) {
             statements.push(
               db.prepare(
-                'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
-              ).bind(targetDetaineeId, incomingPenpal, resolvedLocNote)
+                'INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
+              ).bind(targetDetaineeId, incomingPenpal, incomingPenpalUserId, resolvedLocNote)
             );
           }
           existingCorrByDetainee.set(targetDetaineeId, {
             id: existingCorr.id,
             penpal: incomingPenpal,
+            penpal_user_id: incomingPenpalUserId,
             loc_note: resolvedLocNote
           });
         } else if (existingCorr) {
           const corrSet = [
             penpalOverridden ? 'penpal = ?' : 'penpal = COALESCE(?, penpal)',
+            penpalOverridden ? 'penpal_user_id = ?' : 'penpal_user_id = COALESCE(?, penpal_user_id)',
             locNoteOverridden ? 'loc_note = ?' : 'loc_note = COALESCE(?, loc_note)',
           ];
           statements.push(
             db.prepare(`UPDATE correspondence SET ${corrSet.join(', ')} WHERE id = ?`).bind(
               incomingPenpal,
+              incomingPenpalUserId,
               incomingLocNote,
               existingCorr.id
             )
           );
-        } else if (incomingPenpal !== null || incomingLocNote !== null) {
+        } else if (incomingPenpal !== null || incomingPenpalUserId !== null || incomingLocNote !== null) {
           statements.push(
             db.prepare(
-              'INSERT INTO correspondence (detainee_id, penpal, loc_note, is_active, assigned_at) VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)'
+              'INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)'
             ).bind(
               targetDetaineeId,
               incomingPenpal,
+              incomingPenpalUserId,
               incomingLocNote
             )
           );

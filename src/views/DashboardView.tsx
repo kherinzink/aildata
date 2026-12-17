@@ -316,11 +316,11 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
             <Text style={styles.sectionTitle}>🚪 Removed in Last 6 Months</Text>
             <View style={[styles.kpiPill, { backgroundColor: '#fee2e2', borderColor: '#fca5a5' }]}>
               <Text style={[styles.kpiPillText, { color: '#991b1b' }]}>
-                {serverStats?.removedLast6Months ?? 0} Departed
+                {serverStats?.removedLast6Months ?? 0} Left Facility
               </Text>
             </View>
           </View>
-          <Text style={styles.chartSubtitle}>Monthly departed detainees from normalized detentions</Text>
+          <Text style={styles.chartSubtitle}>Monthly releases &amp; transfers from normalized detentions</Text>
           <BarChart 
             data={removalsChartData} 
             barColor="#ef4444" 

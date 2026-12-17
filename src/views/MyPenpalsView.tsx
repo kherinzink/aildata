@@ -298,7 +298,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                     </View>
                     <View style={[styles.statusBadge, custody ? styles.inCustodyBadge : styles.departedBadge]}>
                       <Text style={[styles.statusBadgeText, custody ? styles.inCustodyText : styles.departedText]}>
-                        {custody ? 'IN CUSTODY' : 'DEPARTED'}
+                        {custody ? 'IN CUSTODY' : 'LEFT FACILITY'}
                       </Text>
                     </View>
                   </View>
