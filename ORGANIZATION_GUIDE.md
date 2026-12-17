@@ -65,7 +65,7 @@ Every account has one server-enforced role:
 
 | Role | Access | Restrictions |
 | :--- | :--- | :--- |
-| **Penpal** | Dedicated **My Penpals** workspace showing only their active and former matches, plus logging outreach check-in notes on active matches. | Cannot view unmatched detainees, Dashboard stats, Spreadsheet Grid, Analytics, imports, or exports. |
+| **Penpal** | Dedicated **My Penpals** workspace showing only their active and former matches, logging outreach check-in notes on active matches, plus read-only aggregate **Dashboard** charts. | Cannot view unmatched detainees, Spreadsheet Grid, Analytics drill-downs, imports, or exports. |
 | **Viewer** | Read-only **Dashboard** and **Spreadsheet Grid**. | Cannot edit records, log notes, import files, view raw imports, open Analytics, or run exports. |
 | **Penpal Coordinator** | **Dashboard**, **Penpals** coordination workbench (matching, volunteer caseloads, legacy name linking, audited mailing CSV export), **Analytics**, and **Spreadsheet Grid** (correspondence columns editable). | Cannot import files, add records, edit legal/booking fields, manage user accounts, or view audit logs. |
 | **Analyst** | Coordinator access plus **Import File**, **Add/Edit Records** (all fields), raw imports, and full audited **Exports**. | Cannot manage users, view security audit logs, delete datasets, or reset data. |

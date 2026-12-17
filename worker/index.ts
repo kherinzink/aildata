@@ -2398,11 +2398,8 @@ export default {
         return new Response(JSON.stringify({ success: true, detaineeId }), { status: 200, headers: corsHeaders });
       }
 
-      // 10. Stats: Server-side SQL Aggregations (Viewer+ — blocked for penpal)
+      // 10. Stats: Server-side SQL Aggregations (All authenticated MFA-enrolled roles — aggregate counts only, zero individual PII)
       if (path === '/api/stats' && method === 'GET') {
-        if (authUser.role === 'penpal') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Penpal accounts cannot access organization-wide statistics' }), { status: 403, headers: corsHeaders });
-        }
         const today = new Date().toISOString().split('T')[0];
         const rawAsOf = url.searchParams.get('asOf')?.trim();
         const asOf = rawAsOf && /^\d{4}-\d{2}-\d{2}$/.test(rawAsOf) && !isNaN(Date.parse(rawAsOf))

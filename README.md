@@ -125,7 +125,7 @@ aildata/
 | `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized detainees (`limit` `1..1000`); `penpal` scoped to active/former matches; coordinator+ supports custody & penpal filters |
 | `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile, correspondence history & check-in notes (`404` for `penpal` on unmatched IDs) |
 | `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`) |
-| `GET /api/stats` | Viewer+ (blocked for `penpal`) | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD`) and live row counts for all normalized relational tables |
+| `GET /api/stats` | All roles | Returns aggregate-only server-side SQL analytics (supports `?asOf=YYYY-MM-DD`, zero individual PII) and live row counts for all normalized relational tables |
 | `GET /api/records` | **Analyst** | Returns paginated raw staging snapshots (`limit` `1..500`, optional `?category=`) |
 | `PATCH /api/detainees/:id` | **Coordinator** (corr-only) / **Analyst+** | `penpal_coordinator` edits `penpal`/`penpal_user_id`/`loc_note` only; `analyst`/`admin` edit all fields |
 | `GET /api/penpals/volunteers` | **Coordinator+** | Active `penpal` user directory with caseloads, unlinked legacy names, and coverage summary |

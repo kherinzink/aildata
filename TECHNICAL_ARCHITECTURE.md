@@ -119,7 +119,7 @@ To balance historical data retention with privacy and storage efficiency:
 | `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile including `correspondence` history & `correspondenceNotes`; returns `404` for `penpal` on non-matched IDs |
 | `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`); `penpal` restricted to active matches only (`403` on former, `404` on non-matched) |
 | `PATCH /api/detainees/:id` | **Coordinator** (corr-only) / **Analyst+** | `penpal_coordinator` may update ONLY `penpal`, `penpal_user_id`, and `loc_note` (`403` on any other field); `analyst`/`admin` may edit all profile, stay, charge, legal, and correspondence fields |
-| `GET /api/stats` | Viewer+ (blocked for `penpal`) | Returns server-side SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
+| `GET /api/stats` | All roles | Returns server-side aggregate SQL analytics (supports `?asOf=YYYY-MM-DD` point-in-time cutoff; zero individual PII) and live row counts for all normalized relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `facilities`, `agencies`, `habeas`) |
 | `GET /api/analytics/options` | **Coordinator+** | Returns distinct filter dropdown values for the Advanced Analytics tab (`penpal_coordinator`, `analyst`, `admin`) |
 | `POST /api/analytics/summary` | **Coordinator+** | Computes filtered cohort summary, allowlisted cross-tab pivot, LOS percentiles, facility flows, and legal/charge/habeas breakdowns |
 | `POST /api/analytics/drilldown` | **Coordinator+** | Returns deterministically paginated detainee/detention rows for a clicked analytics slice with allowlisted full-slice sorting (`sortBy`, `sortOrder`, nulls last) |
@@ -148,7 +148,7 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | `src/views/AuthView.tsx` | Pre-auth | Pre-auth | Pre-auth | Pre-auth | Pre-auth |
 | `src/views/MyPenpalsView.tsx` | **Primary tab** | Hidden | Hidden | Hidden | Hidden |
-| `src/views/DashboardView.tsx` | Blocked (`403`) | Read-only | Read-only | Read-only | Read-only |
+| `src/views/DashboardView.tsx` | Read-only | Read-only | Read-only | Read-only | Read-only |
 | `src/views/PenpalCoordinatorView.tsx` | Blocked (`403`) | Blocked (`403`) | **Full access** | **Full access** | **Full access** |
 | `src/views/AnalyticsView.tsx` | Blocked (`403`) | Blocked (`403`) | **Full access** | **Full access** | **Full access** |
 | `src/views/SpreadsheetView.tsx` | Hidden | Read-only | **Correspondence edits only** | **Full edits** | **Full edits** |
@@ -162,12 +162,11 @@ Navigation is tab-based in `App.tsx`. UI visibility mirrors server-enforced RBAC
    - **All roles (pre-auth):** Handles email/password sign-in, TOTP 2FA / backup-code verification, 1-click Passkey sign-in, optional Google OAuth (closed to pre-invited emails only), and `/#invite=...` activation links (displaying the assigned role before setting a password).
    - Once authenticated, `App.tsx` enforces mandatory MFA enrollment across all 5 roles via `AccountSecurityModal` before any workspace view unlocks.
 2. **`src/views/MyPenpalsView.tsx` (`✉️ My Penpals`)**
-   - **`penpal` only:** The sole workspace tab shown to `penpal` accounts. Displays Active Matches, Former Matches, and All Matches tabs with search — strictly scoped server-side via `GET /api/detainees` to rows where `correspondence.penpal_user_id = currentUser.id`.
+   - **`penpal` only:** Primary landing tab shown to `penpal` accounts (alongside read-only `Dashboard`). Displays Active Matches, Former Matches, and All Matches tabs with search — strictly scoped server-side via `GET /api/detainees` to rows where `correspondence.penpal_user_id = currentUser.id`.
    - Displays full detainee/custody fields and opens `DetaineeDetailModal` (including prior correspondence history and outreach notes). Allows logging dated outreach notes (`POST /api/detainees/:id/correspondence-notes`) on **active matches only**; former matches are read-only (`403` enforced server-side).
    - **`viewer`, `penpal_coordinator`, `analyst`, `admin`:** Tab hidden.
 3. **`src/views/DashboardView.tsx` (`📈 Dashboard`)**
-   - **`viewer`, `penpal_coordinator`, `analyst`, `admin`:** Identical read-only executive view backed by `GET /api/stats` (point-in-time `asOf` date cutoff, `Current (In Custody)` / `All` toggles, penpal coverage %, world heat map, removals, intake velocity, and demographic/agency charts).
-   - **`penpal`:** Tab hidden; `GET /api/stats` and `GET /api/records/categories` return `403`.
+   - **All 5 roles (`penpal`, `viewer`, `penpal_coordinator`, `analyst`, `admin`):** Identical read-only executive view backed by aggregate-only `GET /api/stats` (point-in-time `asOf` date cutoff, `Current (In Custody)` / `All` toggles, penpal coverage %, world heat map, facility exits, intake velocity, and demographic/agency charts; zero individual detainee PII). `GET /api/records/categories` remains blocked (`403`) for `penpal`.
 4. **`src/views/PenpalCoordinatorView.tsx` (`✉️ Penpals`)**
    - **`penpal_coordinator`, `analyst`, `admin`:** Full access to all 4 sub-tabs:
      - **Roster & Matching:** Unassigned in-custody queue, assigned/unlinked/searchable volunteer filters (`PenpalVolunteerPicker`), and assignment modal with searchable, sortable, `FlatList`-virtualized volunteer selection (`PenpalVolunteerPicker`) to assign registered `penpal` user accounts or free-text names, edit `LocNote`, or end active matches (preserving disabled history).

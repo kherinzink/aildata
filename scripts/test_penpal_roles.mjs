@@ -289,8 +289,8 @@ async function main() {
   assert.equal(linkRes.json.updatedRows, 1);
 
   console.log('5. Testing Penpal Volunteer strict scoping, prior history, and active-only notes...');
-  // Blocked endpoints for penpal
-  assert.equal((await api(penpalAToken, 'GET', '/api/stats')).status, 403);
+  // Penpal CAN access aggregate Dashboard stats (/api/stats), while other endpoints stay blocked
+  assert.equal((await api(penpalAToken, 'GET', '/api/stats')).status, 200);
   assert.equal((await api(penpalAToken, 'GET', '/api/records/categories')).status, 403);
   assert.equal((await api(penpalAToken, 'GET', '/api/analytics/options')).status, 403);
   assert.equal((await api(penpalAToken, 'GET', '/api/penpals/volunteers')).status, 403);

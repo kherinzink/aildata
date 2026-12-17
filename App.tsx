@@ -188,15 +188,26 @@ export default function App() {
           contentContainerStyle={styles.tabBarScroll}
         >
           {isPenpal ? (
-            <TouchableOpacity
-              style={[styles.tab, activeTab === 'my_penpals' && styles.activeTab]}
-              onPress={() => {
-                setActiveTab('my_penpals');
-                loadData('penpal');
-              }}
-            >
-              <Text style={[styles.tabText, activeTab === 'my_penpals' && styles.activeTabText]}>✉️ My Penpals</Text>
-            </TouchableOpacity>
+            <>
+              <TouchableOpacity
+                style={[styles.tab, activeTab === 'my_penpals' && styles.activeTab]}
+                onPress={() => {
+                  setActiveTab('my_penpals');
+                  loadData('penpal');
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'my_penpals' && styles.activeTabText]}>✉️ My Penpals</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.tab, activeTab === 'dashboard' && styles.activeTab]}
+                onPress={() => {
+                  setActiveTab('dashboard');
+                  loadData('penpal');
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
+              </TouchableOpacity>
+            </>
           ) : (
             <>
               <TouchableOpacity 
@@ -276,10 +287,10 @@ export default function App() {
 
       {/* Active View Content */}
       <View style={styles.contentContainer}>
-        {isPenpal && (
+        {isPenpal && activeTab === 'my_penpals' && (
           <MyPenpalsView currentUser={currentUser} refreshKey={refreshKey} />
         )}
-        {!isPenpal && activeTab === 'dashboard' && (
+        {activeTab === 'dashboard' && (
           <DashboardView 
             refreshKey={refreshKey}
             storageMode={storageMode} 
