@@ -393,7 +393,7 @@ export async function inviteUser(email: string, role: string = 'viewer', name?: 
   return data;
 }
 
-export async function validateInvite(token: string): Promise<{ valid: boolean; email?: string; role?: string; error?: string }> {
+export async function validateInvite(token: string): Promise<{ valid: boolean; email?: string; name?: string; role?: string; error?: string }> {
   try {
     const res = await fetch(`${API_URL}/api/auth/invite/${encodeURIComponent(token)}`, { credentials: 'include' });
     const data = await res.json();
@@ -403,15 +403,29 @@ export async function validateInvite(token: string): Promise<{ valid: boolean; e
   }
 }
 
-export async function activateAccount(token: string, password: string): Promise<{ success: boolean; user: AuthUser }> {
+export async function activateAccount(token: string, password: string, name?: string): Promise<{ success: boolean; user: AuthUser }> {
   const res = await fetch(`${API_URL}/api/auth/activate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ token, password })
+    body: JSON.stringify({ token, password, ...(name?.trim() ? { name: name.trim() } : {}) })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to activate account');
+  if (data.user) {
+    cachedSessionUser = data.user as AuthUser;
+  }
+  return data;
+}
+
+export async function updateMyDisplayName(name: string): Promise<{ success: boolean; user: AuthUser; syncedActiveMatches: number }> {
+  const res = await apiFetch(`${API_URL}/api/auth/profile`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name.trim() })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update display name');
   if (data.user) {
     cachedSessionUser = data.user as AuthUser;
   }
@@ -621,6 +635,20 @@ export async function verifyStepUp(password: string): Promise<{ success: boolean
     cachedSessionUser = { ...cachedSessionUser, stepUpVerifiedAt: data.stepUpVerifiedAt };
   }
   return data;
+}
+
+export async function updateUserDisplayName(
+  userId: string,
+  name: string
+): Promise<{ id: string; email: string; name: string; syncedActiveMatches: number }> {
+  const res = await apiFetch(`${API_URL}/api/admin/users/${encodeURIComponent(userId)}/name`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name.trim() })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update display name');
+  return { ...data.user, syncedActiveMatches: Number(data.syncedActiveMatches || 0) };
 }
 
 export async function updateUserRole(userId: string, role: UserRole): Promise<{ id: string; email: string; role: string }> {

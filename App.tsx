@@ -162,10 +162,10 @@ export default function App() {
               style={[styles.userBadge, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}
               onPress={() => setShowSecurityModal(true)}
               accessibilityRole="button"
-              accessibilityLabel="Account Security Settings"
+              accessibilityLabel="Account & Security Settings"
             >
               <Text style={[styles.userText, { color: roleStyle.text }]} numberOfLines={1}>
-                🔐 {currentUser.email} • {formatRoleLabel(role)}
+                👤 {currentUser.name || currentUser.email} • {formatRoleLabel(role)}
               </Text>
             </TouchableOpacity>
           )}
@@ -298,7 +298,10 @@ export default function App() {
           <AdminView 
             currentUser={currentUser}
             storageMode={storageMode}
-            onDataChanged={loadData}
+            onDataChanged={async () => {
+              await hydrateSession();
+              await loadData();
+            }}
             onForceRelogin={handleLogout}
           />
         )}
@@ -318,7 +321,10 @@ export default function App() {
         visible={showSecurityModal}
         user={currentUser}
         onClose={() => setShowSecurityModal(false)}
-        onSecurityChanged={hydrateSession}
+        onSecurityChanged={async () => {
+          await hydrateSession();
+          setRefreshKey(prev => prev + 1);
+        }}
       />
     </SafeAreaView>
   );

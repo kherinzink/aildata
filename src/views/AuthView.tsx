@@ -23,6 +23,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
   // Invite Flow State
   const [inviteToken, setInviteToken] = useState<string | null>(null);
   const [inviteEmail, setInviteEmail] = useState<string | null>(null);
+  const [inviteName, setInviteName] = useState<string>('');
   const [inviteRole, setInviteRole] = useState<string | null>(null);
   const [inviteError, setInviteError] = useState<string | null>(null);
 
@@ -80,6 +81,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           setGoogleEnabled(setupRes.googleEnabled);
           if (inviteRes.valid && inviteRes.email) {
             setInviteEmail(inviteRes.email);
+            setInviteName(inviteRes.name && inviteRes.name !== inviteRes.email ? inviteRes.name : '');
             setInviteRole(inviteRes.role || 'viewer');
           } else {
             setInviteError(inviteRes.error || 'Invitation link is invalid or expired.');
@@ -130,7 +132,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
 
     setLoading(true);
     try {
-      await activateAccount(inviteToken, password);
+      await activateAccount(inviteToken, password, inviteName.trim() || undefined);
       if (typeof window !== 'undefined' && window.history) {
         window.history.replaceState({}, document.title, window.location.pathname);
       }
@@ -263,6 +265,16 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           </View>
 
           {error && <Text style={styles.errorText}>{error}</Text>}
+
+          <Text style={styles.label}>Your Display Name (Friendly Name)</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="e.g., Jane D. (shown in rosters & notes)"
+            placeholderTextColor="#888"
+            value={inviteName}
+            onChangeText={setInviteName}
+            maxLength={80}
+          />
 
           <Text style={styles.label}>Choose Your Password</Text>
           <TextInput

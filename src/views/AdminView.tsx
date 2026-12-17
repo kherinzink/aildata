@@ -25,6 +25,7 @@ import {
   getSpreadsheetCategories,
   CategoryBreakdown,
   deleteCategoryRecords,
+  updateUserDisplayName,
   updateUserRole,
   updateUserStatus,
   unlockUserAccount,
@@ -59,6 +60,8 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'USER_REGISTERED',
       'USER_INVITED',
       'USER_ACTIVATED',
+      'USER_DISPLAY_NAME_UPDATED',
+      'ADMIN_USER_DISPLAY_NAME_UPDATED',
       'ROLE_CHANGED',
       'STATUS_CHANGED',
       'INVITE_RESET',
@@ -185,6 +188,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const [resetModalUser, setResetModalUser] = useState<AdminUser | null>(null);
   const [newPassword, setNewPassword] = useState<string>('');
   const [resetLoading, setResetLoading] = useState<boolean>(false);
+
+  // State: Edit Display Name Modal
+  const [editNameModalUser, setEditNameModalUser] = useState<AdminUser | null>(null);
+  const [editDisplayNameDraft, setEditDisplayNameDraft] = useState<string>('');
+  const [editNameLoading, setEditNameLoading] = useState<boolean>(false);
 
   // State: Retention & DB Maintenance
   const [purgeLoading, setPurgeLoading] = useState<boolean>(false);
@@ -422,6 +430,35 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     setAuditCurrentPage(1);
     loadAuditLogs(1, auditPageSize, auditActionFilter, true);
   }, [auditActionFilter, auditPageSize]);
+
+  const handleSaveUserDisplayName = async () => {
+    if (!editNameModalUser) return;
+    const trimmed = editDisplayNameDraft.trim();
+    if (!trimmed) {
+      setErrorMessage('Display name cannot be empty.');
+      return;
+    }
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setEditNameLoading(true);
+    try {
+      const res = await updateUserDisplayName(editNameModalUser.id, trimmed);
+      setUsers(prev => prev.map(u => (u.id === editNameModalUser.id ? { ...u, name: res.name } : u)));
+      const syncNote =
+        res.syncedActiveMatches > 0
+          ? ` Synced ${res.syncedActiveMatches} active penpal match${res.syncedActiveMatches === 1 ? '' : 'es'}.`
+          : '';
+      setSuccessMessage(`Updated display name for ${editNameModalUser.email} to "${res.name}".${syncNote}`);
+      setEditNameModalUser(null);
+      setEditDisplayNameDraft('');
+      loadAuditLogs(auditCurrentPage, auditPageSize, auditActionFilter, true);
+      onDataChanged?.();
+    } catch (e: any) {
+      setErrorMessage(e.message || 'Failed to update display name.');
+    } finally {
+      setEditNameLoading(false);
+    }
+  };
 
   const handleRefresh = () => {
     setRefreshing(true);
@@ -1044,7 +1081,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           <View style={styles.searchContainer}>
             <TextInput
               style={styles.searchInput}
-              placeholder="🔍 Search users by email..."
+              placeholder="🔍 Search users by name or email..."
               placeholderTextColor="#94a3b8"
               value={searchQuery}
               onChangeText={setSearchQuery}
@@ -1244,6 +1281,17 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                             </Text>
                           </TouchableOpacity>
                         )}
+
+                        {/* Edit Display Name Modal Trigger */}
+                        <TouchableOpacity
+                          style={styles.actionBtn}
+                          onPress={() => {
+                            setEditNameModalUser(user);
+                            setEditDisplayNameDraft(user.name && user.name !== user.email ? user.name : '');
+                          }}
+                        >
+                          <Text style={styles.actionBtnText}>✏️ Edit Name</Text>
+                        </TouchableOpacity>
 
                         {/* Re-issue Link / Reset */}
                         <TouchableOpacity
@@ -1934,6 +1982,64 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   <ActivityIndicator color="#fff" size="small" />
                 ) : (
                   <Text style={styles.primaryButtonText}>Confirm & Continue</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Edit User Display Name */}
+      <Modal
+        visible={editNameModalUser !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!editNameLoading) setEditNameModalUser(null);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>✏️ Edit Display Name</Text>
+            <Text style={styles.modalSubtitle}>
+              Set a friendly display name for <Text style={{ fontWeight: '700' }}>{editNameModalUser?.email}</Text>.
+              {editNameModalUser && Number(editNameModalUser.active_penpal_matches || 0) > 0
+                ? ` This will also update ${editNameModalUser.active_penpal_matches} active linked penpal match(es).`
+                : ' Plain-text penpal names matching this display name will auto-link during future imports & merges.'}
+            </Text>
+
+            <Text style={styles.inputLabel}>Friendly Display Name</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="e.g., Jane D."
+              placeholderTextColor="#94a3b8"
+              value={editDisplayNameDraft}
+              onChangeText={setEditDisplayNameDraft}
+              maxLength={80}
+              autoFocus
+            />
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelButton}
+                onPress={() => setEditNameModalUser(null)}
+                disabled={editNameLoading}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.primaryButton,
+                  (editNameLoading || !editDisplayNameDraft.trim()) && styles.disabledButton,
+                ]}
+                onPress={handleSaveUserDisplayName}
+                disabled={editNameLoading || !editDisplayNameDraft.trim()}
+              >
+                {editNameLoading ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Save Name</Text>
                 )}
               </TouchableOpacity>
             </View>

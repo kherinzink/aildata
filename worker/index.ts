@@ -1,6 +1,12 @@
 import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
 import { runRetentionJob } from './src/retention';
-import { analyzeSpreadsheetRows, commitCuratedIngestion, resolveValidPenpalUsers } from './src/deduplicator';
+import {
+  analyzeSpreadsheetRows,
+  commitCuratedIngestion,
+  resolveValidPenpalUsers,
+  buildActivePenpalNameLookup,
+  matchActivePenpalByName,
+} from './src/deduplicator';
 import { recordAuditLog } from './src/auditLogger';
 import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
 import {
@@ -254,6 +260,33 @@ function canAccessAnalytics(role: string): boolean {
 
 const PENPAL_COORDINATOR_EDITABLE_FIELDS = new Set(['penpal', 'penpal_user_id', 'loc_note']);
 
+function sanitizeAndValidateDisplayName(raw: unknown): { value?: string; error?: string } {
+  if (typeof raw !== 'string') {
+    return { error: 'Display name must be a string' };
+  }
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    return { error: 'Display name cannot be empty' };
+  }
+  if (cleaned.length > 80) {
+    return { error: 'Display name must be 80 characters or fewer' };
+  }
+  if (/^[=+@]/.test(cleaned)) {
+    return { error: 'Display name cannot start with =, +, or @' };
+  }
+  return { value: cleaned };
+}
+
+async function syncActivePenpalDisplayName(db: D1Database, userId: string, nextDisplayName: string): Promise<number> {
+  const res = await db.prepare(
+    'UPDATE correspondence SET penpal = ? WHERE penpal_user_id = ? AND COALESCE(is_active, 1) = 1'
+  ).bind(nextDisplayName, userId).run();
+  return Number(res.meta?.changes ?? 0);
+}
+
 // Shared SQL predicate for a detention stay that is currently active (in custody) as of a YYYY-MM-DD date.
 // Expects 2 bound parameters: (asOfDate, asOfDate) referencing table alias `dt`.
 const ACTIVE_CUSTODY_DETENTION_SQL = `(
@@ -454,7 +487,14 @@ export default {
         }
 
         const cleanEmail = email.toLowerCase().trim();
-        const displayName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : cleanEmail;
+        let displayName = cleanEmail;
+        if (typeof name === 'string' && name.trim()) {
+          const validated = sanitizeAndValidateDisplayName(name);
+          if (validated.error) {
+            return new Response(JSON.stringify({ error: validated.error }), { status: 400, headers: corsHeaders });
+          }
+          displayName = validated.value!;
+        }
         const assignedRole = isValidRole(role) ? role : 'viewer';
         if (assignedRole === 'admin') {
           const stepUpErr = requireStepUpResponse(caller, corsHeaders);
@@ -507,7 +547,7 @@ export default {
 
         const tokenHash = await sha256Hex(rawToken);
         const invitedUser: any = await env.DB.prepare(
-          'SELECT email, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
+          'SELECT email, name, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
         ).bind(tokenHash).first();
 
         if (!invitedUser) {
@@ -523,13 +563,13 @@ export default {
           return new Response(JSON.stringify({ valid: false, error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
-        return new Response(JSON.stringify({ valid: true, email: invitedUser.email, role: invitedUser.role }), { status: 200, headers: corsHeaders });
+        return new Response(JSON.stringify({ valid: true, email: invitedUser.email, name: invitedUser.name || '', role: invitedUser.role }), { status: 200, headers: corsHeaders });
       }
 
-      // 5. Auth: Activate Account (Public - invited user sets their password and receives HttpOnly session)
+      // 5. Auth: Activate Account (Public - invited user sets their display name & password and receives HttpOnly session)
       if (path === '/api/auth/activate' && method === 'POST') {
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
-        const { token, password } = body || {};
+        const { token, password, name } = body || {};
 
         if (typeof token !== 'string' || !token.trim() || typeof password !== 'string' || !password) {
           return new Response(JSON.stringify({ error: 'Token and password are required' }), { status: 400, headers: corsHeaders });
@@ -538,9 +578,18 @@ export default {
           return new Response(JSON.stringify({ error: 'Password must be at least 8 characters' }), { status: 400, headers: corsHeaders });
         }
 
+        let validatedDisplayName: string | null = null;
+        if (typeof name === 'string' && name.trim()) {
+          const validated = sanitizeAndValidateDisplayName(name);
+          if (validated.error) {
+            return new Response(JSON.stringify({ error: validated.error }), { status: 400, headers: corsHeaders });
+          }
+          validatedDisplayName = validated.value!;
+        }
+
         const tokenHash = await sha256Hex(token.trim());
         const invitedUser: any = await env.DB.prepare(
-          'SELECT id, email, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
+          'SELECT id, email, name, role, status, inviteExpiresAt FROM user WHERE inviteToken = ?'
         ).bind(tokenHash).first();
 
         if (!invitedUser) {
@@ -564,13 +613,14 @@ export default {
           return new Response(JSON.stringify({ error: 'This invitation link has expired' }), { status: 410, headers: corsHeaders });
         }
 
+        const finalDisplayName = validatedDisplayName || invitedUser.name || invitedUser.email;
         const nowMs = Date.now();
         // Atomically consume the invite token ONLY if the account is still not suspended
         const consumeRes = await env.DB.prepare(
           `UPDATE user
-           SET inviteToken = NULL, inviteExpiresAt = NULL, emailVerified = 1, lastLogin = ?, updatedAt = ?
+           SET name = ?, inviteToken = NULL, inviteExpiresAt = NULL, emailVerified = 1, lastLogin = ?, updatedAt = ?
            WHERE id = ? AND inviteToken = ? AND COALESCE(status, 'active') != 'suspended'`
-        ).bind(nowMs, nowMs, invitedUser.id, tokenHash).run();
+        ).bind(finalDisplayName, nowMs, nowMs, invitedUser.id, tokenHash).run();
 
         if ((consumeRes.meta?.changes ?? 0) === 0) {
           return new Response(JSON.stringify({ error: 'Invitation is no longer valid or account has been suspended' }), { status: 403, headers: corsHeaders });
@@ -599,7 +649,17 @@ export default {
         }
 
         await env.DB.batch(activationBatch);
-        await recordAuditLog(env.DB, { id: invitedUser.id, email: invitedUser.email }, 'USER_ACTIVATED', invitedUser.id, null, request);
+        const syncedActiveMatches = validatedDisplayName
+          ? await syncActivePenpalDisplayName(env.DB, invitedUser.id, finalDisplayName)
+          : 0;
+        await recordAuditLog(
+          env.DB,
+          { id: invitedUser.id, email: invitedUser.email },
+          'USER_ACTIVATED',
+          invitedUser.id,
+          { name: finalDisplayName, ...(syncedActiveMatches > 0 ? { syncedActiveMatches } : {}) },
+          request
+        );
 
         const auth = createAuth(env, request);
         const signInResp = await auth.api.signInEmail({
@@ -613,18 +673,19 @@ export default {
         return new Response(
           JSON.stringify({
             success: true,
-            user: { id: invitedUser.id, email: invitedUser.email, role: invitedUser.role, status: 'active' }
+            user: { id: invitedUser.id, email: invitedUser.email, name: finalDisplayName, role: invitedUser.role, status: 'active' }
           }),
           { status: 200, headers: responseHeaders }
         );
       }
 
       // 5b. Better Auth Catch-All Handler (/api/auth/sign-in/*, /two-factor/*, /passkey/*, /callback/google, /sign-out, /list-sessions, etc.)
-      // Excludes our custom authenticated endpoints POST /api/auth/invite and POST /api/auth/step-up which are handled below.
+      // Excludes our custom authenticated endpoints POST /api/auth/invite, POST /api/auth/step-up, and PATCH/PUT /api/auth/profile which are handled below.
       if (
         path.startsWith('/api/auth/') &&
         !(path === '/api/auth/invite' && method === 'POST') &&
-        !(path === '/api/auth/step-up' && method === 'POST')
+        !(path === '/api/auth/step-up' && method === 'POST') &&
+        !(path === '/api/auth/profile' && (method === 'PATCH' || method === 'PUT'))
       ) {
         const isEmailSignIn = method === 'POST' && path === '/api/auth/sign-in/email';
         const isTwoFactorVerify =
@@ -756,6 +817,44 @@ export default {
         );
       }
 
+      // 5c. Self-Service Profile: Update Own Display Name (All authenticated MFA-enrolled roles)
+      // Syncs only the caller's own already-linked active correspondence rows (never auto-claims unlinked rows).
+      if (path === '/api/auth/profile' && (method === 'PATCH' || method === 'PUT')) {
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const validated = sanitizeAndValidateDisplayName(body?.name);
+        if (validated.error) {
+          return new Response(JSON.stringify({ error: validated.error }), { status: 400, headers: corsHeaders });
+        }
+
+        const nextName = validated.value!;
+        const previousName = authUser.name || authUser.email;
+        const nowMs = Date.now();
+
+        await env.DB.prepare('UPDATE user SET name = ?, updatedAt = ? WHERE id = ?')
+          .bind(nextName, nowMs, authUser.id)
+          .run();
+
+        const syncedActiveMatches = await syncActivePenpalDisplayName(env.DB, authUser.id, nextName);
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'USER_DISPLAY_NAME_UPDATED',
+          authUser.id,
+          { field: 'name', before: previousName, after: nextName, selfUpdate: true, syncedActiveMatches },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            user: formatClientAuthUser({ ...authUser, name: nextName }),
+            syncedActiveMatches
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
       // 6. Auth: Invite / Pre-Authorize Team Member (Admin only)
       // Pre-creates the user in D1 so they can EITHER sign in with Google immediately OR set a password via /#invite=...
       if (path === '/api/auth/invite' && method === 'POST') {
@@ -776,7 +875,14 @@ export default {
           if (stepUpErr) return stepUpErr;
         }
         const cleanEmail = email.toLowerCase().trim();
-        const displayName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 120) : cleanEmail;
+        let displayName = cleanEmail;
+        if (typeof name === 'string' && name.trim()) {
+          const validated = sanitizeAndValidateDisplayName(name);
+          if (validated.error) {
+            return new Response(JSON.stringify({ error: validated.error }), { status: 400, headers: corsHeaders });
+          }
+          displayName = validated.value!;
+        }
 
         const existing: any = await env.DB.prepare(
           `SELECT u.id, (SELECT COUNT(*) FROM account a WHERE a.userId = u.id) as accountCount
@@ -951,6 +1057,52 @@ export default {
           offset,
           availableActions
         }), { status: 200, headers: corsHeaders });
+      }
+
+      // 6b0. Admin: Update Any User's Display Name (syncs already-linked active penpal matches)
+      if (path.startsWith('/api/admin/users/') && path.endsWith('/name') && (method === 'PATCH' || method === 'PUT')) {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        const userId = decodeURIComponent(path.split('/api/admin/users/')[1].replace(/\/name$/, ''));
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const validated = sanitizeAndValidateDisplayName(body?.name);
+        if (validated.error) {
+          return new Response(JSON.stringify({ error: validated.error }), { status: 400, headers: corsHeaders });
+        }
+
+        const targetUser: any = await env.DB.prepare('SELECT id, email, name, role, status FROM user WHERE id = ?').bind(userId).first();
+        if (!targetUser) {
+          return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        const nextName = validated.value!;
+        const previousName = targetUser.name || targetUser.email;
+
+        await env.DB.prepare('UPDATE user SET name = ?, updatedAt = ? WHERE id = ?')
+          .bind(nextName, Date.now(), userId)
+          .run();
+
+        const syncedActiveMatches = await syncActivePenpalDisplayName(env.DB, userId, nextName);
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'ADMIN_USER_DISPLAY_NAME_UPDATED',
+          userId,
+          { email: targetUser.email, field: 'name', before: previousName, after: nextName, syncedActiveMatches },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            user: { id: userId, email: targetUser.email, name: nextName },
+            syncedActiveMatches
+          }),
+          { status: 200, headers: corsHeaders }
+        );
       }
 
       // 6b. Admin: Update User Role (Promote / Demote)
@@ -2859,6 +3011,7 @@ export default {
           skippedRows: result.skippedRows,
           manualOverrideRecordsCount: result.manualOverrideRecordsCount,
           manualOverrideFieldsCount: result.manualOverrideFieldsCount,
+          ...(result.autoLinkedPenpalMatches > 0 ? { autoLinkedPenpalMatches: result.autoLinkedPenpalMatches } : {})
         }, request);
 
         // Emit per-record immutable audit trail for every record manually overridden during import
@@ -2981,7 +3134,7 @@ export default {
 
         const statements: D1PreparedStatement[] = [];
 
-        // Validate any explicitly linked penpal_user_id accounts before writing
+        // Validate any explicitly linked penpal_user_id accounts & prepare active display-name auto-matcher
         let validBatchPenpals: Map<string, { id: string; displayName: string }>;
         try {
           validBatchPenpals = await resolveValidPenpalUsers(
@@ -2994,6 +3147,8 @@ export default {
           }
           throw err;
         }
+        const batchPenpalNameLookup = await buildActivePenpalNameLookup(env.DB);
+        let batchAutoLinkedPenpalMatches = 0;
 
         for (let idx = 0; idx < normalizedRows.length; idx++) {
           const dynamicId = `rec_${crypto.randomUUID()}`;
@@ -3076,11 +3231,23 @@ export default {
             );
           }
 
-          // Insert correspondence if present
+          // Insert correspondence if present (auto-matching plain-text penpal name to unambiguous active penpal account)
           const rawBatchPenpalUid = normalized.correspondence.penpal_user_id?.trim() || '';
           const validBatchPenpal = rawBatchPenpalUid ? validBatchPenpals.get(rawBatchPenpalUid) : undefined;
-          const resolvedBatchPenpalName = validBatchPenpal ? validBatchPenpal.displayName : (normalized.correspondence.penpal || null);
-          const resolvedBatchPenpalUserId = validBatchPenpal ? validBatchPenpal.id : null;
+          const autoMatchedBatchPenpal = !validBatchPenpal && normalized.correspondence.penpal
+            ? matchActivePenpalByName(batchPenpalNameLookup, normalized.correspondence.penpal)
+            : null;
+          if (autoMatchedBatchPenpal) batchAutoLinkedPenpalMatches++;
+          const resolvedBatchPenpalName = validBatchPenpal
+            ? validBatchPenpal.displayName
+            : autoMatchedBatchPenpal
+            ? autoMatchedBatchPenpal.displayName
+            : (normalized.correspondence.penpal || null);
+          const resolvedBatchPenpalUserId = validBatchPenpal
+            ? validBatchPenpal.id
+            : autoMatchedBatchPenpal
+            ? autoMatchedBatchPenpal.id
+            : null;
           if (resolvedBatchPenpalName || resolvedBatchPenpalUserId || normalized.correspondence.loc_note) {
             statements.push(
               env.DB.prepare(
@@ -3102,7 +3269,18 @@ export default {
           await env.DB.batch(chunk);
         }
 
-        await recordAuditLog(env.DB, authUser, 'BATCH_INGESTION', null, { category, rowCount: rows.length }, request);
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'BATCH_INGESTION',
+          null,
+          {
+            category,
+            rowCount: rows.length,
+            ...(batchAutoLinkedPenpalMatches > 0 ? { autoLinkedPenpalMatches: batchAutoLinkedPenpalMatches } : {})
+          },
+          request
+        );
 
         return new Response(JSON.stringify({ success: true, count: rows.length }), { status: 200, headers: corsHeaders });
       }

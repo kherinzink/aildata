@@ -149,6 +149,7 @@ export interface IngestionCommitResult {
   manualOverrideRecordsCount: number;
   manualOverrideFieldsCount: number;
   appliedOverrides: ImportManualOverrideAudit[];
+  autoLinkedPenpalMatches: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -977,6 +978,57 @@ function applyCuratedOverrides(
 // Curated Ingestion Commit Pipeline
 // ---------------------------------------------------------------------------
 
+export type ActivePenpalNameLookup = Map<string, { id: string; displayName: string } | 'AMBIGUOUS'>;
+
+export function normalizePenpalLookupKey(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export async function buildActivePenpalNameLookup(db: D1Database): Promise<ActivePenpalNameLookup> {
+  const lookup: ActivePenpalNameLookup = new Map();
+  const { results } = await db
+    .prepare(
+      `SELECT id, name, email FROM user WHERE role = 'penpal' AND COALESCE(status, 'active') = 'active'`
+    )
+    .all<{ id: string; name: string | null; email: string }>();
+
+  const registerKey = (key: string, entry: { id: string; displayName: string }) => {
+    if (!key) return;
+    const existing = lookup.get(key);
+    if (!existing) {
+      lookup.set(key, entry);
+    } else if (existing !== 'AMBIGUOUS' && existing.id !== entry.id) {
+      lookup.set(key, 'AMBIGUOUS');
+    }
+  };
+
+  for (const u of results || []) {
+    if (!u?.id) continue;
+    const displayName = u.name && u.name.trim() ? u.name.trim() : u.email;
+    const entry = { id: u.id, displayName };
+    registerKey(normalizePenpalLookupKey(u.name), entry);
+    registerKey(normalizePenpalLookupKey(u.email), entry);
+  }
+
+  return lookup;
+}
+
+export function matchActivePenpalByName(
+  lookup: ActivePenpalNameLookup,
+  rawName?: string | null
+): { id: string; displayName: string } | null {
+  const key = normalizePenpalLookupKey(rawName);
+  if (!key) return null;
+  const hit = lookup.get(key);
+  if (!hit || hit === 'AMBIGUOUS') return null;
+  return hit;
+}
+
 export async function resolveValidPenpalUsers(
   db: D1Database,
   rawIds: Array<string | null | undefined>
@@ -1213,15 +1265,28 @@ export async function commitCuratedIngestion(
     const uid = preparedDecisions[i]?.normalized?.correspondence?.penpal_user_id;
     if (uid && uid.trim()) requestedPenpalUserIds.push(uid.trim());
   }
-  const validPenpalUsers = await resolveValidPenpalUsers(db, requestedPenpalUserIds);
+  const [validPenpalUsers, activePenpalNameLookup] = await Promise.all([
+    resolveValidPenpalUsers(db, requestedPenpalUserIds),
+    buildActivePenpalNameLookup(db),
+  ]);
+
+  let autoLinkedPenpalMatches = 0;
 
   const resolveCorrespondencePenpal = (corr?: { penpal?: string; penpal_user_id?: string }) => {
     const rawUid = corr?.penpal_user_id?.trim() || '';
     if (rawUid) {
       const valid = validPenpalUsers.get(rawUid)!;
-      return { penpal: valid.displayName, penpalUserId: valid.id };
+      return { penpal: valid.displayName, penpalUserId: valid.id, autoLinked: false };
     }
-    return { penpal: corr?.penpal || null, penpalUserId: null };
+    const plainName = corr?.penpal?.trim() || '';
+    if (plainName) {
+      const matched = matchActivePenpalByName(activePenpalNameLookup, plainName);
+      if (matched) {
+        return { penpal: matched.displayName, penpalUserId: matched.id, autoLinked: true };
+      }
+      return { penpal: plainName, penpalUserId: null, autoLinked: false };
+    }
+    return { penpal: null, penpalUserId: null, autoLinked: false };
   };
 
   const existingCorrByDetainee = new Map<
@@ -1440,6 +1505,7 @@ export async function commitCuratedIngestion(
       }
 
       const batchCorr = resolveCorrespondencePenpal(normalized.correspondence);
+      if (batchCorr.autoLinked) autoLinkedPenpalMatches++;
       if (batchCorr.penpal || batchCorr.penpalUserId || normalized.correspondence?.loc_note) {
         statements.push(
           db.prepare(`
@@ -1537,6 +1603,7 @@ export async function commitCuratedIngestion(
 
     // Insert correspondence
     const cleanCorr = resolveCorrespondencePenpal(normalized.correspondence);
+    if (cleanCorr.autoLinked) autoLinkedPenpalMatches++;
     if (cleanCorr.penpal || cleanCorr.penpalUserId || normalized.correspondence?.loc_note) {
       statements.push(
         db.prepare('INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
@@ -1648,6 +1715,7 @@ export async function commitCuratedIngestion(
       }
 
       const createCorr = resolveCorrespondencePenpal(normalized.correspondence);
+      if (createCorr.autoLinked) autoLinkedPenpalMatches++;
       if (createCorr.penpal || createCorr.penpalUserId || normalized.correspondence?.loc_note) {
         statements.push(
           db.prepare('INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at) VALUES (?, ?, ?, ?, 1, CURRENT_TIMESTAMP)').bind(
@@ -1829,10 +1897,34 @@ export async function commitCuratedIngestion(
       const penpalOverridden = overriddenFields.has('penpal');
       const locNoteOverridden = overriddenFields.has('loc_note');
       const mergeCorr = resolveCorrespondencePenpal(normalized.correspondence);
-      if (penpalOverridden || locNoteOverridden || mergeCorr.penpal || mergeCorr.penpalUserId || normalized.correspondence?.loc_note) {
-        const existingCorr = existingCorrByDetainee.get(targetDetaineeId);
-        const incomingPenpal = mergeCorr.penpal;
-        const incomingPenpalUserId = mergeCorr.penpalUserId;
+      const existingCorr = existingCorrByDetainee.get(targetDetaineeId);
+      // On merge, if existing active correspondence is an unlinked plain-text penpal and no new penpal/clear override was supplied,
+      // also auto-link it if an unambiguous active penpal account matches its display name.
+      let upgradedExistingMatch: { id: string; displayName: string } | null = null;
+      if (
+        !penpalOverridden &&
+        !mergeCorr.penpal &&
+        !mergeCorr.penpalUserId &&
+        existingCorr &&
+        !existingCorr.penpal_user_id &&
+        existingCorr.penpal
+      ) {
+        upgradedExistingMatch = matchActivePenpalByName(activePenpalNameLookup, existingCorr.penpal);
+      }
+
+      if (
+        penpalOverridden ||
+        locNoteOverridden ||
+        mergeCorr.penpal ||
+        mergeCorr.penpalUserId ||
+        upgradedExistingMatch ||
+        normalized.correspondence?.loc_note
+      ) {
+        if (mergeCorr.autoLinked || upgradedExistingMatch) {
+          autoLinkedPenpalMatches++;
+        }
+        const incomingPenpal = mergeCorr.penpal ?? upgradedExistingMatch?.displayName ?? null;
+        const incomingPenpalUserId = mergeCorr.penpalUserId ?? upgradedExistingMatch?.id ?? null;
         const incomingLocNote = normalized.correspondence?.loc_note || null;
         const oldPenpal = existingCorr?.penpal?.trim() ? existingCorr.penpal.trim() : null;
         const oldPenpalUserId = existingCorr?.penpal_user_id?.trim() ? existingCorr.penpal_user_id.trim() : null;
@@ -1882,6 +1974,14 @@ export async function commitCuratedIngestion(
               existingCorr.id
             )
           );
+          if (incomingPenpalUserId && !existingCorr.penpal_user_id) {
+            existingCorrByDetainee.set(targetDetaineeId, {
+              ...existingCorr,
+              penpal: incomingPenpal ?? existingCorr.penpal,
+              penpal_user_id: incomingPenpalUserId,
+              loc_note: resolvedLocNote
+            });
+          }
         } else if (incomingPenpal !== null || incomingPenpalUserId !== null || incomingLocNote !== null) {
           statements.push(
             db.prepare(
@@ -1918,5 +2018,6 @@ export async function commitCuratedIngestion(
     manualOverrideRecordsCount: appliedOverrides.length,
     manualOverrideFieldsCount,
     appliedOverrides,
+    autoLinkedPenpalMatches,
   };
 }
