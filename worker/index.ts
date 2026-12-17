@@ -985,6 +985,137 @@ export default {
         return new Response(JSON.stringify({ users: mapped }), { status: 200, headers: corsHeaders });
       }
 
+      // 6a2. Admin: List Active Sessions Across Users (or for a single ?userId=...) — NEVER exposes session tokens
+      if (path === '/api/admin/sessions' && method === 'GET') {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        const nowMs = Date.now();
+        const filterUserId = url.searchParams.get('userId')?.trim() || '';
+        const params: any[] = [nowMs];
+        let whereClause = 'WHERE s.expiresAt > ?';
+        if (filterUserId) {
+          whereClause += ' AND s.userId = ?';
+          params.push(filterUserId);
+        }
+
+        const { results } = await env.DB.prepare(`
+          SELECT
+            s.id,
+            s.userId,
+            s.ipAddress,
+            s.userAgent,
+            s.createdAt,
+            s.updatedAt,
+            s.expiresAt,
+            s.stepUpVerifiedAt,
+            u.name as userName,
+            u.email as userEmail,
+            u.role as userRole,
+            COALESCE(u.status, 'active') as userStatus
+          FROM session s
+          INNER JOIN user u ON u.id = s.userId
+          ${whereClause}
+          ORDER BY s.updatedAt DESC, s.createdAt DESC
+          LIMIT 500;
+        `).bind(...params).all();
+
+        const sessions = (results || []).map((s: any) => ({
+          id: s.id,
+          userId: s.userId,
+          userName: s.userName || s.userEmail,
+          userEmail: s.userEmail,
+          userRole: s.userRole || 'viewer',
+          userStatus: s.userStatus || 'active',
+          ipAddress: s.ipAddress || null,
+          userAgent: s.userAgent || null,
+          createdAt: s.createdAt ? new Date(Number(s.createdAt)).toISOString() : null,
+          updatedAt: s.updatedAt ? new Date(Number(s.updatedAt)).toISOString() : null,
+          expiresAt: s.expiresAt ? new Date(Number(s.expiresAt)).toISOString() : null,
+          stepUpVerifiedAt: s.stepUpVerifiedAt ? new Date(Number(s.stepUpVerifiedAt)).toISOString() : null,
+          isCurrentSession: s.id === authUser.sessionId
+        }));
+
+        return new Response(JSON.stringify({ sessions }), { status: 200, headers: corsHeaders });
+      }
+
+      // 6a3. Admin: Terminate One or More Selected Active Sessions (Step-Up required if targeting any admin session)
+      if (path === '/api/admin/sessions/terminate' && method === 'POST') {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const rawIds: unknown[] = Array.isArray(body?.sessionIds) ? body.sessionIds : [];
+        const sessionIds = Array.from(
+          new Set(
+            rawIds
+              .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+              .map(v => v.trim())
+          )
+        );
+
+        if (sessionIds.length === 0) {
+          return new Response(JSON.stringify({ error: 'Select at least one session to terminate.' }), { status: 400, headers: corsHeaders });
+        }
+        if (sessionIds.length > 100) {
+          return new Response(JSON.stringify({ error: 'Cannot terminate more than 100 sessions in a single request.' }), { status: 400, headers: corsHeaders });
+        }
+
+        const placeholders = sessionIds.map(() => '?').join(', ');
+        const matchedRes = await env.DB.prepare(`
+          SELECT s.id, s.userId, s.ipAddress, u.email as userEmail, u.role as userRole
+          FROM session s
+          LEFT JOIN user u ON u.id = s.userId
+          WHERE s.id IN (${placeholders})
+        `).bind(...sessionIds).all<{ id: string; userId: string; ipAddress: string | null; userEmail: string | null; userRole: string | null }>();
+
+        const matched = matchedRes.results || [];
+        if (matched.length === 0) {
+          return new Response(JSON.stringify({ success: true, terminatedCount: 0, terminatedOwnCurrentSession: false }), { status: 200, headers: corsHeaders });
+        }
+
+        const targetsAdmin = matched.some(m => m.userRole === 'admin');
+        if (targetsAdmin) {
+          const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
+          if (stepUpErr) return stepUpErr;
+        }
+
+        const matchedIds = matched.map(m => m.id);
+        const delPlaceholders = matchedIds.map(() => '?').join(', ');
+        const delRes = await env.DB.prepare(`DELETE FROM session WHERE id IN (${delPlaceholders})`)
+          .bind(...matchedIds)
+          .run();
+
+        const terminatedCount = Number(delRes.meta?.changes ?? matchedIds.length);
+        const terminatedOwnCurrentSession = matchedIds.includes(authUser.sessionId);
+        const targetUsers = Array.from(new Set(matched.map(m => m.userEmail || m.userId)));
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'ADMIN_SESSIONS_TERMINATED',
+          targetUsers.length === 1 ? matched[0].userId : null,
+          {
+            terminatedCount,
+            sessionIds: matchedIds,
+            targetUsers,
+            terminatedOwnCurrentSession
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            terminatedCount,
+            terminatedOwnCurrentSession
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
       // 6h2. Admin: Paginated Normalized Relational Entity Inspector (Repeats, Counts & Rows — Admin strictly required)
       if (path.startsWith('/api/admin/entities/') && method === 'GET') {
         if (authUser.role !== 'admin') {

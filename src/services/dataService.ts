@@ -538,6 +538,43 @@ export async function logoutUser(): Promise<void> {
   }
 }
 
+export interface AdminSessionItem {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: UserRole;
+  userStatus: 'active' | 'suspended' | string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  expiresAt?: string | null;
+  stepUpVerifiedAt?: string | null;
+  isCurrentSession: boolean;
+}
+
+export async function getAdminSessions(userId?: string): Promise<AdminSessionItem[]> {
+  const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
+  const res = await apiFetch(`${API_URL}/api/admin/sessions${qs}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load active sessions');
+  return data.sessions || [];
+}
+
+export async function terminateAdminSessions(
+  sessionIds: string[]
+): Promise<{ success: boolean; terminatedCount: number; terminatedOwnCurrentSession: boolean }> {
+  const res = await apiFetch(`${API_URL}/api/admin/sessions/terminate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionIds })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to terminate session(s)');
+  return data;
+}
+
 export async function getAdminUsers(): Promise<AdminUser[]> {
   const res = await apiFetch(`${API_URL}/api/admin/users`);
   if (!res.ok) {
