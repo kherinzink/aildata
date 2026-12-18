@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -27,6 +27,7 @@ import {
   DetaineeDetailModal,
   DetaineeDetailRecord,
 } from '../components/DetaineeDetailModal';
+import { PenpalVolunteerPicker, VolunteerSortMode } from '../components/PenpalVolunteerPicker';
 
 interface PenpalCoordinatorViewProps {
   refreshKey?: number;
@@ -38,6 +39,16 @@ type RosterPreset = 'unassigned_active' | 'assigned_active' | 'unlinked_active' 
 type ExportScope = 'active_matches' | 'unassigned_in_custody' | 'all_in_custody' | 'all_matches';
 
 const PAGE_SIZE = 30;
+const VOLUNTEERS_PAGE_SIZE = 25;
+
+const IN_CUSTODY_PLACEHOLDERS = new Set(['present', 'today', 'ongoing', 'in custody', 'active', 'current']);
+
+function isInCustodyDate(val?: string | null): boolean {
+  if (!val) return true;
+  const trimmed = String(val).trim();
+  if (!trimmed) return true;
+  return IN_CUSTODY_PLACEHOLDERS.has(trimmed.toLowerCase());
+}
 
 function formatShortDate(val?: string | null): string {
   if (!val) return '—';
@@ -77,6 +88,12 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const [legacyTargetUserMap, setLegacyTargetUserMap] = useState<Record<string, string>>({});
   const [includeHistory, setIncludeHistory] = useState<boolean>(true);
   const [linkingName, setLinkingName] = useState<string | null>(null);
+  const [legacySearch, setLegacySearch] = useState<string>('');
+
+  // Volunteers Directory filter/sort/pagination state
+  const [volunteerSearch, setVolunteerSearch] = useState<string>('');
+  const [volunteerSort, setVolunteerSort] = useState<VolunteerSortMode>('name');
+  const [volunteerPage, setVolunteerPage] = useState<number>(0);
 
   // Export CSV state
   const [exportScope, setExportScope] = useState<ExportScope>('active_matches');
@@ -302,6 +319,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       day_wait: item.day_wait != null ? String(item.day_wait) : undefined,
       notes: item.habeas_notes,
       penpal: item.penpal,
+      penpal_user_id: item.penpal_user_id ?? null,
       loc_note: item.loc_note,
       canAddCorrespondenceNote: true,
     };
@@ -324,6 +342,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
               ...prev,
               stays,
               penpal: activeCorr?.penpal || prev.penpal,
+              penpal_user_id: activeCorr?.penpal_user_id ?? prev.penpal_user_id ?? null,
               loc_note: latestLoc?.loc_note || prev.loc_note,
               correspondenceHistory: corrList,
               correspondenceNotes: detail.correspondenceNotes || [],
@@ -345,6 +364,47 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const unlinkedNames = directory?.unlinkedNames || [];
   const totalPages = Math.max(1, Math.ceil(rosterTotal / PAGE_SIZE));
   const activeVolunteerFilterObj = volunteers.find(v => v.id === filterVolunteerId);
+
+  const filteredDirectoryVolunteers = useMemo(() => {
+    const tokens = volunteerSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = tokens.length === 0
+      ? [...volunteers]
+      : volunteers.filter(v => {
+          const hay = `${v.name || ''} ${v.email || ''}`.toLowerCase();
+          return tokens.every(t => hay.includes(t));
+        });
+    list.sort((a, b) => {
+      // Dedicated `penpal` users always sort above non-penpal team roles
+      const aDedicated = !a.role || a.role === 'penpal' ? 0 : 1;
+      const bDedicated = !b.role || b.role === 'penpal' ? 0 : 1;
+      if (aDedicated !== bDedicated) return aDedicated - bDedicated;
+      if (volunteerSort === 'least_active' && a.activeMatches !== b.activeMatches) {
+        return a.activeMatches - b.activeMatches;
+      }
+      if (volunteerSort === 'most_active' && a.activeMatches !== b.activeMatches) {
+        return b.activeMatches - a.activeMatches;
+      }
+      return (a.name || a.email).localeCompare(b.name || b.email, undefined, { sensitivity: 'base' });
+    });
+    return list;
+  }, [volunteers, volunteerSearch, volunteerSort]);
+
+  const volunteerTotalPages = Math.max(1, Math.ceil(filteredDirectoryVolunteers.length / VOLUNTEERS_PAGE_SIZE));
+  const safeVolunteerPage = Math.min(volunteerPage, volunteerTotalPages - 1);
+  const pagedDirectoryVolunteers = useMemo(
+    () =>
+      filteredDirectoryVolunteers.slice(
+        safeVolunteerPage * VOLUNTEERS_PAGE_SIZE,
+        (safeVolunteerPage + 1) * VOLUNTEERS_PAGE_SIZE
+      ),
+    [filteredDirectoryVolunteers, safeVolunteerPage]
+  );
+
+  const filteredUnlinkedNames = useMemo(() => {
+    const q = legacySearch.trim().toLowerCase();
+    if (!q) return unlinkedNames;
+    return unlinkedNames.filter(item => item.penpalName.toLowerCase().includes(q));
+  }, [unlinkedNames, legacySearch]);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -467,13 +527,34 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             </View>
           )}
 
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search detainees by name, jacket #, country, cell, penpal..."
-            placeholderTextColor="#94a3b8"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
+          <View style={styles.rosterSearchRow}>
+            <TextInput
+              style={[styles.searchInput, { flex: 1, minWidth: 220 }]}
+              placeholder="Search detainees by name, jacket #, country, cell, penpal..."
+              placeholderTextColor="#94a3b8"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+            {volunteers.length > 0 && (
+              <View style={styles.rosterVolunteerFilterWrap}>
+                <PenpalVolunteerPicker
+                  volunteers={volunteers}
+                  selectedId={filterVolunteerId}
+                  onSelect={id => {
+                    setFilterVolunteerId(id);
+                    setPage(0);
+                  }}
+                  presentation="modal"
+                  compact
+                  allowClear
+                  clearLabel="All Volunteers"
+                  modalTitle="Filter Roster by Volunteer"
+                  modalSubtitle="Show active matches for a specific registered penpal volunteer."
+                  defaultSort="most_active"
+                />
+              </View>
+            )}
+          </View>
 
           <View style={styles.paginationHeader}>
             <Text style={styles.mutedText}>
@@ -527,7 +608,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                     <Text style={styles.detaineeMeta}>
                       Jacket: {d.jacket_number || 'N/A'} • Country: {d.country || 'Unknown'} • Cell: {d.cell || '—'} • Booked:{' '}
                       {formatShortDate(d.book_date_gcj)}
-                      {d.departure_date ? ` • Departed: ${formatShortDate(d.departure_date)}` : ' • In Custody'}
+                      {isInCustodyDate(d.departure_date) ? ' • In Custody' : ` • Left Facility: ${formatShortDate(d.departure_date)}`}
                     </Text>
                     {d.loc_note ? (
                       <Text style={styles.locNoteInline} numberOfLines={2}>
@@ -558,41 +639,123 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Active Penpal Volunteer Accounts</Text>
           <Text style={styles.sectionHint}>
-            Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab. Suspending or deleting a volunteer automatically ends their active matches.
+            Dedicated penpal volunteers appear first; coordinators, analysts, and admins who also participate sort below them. Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab.
           </Text>
 
           {volunteers.length === 0 ? (
             <View style={styles.emptyBox}>
               <Text style={styles.emptyText}>
-                No active accounts with the `penpal` role exist yet. Ask an Administrator to invite volunteer accounts.
+                No active penpal-eligible accounts exist yet. Ask an Administrator to invite volunteer accounts.
               </Text>
             </View>
           ) : (
-            <View style={{ gap: 10 }}>
-              {volunteers.map(v => (
-                <View key={v.id} style={styles.volunteerRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.detaineeName}>{v.name}</Text>
-                    <Text style={styles.detaineeMeta}>{v.email}</Text>
-                  </View>
-                  <View style={styles.caseloadPill}>
-                    <Text style={styles.caseloadText}>
-                      {v.activeMatches} active • {v.totalMatches} total
-                    </Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.secondaryBtn}
-                    onPress={() => {
-                      setFilterVolunteerId(v.id);
-                      setPage(0);
-                      setSubTab('roster');
-                    }}
-                  >
-                    <Text style={styles.secondaryBtnText}>View Matches</Text>
-                  </TouchableOpacity>
+            <>
+              <View style={styles.volunteerToolbar}>
+                <TextInput
+                  style={[styles.searchInput, { flex: 1, minWidth: 200 }]}
+                  placeholder="Search volunteers by name or email..."
+                  placeholderTextColor="#94a3b8"
+                  value={volunteerSearch}
+                  onChangeText={text => {
+                    setVolunteerSearch(text);
+                    setVolunteerPage(0);
+                  }}
+                />
+                <View style={styles.pillRow}>
+                  {(
+                    [
+                      { key: 'name', label: 'Name A–Z' },
+                      { key: 'least_active', label: 'Fewest Active' },
+                      { key: 'most_active', label: 'Most Active' },
+                    ] as const
+                  ).map(s => (
+                    <TouchableOpacity
+                      key={s.key}
+                      style={[styles.filterPill, volunteerSort === s.key && styles.filterPillActive]}
+                      onPress={() => {
+                        setVolunteerSort(s.key);
+                        setVolunteerPage(0);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.filterPillText,
+                          volunteerSort === s.key && styles.filterPillTextActive,
+                        ]}
+                      >
+                        {s.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
                 </View>
-              ))}
-            </View>
+              </View>
+
+              <View style={styles.paginationHeader}>
+                <Text style={styles.mutedText}>
+                  Showing {pagedDirectoryVolunteers.length} of {filteredDirectoryVolunteers.length} volunteer(s)
+                  {volunteerTotalPages > 1 ? ` (Page ${safeVolunteerPage + 1} of ${volunteerTotalPages})` : ''}
+                </Text>
+                {volunteerTotalPages > 1 && (
+                  <View style={styles.pageBtns}>
+                    <TouchableOpacity
+                      style={[styles.pageBtn, safeVolunteerPage === 0 && styles.disabledBtn]}
+                      disabled={safeVolunteerPage === 0}
+                      onPress={() => setVolunteerPage(p => Math.max(0, p - 1))}
+                    >
+                      <Text style={styles.pageBtnText}>← Prev</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.pageBtn, safeVolunteerPage + 1 >= volunteerTotalPages && styles.disabledBtn]}
+                      disabled={safeVolunteerPage + 1 >= volunteerTotalPages}
+                      onPress={() => setVolunteerPage(p => Math.min(volunteerTotalPages - 1, p + 1))}
+                    >
+                      <Text style={styles.pageBtnText}>Next →</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+
+              {pagedDirectoryVolunteers.length === 0 ? (
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyText}>No volunteers match "{volunteerSearch.trim()}".</Text>
+                </View>
+              ) : (
+                <View style={{ gap: 10 }}>
+                  {pagedDirectoryVolunteers.map(v => (
+                    <View key={v.id} style={styles.volunteerRow}>
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.rowTitleLine}>
+                          <Text style={styles.detaineeName}>{v.name}</Text>
+                          {v.role && v.role !== 'penpal' && (
+                            <View style={[styles.badge, { backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' }]}>
+                              <Text style={[styles.badgeText, { color: '#475569' }]}>
+                                {v.role === 'penpal_coordinator' ? 'COORDINATOR' : v.role.toUpperCase()}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        <Text style={styles.detaineeMeta}>{v.email}</Text>
+                      </View>
+                      <View style={styles.caseloadPill}>
+                        <Text style={styles.caseloadText}>
+                          {v.activeMatches} active • {v.totalMatches} total
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.secondaryBtn}
+                        onPress={() => {
+                          setFilterVolunteerId(v.id);
+                          setPage(0);
+                          setSubTab('roster');
+                        }}
+                      >
+                        <Text style={styles.secondaryBtnText}>View Matches</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </>
           )}
         </View>
       )}
@@ -602,7 +765,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Link Legacy Free-Text Penpal Names to Accounts</Text>
           <Text style={styles.sectionHint}>
-            Spreadsheet imports create free-text penpal names without a user account link. Link a free-text name to an active `penpal` account so that volunteer can view their matches and log outreach notes.
+            Spreadsheet imports create free-text penpal names without a user account link. Link a free-text name to an active volunteer or team account so that person can view their matches and log outreach notes.
           </Text>
 
           <TouchableOpacity
@@ -624,51 +787,69 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           ) : volunteers.length === 0 ? (
             <View style={styles.emptyBox}>
               <Text style={styles.emptyText}>
-                There are {unlinkedNames.length} unlinked name(s), but no active `penpal` user accounts exist yet to link them to.
+                There are {unlinkedNames.length} unlinked name(s), but no active penpal-eligible accounts exist yet to link them to.
               </Text>
             </View>
           ) : (
-            <View style={{ gap: 12 }}>
-              {unlinkedNames.map(item => {
-                const chosenId = legacyTargetUserMap[item.penpalName] || '';
-                const isBusy = linkingName === item.penpalName;
-                return (
-                  <View key={item.penpalName} style={styles.legacyRow}>
-                    <View style={{ flex: 1, minWidth: 180 }}>
-                      <Text style={styles.detaineeName}>{item.penpalName}</Text>
-                      <Text style={styles.detaineeMeta}>
-                        {item.activeCount} active row(s) • {item.totalCount} total row(s)
-                      </Text>
-                    </View>
-                    <View style={styles.volunteerPickerWrap}>
-                      {volunteers.map(v => (
-                        <TouchableOpacity
-                          key={v.id}
-                          style={[styles.miniPill, chosenId === v.id && styles.miniPillActive]}
-                          onPress={() =>
-                            setLegacyTargetUserMap(prev => ({
-                              ...prev,
-                              [item.penpalName]: v.id,
-                            }))
-                          }
-                        >
-                          <Text style={[styles.miniPillText, chosenId === v.id && styles.miniPillTextActive]}>
-                            {v.name}
+            <>
+              {unlinkedNames.length > 6 && (
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="Filter legacy penpal names..."
+                  placeholderTextColor="#94a3b8"
+                  value={legacySearch}
+                  onChangeText={setLegacySearch}
+                />
+              )}
+              {filteredUnlinkedNames.length === 0 ? (
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyText}>No legacy names match "{legacySearch.trim()}".</Text>
+                </View>
+              ) : (
+                <View style={{ gap: 12 }}>
+                  {filteredUnlinkedNames.map(item => {
+                    const chosenId = legacyTargetUserMap[item.penpalName] || '';
+                    const isBusy = linkingName === item.penpalName;
+                    return (
+                      <View key={item.penpalName} style={styles.legacyRow}>
+                        <View style={{ flex: 1, minWidth: 180 }}>
+                          <Text style={styles.detaineeName}>{item.penpalName}</Text>
+                          <Text style={styles.detaineeMeta}>
+                            {item.activeCount} active row(s) • {item.totalCount} total row(s)
                           </Text>
+                        </View>
+                        <View style={styles.volunteerPickerWrap}>
+                          <PenpalVolunteerPicker
+                            volunteers={volunteers}
+                            selectedId={chosenId}
+                            onSelect={id =>
+                              setLegacyTargetUserMap(prev => ({
+                                ...prev,
+                                [item.penpalName]: id,
+                              }))
+                            }
+                            presentation="modal"
+                            compact
+                            disabled={isBusy}
+                            placeholder="Select volunteer account…"
+                            modalTitle={`Link "${item.penpalName}"`}
+                            modalSubtitle="Choose the registered penpal volunteer account to link to this legacy name."
+                            suggestedMatchText={item.penpalName}
+                          />
+                        </View>
+                        <TouchableOpacity
+                          style={[styles.primaryBtn, (!chosenId || isBusy) && styles.disabledBtn]}
+                          disabled={!chosenId || isBusy}
+                          onPress={() => handleLinkLegacy(item.penpalName)}
+                        >
+                          <Text style={styles.primaryBtnText}>{isBusy ? 'Linking...' : 'Link Account'}</Text>
                         </TouchableOpacity>
-                      ))}
-                    </View>
-                    <TouchableOpacity
-                      style={[styles.primaryBtn, (!chosenId || isBusy) && styles.disabledBtn]}
-                      disabled={!chosenId || isBusy}
-                      onPress={() => handleLinkLegacy(item.penpalName)}
-                    >
-                      <Text style={styles.primaryBtnText}>{isBusy ? 'Linking...' : 'Link Account'}</Text>
-                    </TouchableOpacity>
-                  </View>
-                );
-              })}
-            </View>
+                      </View>
+                    );
+                  })}
+                </View>
+              )}
+            </>
           )}
         </View>
       )}
@@ -688,7 +869,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 { key: 'active_matches', label: 'Active In-Custody Matches' },
                 { key: 'unassigned_in_custody', label: 'Unassigned In Custody' },
                 { key: 'all_in_custody', label: 'All In Custody' },
-                { key: 'all_matches', label: 'All Active Matches (Incl. Departed)' },
+                { key: 'all_matches', label: 'All Active Matches (Incl. Left Facility)' },
               ] as const
             ).map(opt => (
               <TouchableOpacity
@@ -704,30 +885,20 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           </View>
 
           {volunteers.length > 0 && exportScope !== 'unassigned_in_custody' && (
-            <>
+            <View style={{ gap: 6, maxWidth: 440 }}>
               <Text style={styles.fieldLabel}>2. Optional: Filter to One Volunteer</Text>
-              <View style={styles.pillRow}>
-                <TouchableOpacity
-                  style={[styles.filterPill, !exportVolunteerId && styles.filterPillActive]}
-                  onPress={() => setExportVolunteerId('')}
-                >
-                  <Text style={[styles.filterPillText, !exportVolunteerId && styles.filterPillTextActive]}>
-                    All Volunteers
-                  </Text>
-                </TouchableOpacity>
-                {volunteers.map(v => (
-                  <TouchableOpacity
-                    key={v.id}
-                    style={[styles.filterPill, exportVolunteerId === v.id && styles.filterPillActive]}
-                    onPress={() => setExportVolunteerId(v.id)}
-                  >
-                    <Text style={[styles.filterPillText, exportVolunteerId === v.id && styles.filterPillTextActive]}>
-                      {v.name} ({v.activeMatches})
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </>
+              <PenpalVolunteerPicker
+                volunteers={volunteers}
+                selectedId={exportVolunteerId}
+                onSelect={setExportVolunteerId}
+                presentation="modal"
+                allowClear
+                clearLabel="All Volunteers"
+                modalTitle="Filter CSV Export by Volunteer"
+                modalSubtitle="Leave on All Volunteers to export the entire selected scope, or pick one volunteer."
+                defaultSort="most_active"
+              />
+            </View>
           )}
 
           <TouchableOpacity
@@ -802,32 +973,18 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
               {assignMode === 'account' ? (
                 <View style={{ gap: 8 }}>
                   <Text style={styles.fieldLabel}>Select Active Penpal Volunteer</Text>
-                  {volunteers.length === 0 ? (
-                    <Text style={styles.mutedText}>
-                      No active `penpal` accounts available yet. You can switch to Free-Text Name or ask an Admin to invite a volunteer.
-                    </Text>
-                  ) : (
-                    <View style={styles.volunteerSelectList}>
-                      {volunteers.map(v => {
-                        const selected = selectedVolunteerId === v.id;
-                        return (
-                          <TouchableOpacity
-                            key={v.id}
-                            style={[styles.volunteerOption, selected && styles.volunteerOptionSelected]}
-                            onPress={() => setSelectedVolunteerId(v.id)}
-                          >
-                            <View style={{ flex: 1 }}>
-                              <Text style={[styles.volunteerOptionName, selected && { color: '#1d4ed8' }]}>
-                                {v.name}
-                              </Text>
-                              <Text style={styles.detaineeMeta}>{v.email}</Text>
-                            </View>
-                            <Text style={styles.caseloadText}>{v.activeMatches} active</Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  )}
+                  <PenpalVolunteerPicker
+                    key={assignTarget?.id || 'assign-picker'}
+                    volunteers={volunteers}
+                    selectedId={selectedVolunteerId}
+                    onSelect={setSelectedVolunteerId}
+                    presentation="inline"
+                    defaultExpanded
+                    defaultSort="least_active"
+                    loading={dirLoading && volunteers.length === 0}
+                    placeholder="Search and select a volunteer account…"
+                    inlineMaxHeight={220}
+                  />
                 </View>
               ) : (
                 <View style={{ gap: 6 }}>
@@ -889,6 +1046,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         onClose={() => setDetailModalVisible(false)}
         detainee={selectedRecord}
         onDetaineeUpdated={refreshAll}
+        volunteers={volunteers}
       />
     </ScrollView>
   );
@@ -1101,18 +1259,25 @@ const styles = StyleSheet.create({
     gap: 10,
     flexWrap: 'wrap',
   },
-  volunteerPickerWrap: { flexDirection: 'row', gap: 6, flexWrap: 'wrap', flex: 2, minWidth: 200 },
-  miniPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#cbd5e1',
+  rosterSearchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexWrap: 'wrap',
   },
-  miniPillActive: { backgroundColor: '#eff6ff', borderColor: '#2563eb' },
-  miniPillText: { fontSize: 12, fontWeight: '600', color: '#475569' },
-  miniPillTextActive: { color: '#1d4ed8' },
+  rosterVolunteerFilterWrap: {
+    minWidth: 210,
+    maxWidth: 280,
+    flexGrow: 0,
+  },
+  volunteerToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  volunteerPickerWrap: { flex: 1.4, minWidth: 220, maxWidth: 340 },
   fieldLabel: { fontSize: 12, fontWeight: '700', color: '#334155' },
   exportBtn: {
     backgroundColor: '#15803d',
@@ -1158,19 +1323,6 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 17, fontWeight: '700', color: '#0f172a' },
   closeBtn: { padding: 6, borderRadius: 6, backgroundColor: '#f1f5f9' },
   closeBtnText: { fontSize: 14, fontWeight: '700', color: '#64748b' },
-  volunteerSelectList: { gap: 6 },
-  volunteerOption: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 10,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
-  },
-  volunteerOptionSelected: { backgroundColor: '#eff6ff', borderColor: '#2563eb' },
-  volunteerOptionName: { fontSize: 13, fontWeight: '700', color: '#0f172a' },
   modalFooter: {
     padding: 14,
     borderTopWidth: 1,

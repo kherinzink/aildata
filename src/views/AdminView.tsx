@@ -12,11 +12,13 @@ import {
   Modal
 } from 'react-native';
 import {
+  AdminSessionItem,
   AdminUser,
   AuditLogEntry,
   DashboardStats,
   EntityTableName,
   UserRole,
+  getAdminSessions,
   getAdminUsers,
   getAuditLogs,
   getDashboardStats,
@@ -25,6 +27,8 @@ import {
   getSpreadsheetCategories,
   CategoryBreakdown,
   deleteCategoryRecords,
+  terminateAdminSessions,
+  updateUserDisplayName,
   updateUserRole,
   updateUserStatus,
   unlockUserAccount,
@@ -50,7 +54,15 @@ interface AdminViewProps {
 const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
   {
     label: 'Authentication',
-    actions: ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'ACCOUNT_LOCKED', 'ACCOUNT_UNLOCKED', 'STEP_UP_VERIFIED', 'STEP_UP_FAILED'],
+    actions: [
+      'LOGIN_SUCCESS',
+      'LOGIN_FAILED',
+      'ACCOUNT_LOCKED',
+      'ACCOUNT_UNLOCKED',
+      'STEP_UP_VERIFIED',
+      'STEP_UP_FAILED',
+      'ADMIN_SESSIONS_TERMINATED',
+    ],
   },
   {
     label: 'Users & RBAC',
@@ -59,6 +71,8 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'USER_REGISTERED',
       'USER_INVITED',
       'USER_ACTIVATED',
+      'USER_DISPLAY_NAME_UPDATED',
+      'ADMIN_USER_DISPLAY_NAME_UPDATED',
       'ROLE_CHANGED',
       'STATUS_CHANGED',
       'INVITE_RESET',
@@ -105,6 +119,28 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
 ];
 
 const KNOWN_AUDIT_ACTIONS = new Set(AUDIT_ACTION_GROUPS.flatMap(g => g.actions));
+
+const formatUserAgentSummary = (ua?: string | null): string => {
+  if (!ua || !ua.trim()) return 'Unknown device / browser';
+  const s = ua.trim();
+  let browser = 'Browser';
+  if (/Edg\//i.test(s)) browser = 'Edge';
+  else if (/OPR\/|Opera/i.test(s)) browser = 'Opera';
+  else if (/Firefox\//i.test(s)) browser = 'Firefox';
+  else if (/Chrome\//i.test(s) && !/Chromium/i.test(s)) browser = 'Chrome';
+  else if (/Safari\//i.test(s) && !/Chrome\//i.test(s)) browser = 'Safari';
+  else if (/curl\//i.test(s)) browser = 'cURL';
+
+  let os = '';
+  if (/iPhone/i.test(s)) os = 'iPhone';
+  else if (/iPad/i.test(s)) os = 'iPad';
+  else if (/Android/i.test(s)) os = 'Android';
+  else if (/Mac OS X|Macintosh/i.test(s)) os = 'macOS';
+  else if (/Windows/i.test(s)) os = 'Windows';
+  else if (/Linux/i.test(s)) os = 'Linux';
+
+  return os ? `${browser} on ${os}` : browser;
+};
 
 const parseUTCDate = (dateStr?: string | null): Date | null => {
   if (!dateStr) return null;
@@ -160,10 +196,24 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  // State: Filter & Search
+  // State: Filter, Search & Pagination (Team Directory)
+  const [directoryViewMode, setDirectoryViewMode] = useState<'users' | 'sessions'>('users');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'active' | 'suspended' | 'pending' | 'locked'>('ALL');
+  const [userCurrentPage, setUserCurrentPage] = useState<number>(1);
+  const [userPageSize, setUserPageSize] = useState<number>(10);
+
+  // State: Active Sessions Management (within Team Directory card)
+  const [adminSessions, setAdminSessions] = useState<AdminSessionItem[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState<boolean>(false);
+  const [sessionsLoaded, setSessionsLoaded] = useState<boolean>(false);
+  const [sessionUserFilter, setSessionUserFilter] = useState<{ id: string; name: string; email: string } | null>(null);
+  const [sessionSearchQuery, setSessionSearchQuery] = useState<string>('');
+  const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
+  const [terminatingSessions, setTerminatingSessions] = useState<boolean>(false);
+  const [sessionCurrentPage, setSessionCurrentPage] = useState<number>(1);
+  const [sessionPageSize, setSessionPageSize] = useState<number>(10);
 
   // State: Invite Team Member
   const [inviteEmail, setInviteEmail] = useState<string>('');
@@ -185,6 +235,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const [resetModalUser, setResetModalUser] = useState<AdminUser | null>(null);
   const [newPassword, setNewPassword] = useState<string>('');
   const [resetLoading, setResetLoading] = useState<boolean>(false);
+
+  // State: Edit Display Name Modal
+  const [editNameModalUser, setEditNameModalUser] = useState<AdminUser | null>(null);
+  const [editDisplayNameDraft, setEditDisplayNameDraft] = useState<string>('');
+  const [editNameLoading, setEditNameLoading] = useState<boolean>(false);
 
   // State: Retention & DB Maintenance
   const [purgeLoading, setPurgeLoading] = useState<boolean>(false);
@@ -419,13 +474,146 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   }, []);
 
   useEffect(() => {
+    setUserCurrentPage(1);
+  }, [searchQuery, roleFilter, statusFilter, userPageSize]);
+
+  useEffect(() => {
+    setSessionCurrentPage(1);
+  }, [sessionSearchQuery, sessionUserFilter, sessionPageSize]);
+
+  useEffect(() => {
     setAuditCurrentPage(1);
     loadAuditLogs(1, auditPageSize, auditActionFilter, true);
   }, [auditActionFilter, auditPageSize]);
 
+  const handleSaveUserDisplayName = async () => {
+    if (!editNameModalUser) return;
+    const trimmed = editDisplayNameDraft.trim();
+    if (!trimmed) {
+      setErrorMessage('Display name cannot be empty.');
+      return;
+    }
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setEditNameLoading(true);
+    try {
+      const res = await updateUserDisplayName(editNameModalUser.id, trimmed);
+      setUsers(prev => prev.map(u => (u.id === editNameModalUser.id ? { ...u, name: res.name } : u)));
+      const syncNote =
+        res.syncedActiveMatches > 0
+          ? ` Synced ${res.syncedActiveMatches} active penpal match${res.syncedActiveMatches === 1 ? '' : 'es'}.`
+          : '';
+      setSuccessMessage(`Updated display name for ${editNameModalUser.email} to "${res.name}".${syncNote}`);
+      setEditNameModalUser(null);
+      setEditDisplayNameDraft('');
+      loadAuditLogs(auditCurrentPage, auditPageSize, auditActionFilter, true);
+      onDataChanged?.();
+    } catch (e: any) {
+      setErrorMessage(e.message || 'Failed to update display name.');
+    } finally {
+      setEditNameLoading(false);
+    }
+  };
+
+  const loadSessions = async (silent = false) => {
+    if (!silent) setLoadingSessions(true);
+    try {
+      const list = await getAdminSessions();
+      setAdminSessions(list);
+      setSessionsLoaded(true);
+      const validIds = new Set(list.map(s => s.id));
+      setSelectedSessionIds(prev => prev.filter(id => validIds.has(id)));
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Failed to load active sessions');
+    } finally {
+      setLoadingSessions(false);
+    }
+  };
+
+  const openUserSessions = (user: AdminUser) => {
+    setSessionUserFilter({ id: user.id, name: user.name || user.email, email: user.email });
+    setSessionSearchQuery('');
+    setSelectedSessionIds([]);
+    setSessionCurrentPage(1);
+    setDirectoryViewMode('sessions');
+    loadSessions(false);
+  };
+
+  const toggleSelectSession = (sessionId: string) => {
+    setSelectedSessionIds(prev =>
+      prev.includes(sessionId) ? prev.filter(id => id !== sessionId) : [...prev, sessionId]
+    );
+  };
+
+  const executeTerminateSessions = async (ids: string[], description: string) => {
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    setTerminatingSessions(true);
+    try {
+      const res = await terminateAdminSessions(ids);
+      const removedSet = new Set(ids);
+      setAdminSessions(prev => prev.filter(s => !removedSet.has(s.id)));
+      setSelectedSessionIds(prev => prev.filter(id => !removedSet.has(id)));
+      setSuccessMessage(
+        `Terminated ${res.terminatedCount} active session${res.terminatedCount === 1 ? '' : 's'}.`
+      );
+      if (res.terminatedOwnCurrentSession) {
+        onForceRelogin?.();
+        return;
+      }
+      await Promise.all([
+        loadUsers(true),
+        loadSessions(true),
+        loadAuditLogs(auditCurrentPage, auditPageSize, auditActionFilter, true),
+      ]);
+    } catch (err: any) {
+      if (err instanceof StepUpRequiredError) {
+        openStepUpModal(description, () => executeTerminateSessions(ids, description));
+      } else {
+        setErrorMessage(err.message || 'Failed to terminate session(s).');
+      }
+    } finally {
+      setTerminatingSessions(false);
+    }
+  };
+
+  const handleConfirmTerminateSessions = (ids: string[]) => {
+    if (ids.length === 0) return;
+    const targets = adminSessions.filter(s => ids.includes(s.id));
+    const includesOwnCurrent = targets.some(s => s.isCurrentSession);
+    const affectedUsers = Array.from(new Set(targets.map(s => s.userEmail)));
+    const description =
+      ids.length === 1
+        ? `Terminate session for ${affectedUsers[0] || 'user'}`
+        : `Terminate ${ids.length} active sessions`;
+
+    const promptText =
+      `Terminate ${ids.length} active session${ids.length === 1 ? '' : 's'}?\n\n` +
+      `Affected account${affectedUsers.length === 1 ? '' : 's'}: ${affectedUsers.slice(0, 5).join(', ')}${
+        affectedUsers.length > 5 ? ` (+${affectedUsers.length - 5} more)` : ''
+      }.` +
+      (includesOwnCurrent
+        ? '\n\n⚠️ WARNING: Your current browser session is included — terminating it will sign you out immediately.'
+        : '\n\nThe affected user(s) will be signed out immediately on those device(s).');
+
+    if (Platform.OS === 'web') {
+      if (window.confirm(promptText)) {
+        executeTerminateSessions(ids, description);
+      }
+    } else {
+      Alert.alert('Terminate Active Sessions', promptText, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Terminate', style: 'destructive', onPress: () => executeTerminateSessions(ids, description) },
+      ]);
+    }
+  };
+
   const handleRefresh = () => {
     setRefreshing(true);
     loadUsers(true);
+    if (directoryViewMode === 'sessions' || sessionsLoaded) {
+      loadSessions(true);
+    }
     loadAuditLogs(auditCurrentPage, auditPageSize, auditActionFilter, true);
     loadCategories(true);
     loadEntityCounts(true);
@@ -470,6 +658,43 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       return true;
     });
   }, [users, searchQuery, roleFilter, statusFilter]);
+
+  const userTotalPages = Math.max(1, Math.ceil(filteredUsers.length / userPageSize));
+  const safeUserPage = Math.min(userCurrentPage, userTotalPages);
+  const paginatedUsers = useMemo(
+    () => filteredUsers.slice((safeUserPage - 1) * userPageSize, safeUserPage * userPageSize),
+    [filteredUsers, safeUserPage, userPageSize]
+  );
+  const userRangeStart = filteredUsers.length === 0 ? 0 : (safeUserPage - 1) * userPageSize + 1;
+  const userRangeEnd = Math.min(safeUserPage * userPageSize, filteredUsers.length);
+
+  const totalActiveSessionsCount = useMemo(() => {
+    if (sessionsLoaded) return adminSessions.length;
+    return users.reduce((sum, u) => sum + Number(u.active_sessions || 0), 0);
+  }, [sessionsLoaded, adminSessions.length, users]);
+
+  const filteredSessions = useMemo(() => {
+    return adminSessions.filter(s => {
+      if (sessionUserFilter && s.userId !== sessionUserFilter.id) return false;
+      if (sessionSearchQuery.trim()) {
+        const q = sessionSearchQuery.trim().toLowerCase();
+        const hay = `${s.userName || ''} ${s.userEmail || ''} ${s.ipAddress || ''} ${s.userAgent || ''} ${formatUserAgentSummary(s.userAgent)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [adminSessions, sessionUserFilter, sessionSearchQuery]);
+
+  const sessionTotalPages = Math.max(1, Math.ceil(filteredSessions.length / sessionPageSize));
+  const safeSessionPage = Math.min(sessionCurrentPage, sessionTotalPages);
+  const paginatedSessions = useMemo(
+    () => filteredSessions.slice((safeSessionPage - 1) * sessionPageSize, safeSessionPage * sessionPageSize),
+    [filteredSessions, safeSessionPage, sessionPageSize]
+  );
+  const sessionRangeStart = filteredSessions.length === 0 ? 0 : (safeSessionPage - 1) * sessionPageSize + 1;
+  const sessionRangeEnd = Math.min(safeSessionPage * sessionPageSize, filteredSessions.length);
+  const allPageSessionsSelected =
+    paginatedSessions.length > 0 && paginatedSessions.every(s => selectedSessionIds.includes(s.id));
 
   // Invite Team Member Handler
   const handleInviteUser = async () => {
@@ -554,8 +779,12 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      await updateUserRole(user.id, newRole);
-      setSuccessMessage(`Updated ${user.email} role to ${formatRoleLabel(newRole)}.`);
+      const res = await updateUserRole(user.id, newRole);
+      const endedNote =
+        res.autoEndedMatches && res.autoEndedMatches > 0
+          ? ` (${res.autoEndedMatches} active penpal match${res.autoEndedMatches === 1 ? '' : 'es'} automatically ended.)`
+          : '';
+      setSuccessMessage(`Updated ${user.email} role to ${formatRoleLabel(newRole)}.${endedNote}`);
       await loadUsers(true);
     } catch (err: any) {
       if (err instanceof StepUpRequiredError) {
@@ -721,7 +950,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     setPurgeResult(null);
     try {
       const res = await runRetentionPurge();
-      setPurgeResult(`Purge complete: ${res.result?.purged_records ?? 0} records rolled up & removed.`);
+      const r = res.result || {};
+      setPurgeResult(
+        `3-year sweep complete (cutoff ${r.cutoffDate || '3y ago'}): ${r.purgedDetentionsCount ?? 0} stay(s), ${r.purgedDetaineesCount ?? 0} profile(s), ${r.purgedCorrespondenceCount ?? 0} penpal link(s), ${r.purgedCorrespondenceNotesCount ?? 0} note(s), and ${r.purgedDynamicRecordsCount ?? 0} staging row(s) purged.`
+      );
       loadEntityCounts(true);
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
@@ -1031,20 +1263,51 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           <View style={{ flex: 1, minWidth: 220 }}>
             <Text style={styles.cardTitle}>👥 Team Directory & Access Control</Text>
             <Text style={styles.cardSubtitle}>
-              Manage permissions, suspend/reactivate accounts, clear failed login locks, and re-issue credentials.
+              Manage permissions, display names, active device sessions, account locks, and credentials.
             </Text>
           </View>
-          <Text style={styles.countBadge}>
-            Showing {filteredUsers.length} of {users.length} users
-          </Text>
+          <View style={styles.directoryModeWrap}>
+            <View style={styles.directoryModeTabs}>
+              <TouchableOpacity
+                style={[styles.directoryModeTab, directoryViewMode === 'users' && styles.directoryModeTabActive]}
+                onPress={() => setDirectoryViewMode('users')}
+              >
+                <Text style={[styles.directoryModeTabText, directoryViewMode === 'users' && styles.directoryModeTabTextActive]}>
+                  👥 Users ({users.length})
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.directoryModeTab, directoryViewMode === 'sessions' && styles.directoryModeTabActive]}
+                onPress={() => {
+                  setDirectoryViewMode('sessions');
+                  loadSessions(sessionsLoaded);
+                }}
+              >
+                <Text style={[styles.directoryModeTabText, directoryViewMode === 'sessions' && styles.directoryModeTabTextActive]}>
+                  🖥️ Active Sessions ({totalActiveSessionsCount})
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.countBadge}>
+              {directoryViewMode === 'users'
+                ? filteredUsers.length === 0
+                  ? `Showing 0 of ${users.length} users`
+                  : `Showing ${userRangeStart}–${userRangeEnd} of ${filteredUsers.length}${filteredUsers.length !== users.length ? ` (${users.length} total)` : ' users'}`
+                : filteredSessions.length === 0
+                ? `Showing 0 of ${adminSessions.length} sessions`
+                : `Showing ${sessionRangeStart}–${sessionRangeEnd} of ${filteredSessions.length} session${filteredSessions.length === 1 ? '' : 's'}`}
+            </Text>
+          </View>
         </View>
 
-        {/* Search & Filter Toolbar */}
+        {directoryViewMode === 'users' ? (
+          <>
+            {/* Search & Filter Toolbar */}
         <View style={styles.toolbar}>
           <View style={styles.searchContainer}>
             <TextInput
               style={styles.searchInput}
-              placeholder="🔍 Search users by email..."
+              placeholder="🔍 Search users by name or email..."
               placeholderTextColor="#94a3b8"
               value={searchQuery}
               onChangeText={setSearchQuery}
@@ -1103,7 +1366,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           </View>
         ) : (
           <View style={styles.tableContainer}>
-            {filteredUsers.map(user => {
+            {paginatedUsers.map(user => {
               const isSelf = (currentUser?.email || '').toLowerCase() === user.email.toLowerCase();
               const roleStyle = getRoleBadgeStyle(user.role);
               const isLocked = Boolean(user.is_locked);
@@ -1245,6 +1508,35 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                           </TouchableOpacity>
                         )}
 
+                        {/* View Active Sessions Shortcut */}
+                        <TouchableOpacity
+                          style={[
+                            styles.actionBtn,
+                            Number(user.active_sessions || 0) > 0 && styles.sessionsActionBtn,
+                          ]}
+                          onPress={() => openUserSessions(user)}
+                        >
+                          <Text
+                            style={[
+                              styles.actionBtnText,
+                              Number(user.active_sessions || 0) > 0 && styles.sessionsActionBtnText,
+                            ]}
+                          >
+                            🖥️ Sessions ({user.active_sessions || 0})
+                          </Text>
+                        </TouchableOpacity>
+
+                        {/* Edit Display Name Modal Trigger */}
+                        <TouchableOpacity
+                          style={styles.actionBtn}
+                          onPress={() => {
+                            setEditNameModalUser(user);
+                            setEditDisplayNameDraft(user.name && user.name !== user.email ? user.name : '');
+                          }}
+                        >
+                          <Text style={styles.actionBtnText}>✏️ Edit Name</Text>
+                        </TouchableOpacity>
+
                         {/* Re-issue Link / Reset */}
                         <TouchableOpacity
                           style={styles.actionBtn}
@@ -1280,6 +1572,316 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               );
             })}
           </View>
+        )}
+
+        {/* Team Directory Pagination Bar */}
+        {filteredUsers.length > 0 && (
+          <View style={styles.auditPaginationBar}>
+            <View style={styles.auditPageSizeGroup}>
+              <Text style={styles.auditPageSizeLabel}>Per page:</Text>
+              {[10, 25, 50].map(size => (
+                <TouchableOpacity
+                  key={size}
+                  style={[styles.auditPageSizePill, userPageSize === size && styles.auditPageSizePillActive]}
+                  onPress={() => {
+                    setUserPageSize(size);
+                    setUserCurrentPage(1);
+                  }}
+                >
+                  <Text style={[styles.auditPageSizeText, userPageSize === size && styles.auditPageSizeTextActive]}>
+                    {size}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.auditPaginationButtons}>
+              <TouchableOpacity
+                style={[styles.pageButton, safeUserPage <= 1 && styles.disabledButton]}
+                disabled={safeUserPage <= 1}
+                onPress={() => setUserCurrentPage(1)}
+              >
+                <Text style={styles.pageButtonText}>« First</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.pageButton, safeUserPage <= 1 && styles.disabledButton]}
+                disabled={safeUserPage <= 1}
+                onPress={() => setUserCurrentPage(p => Math.max(1, p - 1))}
+              >
+                <Text style={styles.pageButtonText}>‹ Prev</Text>
+              </TouchableOpacity>
+
+              <Text style={styles.pageIndicator}>
+                Page {safeUserPage} of {userTotalPages}
+              </Text>
+
+              <TouchableOpacity
+                style={[styles.pageButton, safeUserPage >= userTotalPages && styles.disabledButton]}
+                disabled={safeUserPage >= userTotalPages}
+                onPress={() => setUserCurrentPage(p => Math.min(userTotalPages, p + 1))}
+              >
+                <Text style={styles.pageButtonText}>Next ›</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.pageButton, safeUserPage >= userTotalPages && styles.disabledButton]}
+                disabled={safeUserPage >= userTotalPages}
+                onPress={() => setUserCurrentPage(userTotalPages)}
+              >
+                <Text style={styles.pageButtonText}>Last »</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+          </>
+        ) : (
+          <>
+            {/* Active Sessions View Toolbar */}
+            {sessionUserFilter && (
+              <View style={styles.sessionFilterBanner}>
+                <Text style={styles.sessionFilterBannerText}>
+                  Showing active sessions for{' '}
+                  <Text style={{ fontWeight: '700' }}>
+                    {sessionUserFilter.name !== sessionUserFilter.email
+                      ? `${sessionUserFilter.name} (${sessionUserFilter.email})`
+                      : sessionUserFilter.email}
+                  </Text>
+                </Text>
+                <TouchableOpacity
+                  style={styles.clearSessionFilterBtn}
+                  onPress={() => {
+                    setSessionUserFilter(null);
+                    setSelectedSessionIds([]);
+                  }}
+                >
+                  <Text style={styles.clearSessionFilterText}>✕ Show All Users</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <View style={styles.toolbar}>
+              <View style={styles.searchContainer}>
+                <TextInput
+                  style={styles.searchInput}
+                  placeholder="🔍 Search sessions by user, email, IP, or browser..."
+                  placeholderTextColor="#94a3b8"
+                  value={sessionSearchQuery}
+                  onChangeText={setSessionSearchQuery}
+                  autoCapitalize="none"
+                />
+                {sessionSearchQuery.length > 0 && (
+                  <TouchableOpacity onPress={() => setSessionSearchQuery('')} style={styles.clearSearchButton}>
+                    <Text style={styles.clearSearchText}>✕</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              <View style={styles.sessionBulkActions}>
+                <TouchableOpacity
+                  style={styles.actionBtn}
+                  disabled={paginatedSessions.length === 0 || terminatingSessions}
+                  onPress={() => {
+                    const pageIds = paginatedSessions.map(s => s.id);
+                    if (allPageSessionsSelected) {
+                      const pageSet = new Set(pageIds);
+                      setSelectedSessionIds(prev => prev.filter(id => !pageSet.has(id)));
+                    } else {
+                      setSelectedSessionIds(prev => Array.from(new Set([...prev, ...pageIds])));
+                    }
+                  }}
+                >
+                  <Text style={styles.actionBtnText}>
+                    {allPageSessionsSelected ? '☐ Deselect Page' : '☑ Select Page'}
+                  </Text>
+                </TouchableOpacity>
+
+                {selectedSessionIds.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.actionBtn}
+                    disabled={terminatingSessions}
+                    onPress={() => setSelectedSessionIds([])}
+                  >
+                    <Text style={styles.actionBtnText}>Clear ({selectedSessionIds.length})</Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={[
+                    styles.terminateBulkBtn,
+                    (selectedSessionIds.length === 0 || terminatingSessions) && styles.disabledButton,
+                  ]}
+                  disabled={selectedSessionIds.length === 0 || terminatingSessions}
+                  onPress={() => handleConfirmTerminateSessions(selectedSessionIds)}
+                >
+                  {terminatingSessions ? (
+                    <ActivityIndicator color="#ffffff" size="small" />
+                  ) : (
+                    <Text style={styles.terminateBulkBtnText}>
+                      🛑 Terminate Selected ({selectedSessionIds.length})
+                    </Text>
+                  )}
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.actionBtn}
+                  disabled={loadingSessions}
+                  onPress={() => loadSessions(false)}
+                >
+                  <Text style={styles.actionBtnText}>↻ Refresh</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {loadingSessions ? (
+              <View style={styles.loadingContainer}>
+                <ActivityIndicator size="large" color="#2563eb" />
+                <Text style={styles.loadingText}>Loading active sessions...</Text>
+              </View>
+            ) : filteredSessions.length === 0 ? (
+              <View style={styles.emptyContainer}>
+                <Text style={styles.emptyTitle}>No active sessions found</Text>
+                <Text style={styles.emptySubtitle}>
+                  {sessionUserFilter
+                    ? `${sessionUserFilter.email} does not currently have any active sessions.`
+                    : 'No non-expired sessions match your search.'}
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.tableContainer}>
+                {paginatedSessions.map(sess => {
+                  const isSelected = selectedSessionIds.includes(sess.id);
+                  const roleStyle = getRoleBadgeStyle(sess.userRole);
+                  return (
+                    <View
+                      key={sess.id}
+                      style={[
+                        styles.sessionRow,
+                        isSelected && styles.sessionRowSelected,
+                      ]}
+                    >
+                      <TouchableOpacity
+                        style={styles.sessionSelectHit}
+                        onPress={() => toggleSelectSession(sess.id)}
+                        disabled={terminatingSessions}
+                        accessibilityLabel={`Select session for ${sess.userEmail}`}
+                      >
+                        <View style={[styles.sessionCheckbox, isSelected && styles.sessionCheckboxChecked]}>
+                          {isSelected && <Text style={styles.sessionCheckboxTick}>✓</Text>}
+                        </View>
+                      </TouchableOpacity>
+
+                      <View style={{ flex: 1, minWidth: 220 }}>
+                        <View style={styles.userEmailRow}>
+                          <Text style={styles.userEmail}>
+                            {sess.userName && sess.userName !== sess.userEmail
+                              ? `${sess.userName} (${sess.userEmail})`
+                              : sess.userEmail}
+                          </Text>
+                          <View style={[styles.badgePill, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}>
+                            <Text style={[styles.badgePillText, { color: roleStyle.text }]}>
+                              {formatRoleLabel(sess.userRole)}
+                            </Text>
+                          </View>
+                          {sess.isCurrentSession && (
+                            <View style={styles.selfBadge}>
+                              <Text style={styles.selfBadgeText}>THIS SESSION</Text>
+                            </View>
+                          )}
+                        </View>
+
+                        <Text style={styles.sessionDeviceText}>
+                          🖥️ {formatUserAgentSummary(sess.userAgent)}
+                          {sess.ipAddress ? ` • IP: ${sess.ipAddress}` : ''}
+                        </Text>
+
+                        {sess.userAgent ? (
+                          <Text style={styles.sessionUaSub} numberOfLines={1}>
+                            {sess.userAgent}
+                          </Text>
+                        ) : null}
+
+                        <Text style={styles.userMeta}>
+                          Started: {sess.createdAt ? formatCSTDateTime(sess.createdAt) : 'Unknown'} • Last Active:{' '}
+                          {sess.updatedAt ? formatCSTDateTime(sess.updatedAt) : 'Unknown'} • Expires:{' '}
+                          {sess.expiresAt ? formatCSTDateTime(sess.expiresAt) : 'Unknown'}
+                        </Text>
+                      </View>
+
+                      <TouchableOpacity
+                        style={[styles.terminateSingleBtn, terminatingSessions && styles.disabledButton]}
+                        disabled={terminatingSessions}
+                        onPress={() => handleConfirmTerminateSessions([sess.id])}
+                      >
+                        <Text style={styles.terminateSingleBtnText}>Terminate</Text>
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* Active Sessions Pagination Bar */}
+            {filteredSessions.length > 0 && (
+              <View style={styles.auditPaginationBar}>
+                <View style={styles.auditPageSizeGroup}>
+                  <Text style={styles.auditPageSizeLabel}>Per page:</Text>
+                  {[10, 25, 50].map(size => (
+                    <TouchableOpacity
+                      key={size}
+                      style={[styles.auditPageSizePill, sessionPageSize === size && styles.auditPageSizePillActive]}
+                      onPress={() => {
+                        setSessionPageSize(size);
+                        setSessionCurrentPage(1);
+                      }}
+                    >
+                      <Text style={[styles.auditPageSizeText, sessionPageSize === size && styles.auditPageSizeTextActive]}>
+                        {size}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <View style={styles.auditPaginationButtons}>
+                  <TouchableOpacity
+                    style={[styles.pageButton, safeSessionPage <= 1 && styles.disabledButton]}
+                    disabled={safeSessionPage <= 1}
+                    onPress={() => setSessionCurrentPage(1)}
+                  >
+                    <Text style={styles.pageButtonText}>« First</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.pageButton, safeSessionPage <= 1 && styles.disabledButton]}
+                    disabled={safeSessionPage <= 1}
+                    onPress={() => setSessionCurrentPage(p => Math.max(1, p - 1))}
+                  >
+                    <Text style={styles.pageButtonText}>‹ Prev</Text>
+                  </TouchableOpacity>
+
+                  <Text style={styles.pageIndicator}>
+                    Page {safeSessionPage} of {sessionTotalPages}
+                  </Text>
+
+                  <TouchableOpacity
+                    style={[styles.pageButton, safeSessionPage >= sessionTotalPages && styles.disabledButton]}
+                    disabled={safeSessionPage >= sessionTotalPages}
+                    onPress={() => setSessionCurrentPage(p => Math.min(sessionTotalPages, p + 1))}
+                  >
+                    <Text style={styles.pageButtonText}>Next ›</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.pageButton, safeSessionPage >= sessionTotalPages && styles.disabledButton]}
+                    disabled={safeSessionPage >= sessionTotalPages}
+                    onPress={() => setSessionCurrentPage(sessionTotalPages)}
+                  >
+                    <Text style={styles.pageButtonText}>Last »</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+          </>
         )}
       </View>
 
@@ -1717,9 +2319,9 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         <View style={styles.maintenanceRow}>
           {/* 1. Retention Purge */}
           <View style={styles.maintenanceCol}>
-            <Text style={styles.maintenanceHeading}>1-Year Retention Policy Sweep</Text>
+            <Text style={styles.maintenanceHeading}>3-Year Retention Policy Sweep</Text>
             <Text style={styles.maintenanceDesc}>
-              Archives inactive historical bookings older than 365 days into permanent rollup metrics and frees staging records.
+              Archives inactive historical stays older than 3 years into permanent rollup metrics and cascades deletion to charges, legal notes, correspondence, outreach notes, orphaned profiles, and staging records.
             </Text>
             <TouchableOpacity
               style={[styles.purgeButton, purgeLoading && styles.disabledButton]}
@@ -1729,7 +2331,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               {purgeLoading ? (
                 <ActivityIndicator color="#fff" size="small" />
               ) : (
-                <Text style={styles.purgeButtonText}>🧹 Run 1-Year Retention Sweep</Text>
+                <Text style={styles.purgeButtonText}>🧹 Run 3-Year Retention Sweep</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -1934,6 +2536,64 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   <ActivityIndicator color="#fff" size="small" />
                 ) : (
                   <Text style={styles.primaryButtonText}>Confirm & Continue</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: Edit User Display Name */}
+      <Modal
+        visible={editNameModalUser !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!editNameLoading) setEditNameModalUser(null);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>✏️ Edit Display Name</Text>
+            <Text style={styles.modalSubtitle}>
+              Set a friendly display name for <Text style={{ fontWeight: '700' }}>{editNameModalUser?.email}</Text>.
+              {editNameModalUser && Number(editNameModalUser.active_penpal_matches || 0) > 0
+                ? ` This will also update ${editNameModalUser.active_penpal_matches} active linked penpal match(es).`
+                : ' Plain-text penpal names matching this display name will auto-link during future imports & merges.'}
+            </Text>
+
+            <Text style={styles.inputLabel}>Friendly Display Name</Text>
+            <TextInput
+              style={styles.textInput}
+              placeholder="e.g., Jane D."
+              placeholderTextColor="#94a3b8"
+              value={editDisplayNameDraft}
+              onChangeText={setEditDisplayNameDraft}
+              maxLength={80}
+              autoFocus
+            />
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelButton}
+                onPress={() => setEditNameModalUser(null)}
+                disabled={editNameLoading}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.primaryButton,
+                  (editNameLoading || !editDisplayNameDraft.trim()) && styles.disabledButton,
+                ]}
+                onPress={handleSaveUserDisplayName}
+                disabled={editNameLoading || !editDisplayNameDraft.trim()}
+              >
+                {editNameLoading ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>Save Name</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -3165,5 +3825,153 @@ const styles = StyleSheet.create({
     color: '#475569',
     fontWeight: '600',
     fontSize: 13,
+  },
+  directoryModeWrap: {
+    alignItems: 'flex-end',
+    gap: 6,
+  },
+  directoryModeTabs: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 4,
+  },
+  directoryModeTab: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+  },
+  directoryModeTabActive: {
+    backgroundColor: '#0f172a',
+  },
+  directoryModeTabText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  directoryModeTabTextActive: {
+    color: '#ffffff',
+  },
+  sessionsActionBtn: {
+    backgroundColor: '#eff6ff',
+    borderColor: '#93c5fd',
+  },
+  sessionsActionBtnText: {
+    color: '#1d4ed8',
+  },
+  sessionFilterBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    backgroundColor: '#eff6ff',
+    borderColor: '#93c5fd',
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  sessionFilterBannerText: {
+    fontSize: 12,
+    color: '#1e40af',
+    flex: 1,
+  },
+  clearSessionFilterBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#93c5fd',
+  },
+  clearSessionFilterText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1d4ed8',
+  },
+  sessionBulkActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  terminateBulkBtn: {
+    backgroundColor: '#dc2626',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  terminateBulkBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  sessionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    backgroundColor: '#f8fafc',
+    flexWrap: 'wrap',
+  },
+  sessionRowSelected: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fca5a5',
+  },
+  sessionSelectHit: {
+    padding: 4,
+  },
+  sessionCheckbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: '#94a3b8',
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sessionCheckboxChecked: {
+    backgroundColor: '#dc2626',
+    borderColor: '#dc2626',
+  },
+  sessionCheckboxTick: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  sessionDeviceText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+    marginTop: 4,
+  },
+  sessionUaSub: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  terminateSingleBtn: {
+    backgroundColor: '#fee2e2',
+    borderWidth: 1,
+    borderColor: '#fca5a5',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 6,
+  },
+  terminateSingleBtnText: {
+    color: '#b91c1c',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

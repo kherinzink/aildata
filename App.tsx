@@ -71,7 +71,7 @@ export default function App() {
       const userRole = (currentUser?.role || 'viewer').toLowerCase();
       if (userRole === 'penpal') {
         setActiveTab('my_penpals');
-      } else if (activeTab === 'my_penpals') {
+      } else if (userRole === 'viewer' && activeTab === 'my_penpals') {
         setActiveTab('dashboard');
       }
       loadData(userRole);
@@ -126,7 +126,9 @@ export default function App() {
 
   const role = (currentUser?.role || 'viewer').toLowerCase();
   const isPenpal = role === 'penpal';
+  const isViewer = role === 'viewer';
   const isAdmin = role === 'admin';
+  const canUseMyPenpals = !isViewer;
   const canModify = role === 'admin' || role === 'analyst';
   const canManagePenpals = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
   const canAccessAnalytics = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
@@ -162,10 +164,10 @@ export default function App() {
               style={[styles.userBadge, { backgroundColor: roleStyle.bg, borderColor: roleStyle.border }]}
               onPress={() => setShowSecurityModal(true)}
               accessibilityRole="button"
-              accessibilityLabel="Account Security Settings"
+              accessibilityLabel="Account & Security Settings"
             >
               <Text style={[styles.userText, { color: roleStyle.text }]} numberOfLines={1}>
-                🔐 {currentUser.email} • {formatRoleLabel(role)}
+                👤 {currentUser.name || currentUser.email} • {formatRoleLabel(role)}
               </Text>
             </TouchableOpacity>
           )}
@@ -188,15 +190,26 @@ export default function App() {
           contentContainerStyle={styles.tabBarScroll}
         >
           {isPenpal ? (
-            <TouchableOpacity
-              style={[styles.tab, activeTab === 'my_penpals' && styles.activeTab]}
-              onPress={() => {
-                setActiveTab('my_penpals');
-                loadData('penpal');
-              }}
-            >
-              <Text style={[styles.tabText, activeTab === 'my_penpals' && styles.activeTabText]}>✉️ My Penpals</Text>
-            </TouchableOpacity>
+            <>
+              <TouchableOpacity
+                style={[styles.tab, activeTab === 'my_penpals' && styles.activeTab]}
+                onPress={() => {
+                  setActiveTab('my_penpals');
+                  loadData('penpal');
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'my_penpals' && styles.activeTabText]}>✉️ My Penpals</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.tab, activeTab === 'dashboard' && styles.activeTab]}
+                onPress={() => {
+                  setActiveTab('dashboard');
+                  loadData('penpal');
+                }}
+              >
+                <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
+              </TouchableOpacity>
+            </>
           ) : (
             <>
               <TouchableOpacity 
@@ -209,6 +222,18 @@ export default function App() {
                 <Text style={[styles.tabText, activeTab === 'dashboard' && styles.activeTabText]}>📈 Dashboard</Text>
               </TouchableOpacity>
 
+              {canUseMyPenpals && (
+                <TouchableOpacity
+                  style={[styles.tab, activeTab === 'my_penpals' && styles.activeTab]}
+                  onPress={() => {
+                    setActiveTab('my_penpals');
+                    loadData();
+                  }}
+                >
+                  <Text style={[styles.tabText, activeTab === 'my_penpals' && styles.activeTabText]}>✉️ My Penpals</Text>
+                </TouchableOpacity>
+              )}
+
               {canManagePenpals && (
                 <TouchableOpacity
                   style={[styles.tab, activeTab === 'penpals' && styles.activeTab]}
@@ -217,7 +242,7 @@ export default function App() {
                     loadData();
                   }}
                 >
-                  <Text style={[styles.tabText, activeTab === 'penpals' && styles.activeTabText]}>✉️ Penpals</Text>
+                  <Text style={[styles.tabText, activeTab === 'penpals' && styles.activeTabText]}>🤝 Penpal Coord</Text>
                 </TouchableOpacity>
               )}
 
@@ -276,10 +301,10 @@ export default function App() {
 
       {/* Active View Content */}
       <View style={styles.contentContainer}>
-        {isPenpal && (
+        {canUseMyPenpals && activeTab === 'my_penpals' && (
           <MyPenpalsView currentUser={currentUser} refreshKey={refreshKey} />
         )}
-        {!isPenpal && activeTab === 'dashboard' && (
+        {activeTab === 'dashboard' && (
           <DashboardView 
             refreshKey={refreshKey}
             storageMode={storageMode} 
@@ -298,7 +323,10 @@ export default function App() {
           <AdminView 
             currentUser={currentUser}
             storageMode={storageMode}
-            onDataChanged={loadData}
+            onDataChanged={async () => {
+              await hydrateSession();
+              await loadData();
+            }}
             onForceRelogin={handleLogout}
           />
         )}
@@ -318,7 +346,10 @@ export default function App() {
         visible={showSecurityModal}
         user={currentUser}
         onClose={() => setShowSecurityModal(false)}
-        onSecurityChanged={hydrateSession}
+        onSecurityChanged={async () => {
+          await hydrateSession();
+          setRefreshKey(prev => prev + 1);
+        }}
       />
     </SafeAreaView>
   );

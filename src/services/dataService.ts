@@ -103,6 +103,7 @@ export interface PenpalVolunteer {
   id: string;
   name: string;
   email: string;
+  role?: UserRole;
   activeMatches: number;
   totalMatches: number;
   createdAt?: string | null;
@@ -393,7 +394,7 @@ export async function inviteUser(email: string, role: string = 'viewer', name?: 
   return data;
 }
 
-export async function validateInvite(token: string): Promise<{ valid: boolean; email?: string; role?: string; error?: string }> {
+export async function validateInvite(token: string): Promise<{ valid: boolean; email?: string; name?: string; role?: string; error?: string }> {
   try {
     const res = await fetch(`${API_URL}/api/auth/invite/${encodeURIComponent(token)}`, { credentials: 'include' });
     const data = await res.json();
@@ -403,15 +404,29 @@ export async function validateInvite(token: string): Promise<{ valid: boolean; e
   }
 }
 
-export async function activateAccount(token: string, password: string): Promise<{ success: boolean; user: AuthUser }> {
+export async function activateAccount(token: string, password: string, name?: string): Promise<{ success: boolean; user: AuthUser }> {
   const res = await fetch(`${API_URL}/api/auth/activate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     credentials: 'include',
-    body: JSON.stringify({ token, password })
+    body: JSON.stringify({ token, password, ...(name?.trim() ? { name: name.trim() } : {}) })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to activate account');
+  if (data.user) {
+    cachedSessionUser = data.user as AuthUser;
+  }
+  return data;
+}
+
+export async function updateMyDisplayName(name: string): Promise<{ success: boolean; user: AuthUser; syncedActiveMatches: number }> {
+  const res = await apiFetch(`${API_URL}/api/auth/profile`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name.trim() })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update display name');
   if (data.user) {
     cachedSessionUser = data.user as AuthUser;
   }
@@ -524,6 +539,43 @@ export async function logoutUser(): Promise<void> {
   }
 }
 
+export interface AdminSessionItem {
+  id: string;
+  userId: string;
+  userName: string;
+  userEmail: string;
+  userRole: UserRole;
+  userStatus: 'active' | 'suspended' | string;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  expiresAt?: string | null;
+  stepUpVerifiedAt?: string | null;
+  isCurrentSession: boolean;
+}
+
+export async function getAdminSessions(userId?: string): Promise<AdminSessionItem[]> {
+  const qs = userId ? `?userId=${encodeURIComponent(userId)}` : '';
+  const res = await apiFetch(`${API_URL}/api/admin/sessions${qs}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load active sessions');
+  return data.sessions || [];
+}
+
+export async function terminateAdminSessions(
+  sessionIds: string[]
+): Promise<{ success: boolean; terminatedCount: number; terminatedOwnCurrentSession: boolean }> {
+  const res = await apiFetch(`${API_URL}/api/admin/sessions/terminate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sessionIds })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to terminate session(s)');
+  return data;
+}
+
 export async function getAdminUsers(): Promise<AdminUser[]> {
   const res = await apiFetch(`${API_URL}/api/admin/users`);
   if (!res.ok) {
@@ -623,7 +675,24 @@ export async function verifyStepUp(password: string): Promise<{ success: boolean
   return data;
 }
 
-export async function updateUserRole(userId: string, role: UserRole): Promise<{ id: string; email: string; role: string }> {
+export async function updateUserDisplayName(
+  userId: string,
+  name: string
+): Promise<{ id: string; email: string; name: string; syncedActiveMatches: number }> {
+  const res = await apiFetch(`${API_URL}/api/admin/users/${encodeURIComponent(userId)}/name`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: name.trim() })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update display name');
+  return { ...data.user, syncedActiveMatches: Number(data.syncedActiveMatches || 0) };
+}
+
+export async function updateUserRole(
+  userId: string,
+  role: UserRole
+): Promise<{ id: string; email: string; role: string; autoEndedMatches?: number }> {
   const res = await apiFetch(`${API_URL}/api/admin/users/${userId}/role`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
@@ -631,7 +700,7 @@ export async function updateUserRole(userId: string, role: UserRole): Promise<{ 
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to update user role');
-  return data.user;
+  return { ...data.user, autoEndedMatches: data.autoEndedMatches };
 }
 
 export async function updateUserStatus(userId: string, status: 'active' | 'suspended'): Promise<{ id: string; email: string; status: string; autoEndedMatches?: number }> {
@@ -755,6 +824,7 @@ export async function getDetainees(params?: {
   offset?: number;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
+  myMatches?: boolean;
   matchStatus?: 'active' | 'former' | 'all';
   custody?: 'active' | 'released' | 'all';
   penpalFilter?: 'unassigned' | 'assigned' | 'linked' | 'unlinked' | 'all';
@@ -766,6 +836,7 @@ export async function getDetainees(params?: {
   if (params?.offset) query.set('offset', String(params.offset));
   if (params?.sortBy) query.set('sortBy', params.sortBy);
   if (params?.sortOrder) query.set('sortOrder', params.sortOrder);
+  if (params?.myMatches) query.set('myMatches', 'true');
   if (params?.matchStatus && params.matchStatus !== 'all') query.set('matchStatus', params.matchStatus);
   if (params?.custody && params.custody !== 'all') query.set('custody', params.custody);
   if (params?.penpalFilter && params.penpalFilter !== 'all') query.set('penpalFilter', params.penpalFilter);
@@ -1004,16 +1075,36 @@ export async function queryAnalyticsSummary(
   return data;
 }
 
+export type AnalyticsDrilldownSortBy =
+  | 'name'
+  | 'jacket_number'
+  | 'country'
+  | 'book_date_gcj'
+  | 'departure_date'
+  | 'days_in_gcj'
+  | 'came_from'
+  | 'judge_ordered';
+
+export type AnalyticsDrilldownSortOrder = 'asc' | 'desc';
+
 export async function queryAnalyticsDrilldown(
   filter: AnalyticsFilter,
   slice: AnalyticsDrilldownSlice,
   limit = 50,
-  offset = 0
-): Promise<{ results: DetaineeSummary[]; total: number; asOfDate: string }> {
+  offset = 0,
+  sortBy: AnalyticsDrilldownSortBy = 'book_date_gcj',
+  sortOrder: AnalyticsDrilldownSortOrder = 'desc'
+): Promise<{
+  results: DetaineeSummary[];
+  total: number;
+  asOfDate: string;
+  sortBy?: AnalyticsDrilldownSortBy;
+  sortOrder?: AnalyticsDrilldownSortOrder;
+}> {
   const res = await apiFetch(`${API_URL}/api/analytics/drilldown`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ filter, slice, limit, offset })
+    body: JSON.stringify({ filter, slice, limit, offset, sortBy, sortOrder })
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to load analytics drill-down');

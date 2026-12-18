@@ -11,7 +11,7 @@ import {
   Platform,
 } from 'react-native';
 import { authClient, isWebAuthnSupported } from '../services/authClient';
-import { AuthUser } from '../services/dataService';
+import { AuthUser, updateMyDisplayName } from '../services/dataService';
 import { QrCodeSvg } from './QrCodeSvg';
 
 interface AccountSecurityModalProps {
@@ -61,6 +61,10 @@ export function AccountSecurityModal({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Profile Display Name State
+  const [displayNameDraft, setDisplayNameDraft] = useState<string>(user?.name || '');
+  const [savingName, setSavingName] = useState<boolean>(false);
+
   // TOTP 2FA State
   const [twoFactorEnabled, setTwoFactorEnabled] = useState<boolean>(Boolean(user?.twoFactorEnabled));
   const [totpPassword, setTotpPassword] = useState('');
@@ -105,6 +109,7 @@ export function AccountSecurityModal({
   useEffect(() => {
     if (visible) {
       setTwoFactorEnabled(Boolean(user?.twoFactorEnabled));
+      setDisplayNameDraft(user?.name || '');
       setStatusMessage(null);
       setErrorMessage(null);
       setSetupUri(null);
@@ -113,7 +118,32 @@ export function AccountSecurityModal({
       setVerifyCode('');
       loadSecurityData();
     }
-  }, [visible, user?.twoFactorEnabled]);
+  }, [visible, user?.twoFactorEnabled, user?.name]);
+
+  const handleSaveDisplayName = async () => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const trimmed = displayNameDraft.trim();
+    if (!trimmed) {
+      setErrorMessage('Display name cannot be empty.');
+      return;
+    }
+    setSavingName(true);
+    try {
+      const res = await updateMyDisplayName(trimmed);
+      setDisplayNameDraft(res.user?.name || trimmed);
+      const syncNote =
+        res.syncedActiveMatches > 0
+          ? ` Updated ${res.syncedActiveMatches} active penpal match${res.syncedActiveMatches === 1 ? '' : 'es'}.`
+          : '';
+      setStatusMessage(`Display name updated to "${res.user?.name || trimmed}".${syncNote}`);
+      onSecurityChanged();
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Failed to update display name.');
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   const copyToClipboard = async (text: string, label: string) => {
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -280,10 +310,10 @@ export function AccountSecurityModal({
           <View style={styles.modalHeader}>
             <View style={{ flex: 1, paddingRight: 10 }}>
               <Text style={styles.modalTitle}>
-                {mandatoryEnrollment ? '🛡️ MFA Enrollment Required' : '🔐 Account Security'}
+                {mandatoryEnrollment ? '🛡️ MFA Enrollment Required' : '👤 Account & Security'}
               </Text>
               <Text style={styles.modalSubtitle}>
-                {user?.email} • {(user?.role || 'viewer').replace(/_/g, ' ').toUpperCase()}
+                {user?.name && user.name !== user.email ? `${user.name} (${user.email})` : user?.email} • {(user?.role || 'viewer').replace(/_/g, ' ').toUpperCase()}
               </Text>
             </View>
             {mandatoryEnrollment ? (
@@ -323,6 +353,49 @@ export function AccountSecurityModal({
               <ActivityIndicator size="large" color="#2563eb" style={{ marginVertical: 24 }} />
             ) : (
               <>
+                {/* 0. Profile & Friendly Display Name (available once MFA is enrolled) */}
+                {!mandatoryEnrollment && (
+                  <View style={styles.section}>
+                    <View style={styles.sectionHeader}>
+                      <Text style={styles.sectionTitle}>👤 Profile Display Name</Text>
+                    </View>
+                    <Text style={styles.helperText}>
+                      Choose a friendly name shown in the header, team lists, and outreach notes.
+                      {user?.role !== 'viewer'
+                        ? ' Updating your display name also updates your name on any active penpal matches.'
+                        : ''}
+                    </Text>
+                    <View style={styles.addRow}>
+                      <TextInput
+                        style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                        placeholder="e.g., Jane D."
+                        placeholderTextColor="#94a3b8"
+                        value={displayNameDraft}
+                        onChangeText={setDisplayNameDraft}
+                        maxLength={80}
+                      />
+                      <TouchableOpacity
+                        style={[
+                          styles.secondaryActionBtn,
+                          (savingName || !displayNameDraft.trim() || displayNameDraft.trim() === (user?.name || '').trim()) && { opacity: 0.5 },
+                        ]}
+                        onPress={handleSaveDisplayName}
+                        disabled={
+                          savingName ||
+                          !displayNameDraft.trim() ||
+                          displayNameDraft.trim() === (user?.name || '').trim()
+                        }
+                      >
+                        {savingName ? (
+                          <ActivityIndicator color="#fff" size="small" />
+                        ) : (
+                          <Text style={styles.secondaryActionBtnText}>Save Name</Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
                 {/* 1. Passkeys (WebAuthn) Section — Fastest 1-Click Option (No Phone / No Copy-Paste) */}
                 <View style={styles.section}>
                   <View style={styles.sectionHeader}>

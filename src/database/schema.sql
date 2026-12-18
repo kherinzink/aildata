@@ -100,11 +100,28 @@ CREATE TABLE IF NOT EXISTS correspondence (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     detainee_id TEXT,
     penpal TEXT,
+    penpal_user_id TEXT,
     loc_note TEXT,
     is_active INTEGER NOT NULL DEFAULT 1,
     assigned_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     ended_at DATETIME,
-    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE
+    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
+    FOREIGN KEY(penpal_user_id) REFERENCES user(id) ON DELETE SET NULL
+);
+
+-- Chronological Penpal Outreach & Check-In Notes
+CREATE TABLE IF NOT EXISTS correspondence_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    detainee_id TEXT NOT NULL,
+    correspondence_id INTEGER,
+    author_user_id TEXT,
+    author_name TEXT NOT NULL,
+    author_email TEXT,
+    note TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
+    FOREIGN KEY(correspondence_id) REFERENCES correspondence(id) ON DELETE SET NULL,
+    FOREIGN KEY(author_user_id) REFERENCES user(id) ON DELETE SET NULL
 );
 
 -- 4. Better Auth Tables (Users, Sessions, Accounts, TOTP 2FA, Passkeys, Rate Limiting)

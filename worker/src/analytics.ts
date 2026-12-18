@@ -36,6 +36,29 @@ export type PivotDimension =
   | 'penpal_status'
   | 'habeas_status';
 
+export type AnalyticsDrilldownSortBy =
+  | 'name'
+  | 'jacket_number'
+  | 'country'
+  | 'book_date_gcj'
+  | 'departure_date'
+  | 'days_in_gcj'
+  | 'came_from'
+  | 'judge_ordered';
+
+export type AnalyticsDrilldownSortOrder = 'asc' | 'desc';
+
+export const ALLOWED_DRILLDOWN_SORT_FIELDS = new Set<AnalyticsDrilldownSortBy>([
+  'name',
+  'jacket_number',
+  'country',
+  'book_date_gcj',
+  'departure_date',
+  'days_in_gcj',
+  'came_from',
+  'judge_ordered',
+]);
+
 export interface AnalyticsDrilldownSlice {
   rowDim?: PivotDimension;
   rowVal?: string;
@@ -256,7 +279,7 @@ function getRowDimensionValue(row: CohortRow, dim: PivotDimension): string {
     case 'sex':
       return row.sex?.trim() || 'Unknown';
     case 'custody_status':
-      return row.is_active ? 'In Custody' : 'Departed';
+      return row.is_active ? 'In Custody' : 'Left Facility';
     case 'los_bucket':
       return computeLosBucket(row.days_in_gcj);
     case 'penpal_status':
@@ -902,16 +925,78 @@ export async function runAnalyticsSummary(
   };
 }
 
+const TEXT_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' });
+const NUMERIC_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+function compareNullableText(
+  a: string | null | undefined,
+  b: string | null | undefined,
+  dir: 1 | -1,
+  numeric = false
+): number {
+  const sa = a ? a.trim() : '';
+  const sb = b ? b.trim() : '';
+  if (!sa && !sb) return 0;
+  if (!sa) return 1;
+  if (!sb) return -1;
+  return (numeric ? NUMERIC_COLLATOR.compare(sa, sb) : TEXT_COLLATOR.compare(sa, sb)) * dir;
+}
+
+function compareNullableIsoDate(
+  a: string | null | undefined,
+  b: string | null | undefined,
+  dir: 1 | -1
+): number {
+  const da = a ? a.trim().substring(0, 10) : '';
+  const db = b ? b.trim().substring(0, 10) : '';
+  const va = VALID_ISO_RE.test(da) ? da : '';
+  const vb = VALID_ISO_RE.test(db) ? db : '';
+  if (!va && !vb) return 0;
+  if (!va) return 1;
+  if (!vb) return -1;
+  if (va === vb) return 0;
+  return (va < vb ? -1 : 1) * dir;
+}
+
+function compareNullableNumber(
+  a: number | null | undefined,
+  b: number | null | undefined,
+  dir: 1 | -1
+): number {
+  const na = a !== null && a !== undefined && Number.isFinite(Number(a)) ? Number(a) : null;
+  const nb = b !== null && b !== undefined && Number.isFinite(Number(b)) ? Number(b) : null;
+  if (na === null && nb === null) return 0;
+  if (na === null) return 1;
+  if (nb === null) return -1;
+  if (na === nb) return 0;
+  return (na < nb ? -1 : 1) * dir;
+}
+
 export async function runAnalyticsDrilldown(
   db: D1Database,
   filter: AnalyticsFilter = {},
   slice: AnalyticsDrilldownSlice = {},
   limit = 50,
-  offset = 0
-): Promise<{ results: any[]; total: number; asOfDate: string }> {
+  offset = 0,
+  sortBy: AnalyticsDrilldownSortBy = 'book_date_gcj',
+  sortOrder: AnalyticsDrilldownSortOrder = 'desc'
+): Promise<{
+  results: any[];
+  total: number;
+  asOfDate: string;
+  sortBy: AnalyticsDrilldownSortBy;
+  sortOrder: AnalyticsDrilldownSortOrder;
+}> {
   const asOf = resolveAsOf(filter.asOfDate);
-  const safeLimit = Math.min(Math.max(1, Number(limit) || 50), 200);
-  const safeOffset = Math.max(0, Number(offset) || 0);
+  const parsedLimit = Number(limit);
+  const parsedOffset = Number(offset);
+  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(1, Math.floor(parsedLimit)), 200) : 50;
+  const safeOffset = Number.isFinite(parsedOffset) ? Math.max(0, Math.floor(parsedOffset)) : 0;
+  const effectiveSortBy: AnalyticsDrilldownSortBy = ALLOWED_DRILLDOWN_SORT_FIELDS.has(sortBy)
+    ? sortBy
+    : 'book_date_gcj';
+  const effectiveSortOrder: AnalyticsDrilldownSortOrder = sortOrder === 'asc' ? 'asc' : 'desc';
+  const dir: 1 | -1 = effectiveSortOrder === 'asc' ? 1 : -1;
 
   const { sql, params } = buildCohortQuery(filter, asOf);
   const res = await db.prepare(sql).bind(...params).all<CohortRow>();
@@ -989,6 +1074,49 @@ export async function runAnalyticsDrilldown(
     rows = rows.filter(r => repeatIds.has(r.detainee_id));
   }
 
+  // Sort the entire filtered cohort deterministically before slicing the requested page
+  rows.sort((a, b) => {
+    let primary = 0;
+    switch (effectiveSortBy) {
+      case 'name':
+        primary = compareNullableText(a.name, b.name, dir);
+        break;
+      case 'jacket_number':
+        primary = compareNullableText(a.jacket_number, b.jacket_number, dir, true);
+        break;
+      case 'country':
+        primary = compareNullableText(a.country, b.country, dir);
+        break;
+      case 'book_date_gcj':
+        primary = compareNullableIsoDate(a.book_date_gcj, b.book_date_gcj, dir);
+        break;
+      case 'departure_date':
+        primary = compareNullableIsoDate(a.departure_date, b.departure_date, dir);
+        break;
+      case 'days_in_gcj':
+        primary = compareNullableNumber(a.days_in_gcj, b.days_in_gcj, dir);
+        break;
+      case 'came_from':
+        primary = compareNullableText(a.came_from, b.came_from, dir);
+        break;
+      case 'judge_ordered':
+        primary = compareNullableText(a.judge_ordered, b.judge_ordered, dir);
+        break;
+    }
+    if (primary !== 0) return primary;
+
+    // Deterministic tie-breakers so pagination stays stable across pages
+    if (effectiveSortBy !== 'book_date_gcj') {
+      const bookTie = compareNullableIsoDate(a.book_date_gcj, b.book_date_gcj, -1);
+      if (bookTie !== 0) return bookTie;
+    }
+    if (effectiveSortBy !== 'name') {
+      const nameTie = compareNullableText(a.name, b.name, 1);
+      if (nameTie !== 0) return nameTie;
+    }
+    return String(a.detention_id || '').localeCompare(String(b.detention_id || ''));
+  });
+
   const total = rows.length;
   const paged = rows.slice(safeOffset, safeOffset + safeLimit).map(r => ({
     id: r.detainee_id,
@@ -1019,5 +1147,11 @@ export async function runAnalyticsDrilldown(
     is_active: Boolean(r.is_active)
   }));
 
-  return { results: paged, total, asOfDate: asOf };
+  return {
+    results: paged,
+    total,
+    asOfDate: asOf,
+    sortBy: effectiveSortBy,
+    sortOrder: effectiveSortOrder,
+  };
 }

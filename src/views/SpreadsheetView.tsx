@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView } from 'react-native';
-import { DynamicRecord, getDetainees, getDetaineeDetail, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
+import { DynamicRecord, getDetainees, getDetaineeDetail, getPenpalVolunteers, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
+import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
 
 interface SpreadsheetViewProps {
   records?: DynamicRecord[];
@@ -122,10 +123,36 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     field: string;
     value: string;
     originalValue: string;
+    penpalUserId?: string | null;
+    originalPenpalUserId?: string | null;
+    penpalMode?: 'account' | 'freetext';
+    detaineeName?: string;
   } | null>(null);
   const [cellDatePickerVisible, setCellDatePickerVisible] = useState(false);
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Lazy-loaded volunteer directory for Penpal cell & detail modal pickers
+  const [penpalVolunteers, setPenpalVolunteers] = useState<PenpalVolunteer[]>([]);
+  const [penpalVolunteersLoaded, setPenpalVolunteersLoaded] = useState(false);
+  const [penpalVolunteersLoading, setPenpalVolunteersLoading] = useState(false);
+
+  const loadPenpalVolunteers = async (force = false) => {
+    if (!(isFullEditor || isCoordinator)) return [];
+    if (!force && penpalVolunteersLoaded) return penpalVolunteers;
+    setPenpalVolunteersLoading(true);
+    try {
+      const res = await getPenpalVolunteers();
+      const list = res.volunteers || [];
+      setPenpalVolunteers(list);
+      setPenpalVolunteersLoaded(true);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setPenpalVolunteersLoading(false);
+    }
+  };
 
   // Debounce search input so typing doesn't flood D1 with concurrent queries per keystroke
   useEffect(() => {
@@ -186,7 +213,11 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       Race: d?.race || '',
       Sex: d?.sex || '',
       'Book Date': d?.book_date_gcj || '',
-      'Depart Date': d?.departure_date || 'In Custody',
+      'Depart Date':
+        !d?.departure_date ||
+        ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(d.departure_date).trim().toLowerCase())
+          ? 'In Custody'
+          : d.departure_date,
       'Days in GCJ': d?.days_in_gcj != null ? String(d.days_in_gcj) : '',
       Cell: d?.cell || '',
       'Days Prior': d?.days_prior_facility != null ? String(d.days_prior_facility) : '',
@@ -289,10 +320,41 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
   };
 
   const handleCellClick = (row: any, col: string, val: string) => {
+    const cleanVal = val === '—' || val === 'In Custody' ? '' : val;
+    if (col === 'Penpal') {
+      const rec: DetaineeSummary | undefined = row.__normalizedRecord;
+      const currentUserId = rec?.penpal_user_id ?? null;
+      const initialMode: 'account' | 'freetext' = currentUserId
+        ? 'account'
+        : cleanVal
+        ? 'freetext'
+        : 'account';
+      setEditingCell({
+        rowId: row.id,
+        field: col,
+        value: cleanVal,
+        originalValue: val,
+        penpalUserId: currentUserId,
+        originalPenpalUserId: currentUserId,
+        penpalMode: initialMode,
+        detaineeName: rec?.name || row.Name || undefined,
+      });
+      loadPenpalVolunteers().then(list => {
+        if (!currentUserId && !cleanVal && list.length === 0) {
+          setEditingCell(prev =>
+            prev && prev.rowId === row.id && prev.field === 'Penpal'
+              ? { ...prev, penpalMode: 'freetext' }
+              : prev
+          );
+        }
+      });
+      return;
+    }
+
     setEditingCell({
       rowId: row.id,
       field: col,
-      value: val === '—' || val === 'In Custody' ? '' : val,
+      value: cleanVal,
       originalValue: val
     });
   };
@@ -302,10 +364,85 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     setCellDatePickerVisible(false);
   };
 
-  const handleSaveCell = async () => {
+  const handleSaveCell = async (opts: { clearPenpal?: boolean } = {}) => {
     if (!editingCell) return;
     setCellDatePickerVisible(false);
-    const { rowId, field, value, originalValue } = editingCell;
+    const { rowId, field, value, originalValue, penpalUserId, originalPenpalUserId, penpalMode } = editingCell;
+    const fieldKey = COLUMN_FIELD_MAP[field] || field;
+
+    if (fieldKey === 'penpal') {
+      let payload: Record<string, any>;
+      let nextPenpalName = '';
+      let nextPenpalUserId: string | null = null;
+
+      if (opts.clearPenpal) {
+        payload = { penpal: '', penpal_user_id: null };
+      } else if (penpalMode === 'account') {
+        if (!penpalUserId) {
+          setToastMessage('⚠️ Select a registered volunteer account or switch to Free-Text mode');
+          setTimeout(() => setToastMessage(null), 3500);
+          return;
+        }
+        const matchedVol = penpalVolunteers.find(v => v.id === penpalUserId);
+        nextPenpalUserId = penpalUserId;
+        nextPenpalName = matchedVol?.name || value.trim();
+        payload = { penpal_user_id: penpalUserId };
+      } else {
+        const trimmedName = value.trim();
+        nextPenpalName = trimmedName;
+        nextPenpalUserId = null;
+        payload = { penpal: trimmedName, penpal_user_id: null };
+      }
+
+      if (
+        !opts.clearPenpal &&
+        nextPenpalName === (originalValue === '—' ? '' : originalValue).trim() &&
+        (nextPenpalUserId ?? null) === (originalPenpalUserId ?? null)
+      ) {
+        setEditingCell(null);
+        return;
+      }
+
+      const cellKey = `${rowId}:${field}`;
+      setSavingCellKey(cellKey);
+      setEditingCell(null);
+
+      setNormalizedDetainees(prev =>
+        prev.map(d => {
+          if (d.id !== rowId) return d;
+          return { ...d, penpal: nextPenpalName, penpal_user_id: nextPenpalUserId };
+        })
+      );
+
+      try {
+        await updateDetainee(rowId, payload);
+        setToastMessage(
+          nextPenpalName
+            ? `✓ Saved Penpal${nextPenpalUserId ? ' (linked account)' : ''}`
+            : '✓ Ended active penpal match'
+        );
+        setTimeout(() => setToastMessage(null), 2500);
+        // Refresh volunteer caseload counts in background
+        loadPenpalVolunteers(true);
+      } catch (e: any) {
+        setNormalizedDetainees(prev =>
+          prev.map(d => {
+            if (d.id !== rowId) return d;
+            return {
+              ...d,
+              penpal: originalValue === '—' ? '' : originalValue,
+              penpal_user_id: originalPenpalUserId ?? null,
+            };
+          })
+        );
+        setToastMessage(`⚠️ Failed to save: ${e.message}`);
+        setTimeout(() => setToastMessage(null), 4000);
+      } finally {
+        setSavingCellKey(null);
+      }
+      return;
+    }
+
     const trimmed = value.trim();
 
     if (trimmed === originalValue.trim()) {
@@ -314,7 +451,6 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     }
 
     const cellKey = `${rowId}:${field}`;
-    const fieldKey = COLUMN_FIELD_MAP[field] || field;
     setSavingCellKey(cellKey);
     setEditingCell(null);
 
@@ -423,6 +559,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         day_wait: d.day_wait != null ? String(d.day_wait) : undefined,
         notes: d.habeas_notes,
         penpal: d.penpal,
+        penpal_user_id: d.penpal_user_id ?? null,
         loc_note: d.loc_note
       };
       setSelectedDetainee(initialDetail);
@@ -458,6 +595,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 decision_date: latestStay?.decision_date ?? prev.decision_date,
                 notes: latestStay?.notes ?? prev.notes,
                 penpal: activeCorr?.penpal ?? '',
+                penpal_user_id: activeCorr?.penpal_user_id ?? prev.penpal_user_id ?? null,
                 loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
                 correspondenceHistory: corrList,
                 correspondenceNotes: full.correspondenceNotes || [],
@@ -701,10 +839,14 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         visible={modalVisible}
         onClose={() => setModalVisible(false)}
         detainee={selectedDetainee}
-        onDetaineeUpdated={loadNormalizedDetainees}
+        onDetaineeUpdated={() => {
+          loadNormalizedDetainees();
+          if (penpalVolunteersLoaded) loadPenpalVolunteers(true);
+        }}
+        volunteers={penpalVolunteersLoaded ? penpalVolunteers : undefined}
       />
 
-      {/* Centered Cell Editor Modal (consistent location, room for large text) */}
+      {/* Centered Cell Editor Modal (consistent location, room for large text or volunteer picker) */}
       <Modal
         visible={!!editingCell}
         transparent
@@ -716,44 +858,169 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           <View style={styles.editorDialog}>
-            <Text style={styles.editorTitle}>Edit {editingCell?.field}</Text>
-            <TextInput
-              style={[styles.editorInput, editingCell && isDateColumn(editingCell.field) && styles.inlineDateInput]}
-              value={editingCell?.value ?? ''}
-              onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
-              placeholder={editingCell && isDateColumn(editingCell.field) ? 'YYYY-MM-DD' : undefined}
-              placeholderTextColor="#94a3b8"
-              multiline
-              textAlignVertical="top"
-              autoFocus
-              onKeyPress={(e: any) => {
-                const ne = e?.nativeEvent;
-                if (Platform.OS === 'web' && ne?.key === 'Enter' && (ne.ctrlKey || ne.metaKey)) {
-                  e.preventDefault?.();
-                  handleSaveCell();
-                } else if (Platform.OS === 'web' && ne?.key === 'Escape') {
-                  handleCancelCell();
-                }
-              }}
-            />
-            <View style={styles.editorFooter}>
-              <Text style={styles.editorCount}>
-                {(editingCell?.value ?? '').length} chars · Ctrl/Cmd+Enter to save
-              </Text>
-              <View style={styles.editorButtons}>
-                {editingCell && isDateColumn(editingCell.field) && (
-                  <TouchableOpacity style={styles.editorCalendarBtn} onPress={() => setCellDatePickerVisible(true)} accessibilityLabel="Open calendar date picker">
-                    <Text style={styles.cellCalendarIcon}>📅</Text>
+            <Text style={styles.editorTitle}>
+              {editingCell?.field === 'Penpal'
+                ? `Edit Penpal${editingCell.detaineeName ? ` — ${editingCell.detaineeName}` : ''}`
+                : `Edit ${editingCell?.field}`}
+            </Text>
+
+            {editingCell?.field === 'Penpal' ? (
+              <View style={{ gap: 10 }}>
+                <View style={styles.penpalModeRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.penpalModePill,
+                      editingCell.penpalMode === 'account' && styles.penpalModePillActive,
+                    ]}
+                    onPress={() =>
+                      setEditingCell(prev => (prev ? { ...prev, penpalMode: 'account' } : null))
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.penpalModePillText,
+                        editingCell.penpalMode === 'account' && styles.penpalModePillTextActive,
+                      ]}
+                    >
+                      Registered Volunteer Account
+                    </Text>
                   </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.penpalModePill,
+                      editingCell.penpalMode === 'freetext' && styles.penpalModePillActive,
+                    ]}
+                    onPress={() =>
+                      setEditingCell(prev => (prev ? { ...prev, penpalMode: 'freetext' } : null))
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.penpalModePillText,
+                        editingCell.penpalMode === 'freetext' && styles.penpalModePillTextActive,
+                      ]}
+                    >
+                      Free-Text Name
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {editingCell.penpalMode === 'account' ? (
+                  <PenpalVolunteerPicker
+                    key={`cell-penpal-${editingCell.rowId}`}
+                    volunteers={penpalVolunteers}
+                    selectedId={editingCell.penpalUserId || ''}
+                    onSelect={id => {
+                      const matched = penpalVolunteers.find(v => v.id === id);
+                      setEditingCell(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              penpalUserId: id || null,
+                              value: matched ? matched.name : prev.value,
+                            }
+                          : null
+                      );
+                    }}
+                    presentation="inline"
+                    defaultExpanded
+                    defaultSort="least_active"
+                    loading={penpalVolunteersLoading}
+                    placeholder="Search and select a volunteer account…"
+                    inlineMaxHeight={220}
+                  />
+                ) : (
+                  <TextInput
+                    style={[styles.editorInput, { minHeight: 46 }]}
+                    value={editingCell.value}
+                    onChangeText={text =>
+                      setEditingCell(prev => (prev ? { ...prev, value: text } : null))
+                    }
+                    placeholder="Enter penpal name (free-text)..."
+                    placeholderTextColor="#94a3b8"
+                    autoFocus
+                    onKeyPress={(e: any) => {
+                      const ne = e?.nativeEvent;
+                      if (Platform.OS === 'web' && ne?.key === 'Enter') {
+                        e.preventDefault?.();
+                        handleSaveCell();
+                      } else if (Platform.OS === 'web' && ne?.key === 'Escape') {
+                        handleCancelCell();
+                      }
+                    }}
+                  />
                 )}
-                <TouchableOpacity style={styles.editorCancelBtn} onPress={handleCancelCell} accessibilityLabel="Cancel">
-                  <Text style={styles.editorCancelText}>Cancel</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={styles.editorSaveBtn} onPress={handleSaveCell} accessibilityLabel="Save">
-                  <Text style={styles.editorSaveText}>Save</Text>
-                </TouchableOpacity>
+
+                <View style={styles.editorFooter}>
+                  {Boolean(editingCell.originalValue && editingCell.originalValue !== '—') ? (
+                    <TouchableOpacity
+                      style={styles.editorDangerBtn}
+                      onPress={() => handleSaveCell({ clearPenpal: true })}
+                    >
+                      <Text style={styles.editorDangerText}>End Match</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <View />
+                  )}
+                  <View style={styles.editorButtons}>
+                    <TouchableOpacity
+                      style={styles.editorCancelBtn}
+                      onPress={handleCancelCell}
+                      accessibilityLabel="Cancel"
+                    >
+                      <Text style={styles.editorCancelText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.editorSaveBtn}
+                      onPress={() => handleSaveCell()}
+                      accessibilityLabel="Save"
+                    >
+                      <Text style={styles.editorSaveText}>Save</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
               </View>
-            </View>
+            ) : (
+              <>
+                <TextInput
+                  style={[styles.editorInput, editingCell && isDateColumn(editingCell.field) && styles.inlineDateInput]}
+                  value={editingCell?.value ?? ''}
+                  onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
+                  placeholder={editingCell && isDateColumn(editingCell.field) ? 'YYYY-MM-DD' : undefined}
+                  placeholderTextColor="#94a3b8"
+                  multiline
+                  textAlignVertical="top"
+                  autoFocus
+                  onKeyPress={(e: any) => {
+                    const ne = e?.nativeEvent;
+                    if (Platform.OS === 'web' && ne?.key === 'Enter' && (ne.ctrlKey || ne.metaKey)) {
+                      e.preventDefault?.();
+                      handleSaveCell();
+                    } else if (Platform.OS === 'web' && ne?.key === 'Escape') {
+                      handleCancelCell();
+                    }
+                  }}
+                />
+                <View style={styles.editorFooter}>
+                  <Text style={styles.editorCount}>
+                    {(editingCell?.value ?? '').length} chars · Ctrl/Cmd+Enter to save
+                  </Text>
+                  <View style={styles.editorButtons}>
+                    {editingCell && isDateColumn(editingCell.field) && (
+                      <TouchableOpacity style={styles.editorCalendarBtn} onPress={() => setCellDatePickerVisible(true)} accessibilityLabel="Open calendar date picker">
+                        <Text style={styles.cellCalendarIcon}>📅</Text>
+                      </TouchableOpacity>
+                    )}
+                    <TouchableOpacity style={styles.editorCancelBtn} onPress={handleCancelCell} accessibilityLabel="Cancel">
+                      <Text style={styles.editorCancelText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.editorSaveBtn} onPress={() => handleSaveCell()} accessibilityLabel="Save">
+                      <Text style={styles.editorSaveText}>Save</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </>
+            )}
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -1087,6 +1354,44 @@ const styles = StyleSheet.create({
   editorSaveText: {
     color: '#ffffff',
     fontWeight: '700',
+  },
+  editorDangerBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: '#fee2e2',
+    borderWidth: 1,
+    borderColor: '#fca5a5',
+    borderRadius: 6,
+  },
+  editorDangerText: {
+    color: '#b91c1c',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  penpalModeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  penpalModePill: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  penpalModePillActive: {
+    backgroundColor: '#1d4ed8',
+    borderColor: '#1d4ed8',
+  },
+  penpalModePillText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#475569',
+  },
+  penpalModePillTextActive: {
+    color: '#ffffff',
   },
   editingCellContainer: {
     backgroundColor: '#ffffff',
