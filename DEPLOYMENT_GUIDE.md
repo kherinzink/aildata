@@ -62,7 +62,7 @@ npx wrangler deploy
 ## Part 2: Web App Frontend Deployment (Cloudflare Pages + `/api/*` Service Binding)
 
 ### Pages Service Binding (`API_WORKER` → `aildata`) — Managed as Code
-The `API_WORKER` Service Binding is declared in code by `./scripts/deploy_pages.sh`, which stages `dist/` + `functions/` with a Pages `wrangler.toml` (`[[services]] binding = "API_WORKER", service = "aildata"`) and deploys to the project's production branch (`feature/cloudflare-d1-migration`; override with `PAGES_BRANCH`). **Always deploy Pages through this script** — a plain `wrangler pages deploy` omits the binding and `/api/*` will return `503 API proxy misconfigured`. Once deployed this way, the Cloudflare Dashboard shows the binding read-only (rendered under `unsafe.bindings`); change it by editing the script, not the dashboard.
+The `API_WORKER` Service Binding is declared in code by `./scripts/deploy_pages.sh`, which stages `dist/` + `functions/` with a Pages `wrangler.toml` (`[[services]] binding = "API_WORKER", service = "aildata"`) and deploys to the project's production branch (`main`; override with `PAGES_BRANCH` — ensure `aildata-web`'s **Production branch** in the Cloudflare Pages dashboard is also set to `main`). **Always deploy Pages through this script** — a plain `wrangler pages deploy` omits the binding and `/api/*` will return `503 API proxy misconfigured`. Once deployed this way, the Cloudflare Dashboard shows the binding read-only (rendered under `unsafe.bindings`); change it by editing the script, not the dashboard.
 
 `functions/api/[[path]].ts` automatically proxies all same-origin `/api/*` requests from `https://aildata-web.pages.dev` to the `aildata` Worker so Better Auth's `HttpOnly` cookies remain first-party with zero custom domain cost.
 
@@ -119,11 +119,11 @@ node scripts/bootstrap_admin.mjs admin@example.org --remote
 
 ### Permanent Self-Registration Lockout, Mandatory MFA, Step-Up Re-Auth & Fragment Invites
 - Public self-registration (email/password or uninvited Google OAuth accounts) is unconditionally blocked at all times — even on an empty database.
-- **Mandatory MFA on All Roles:** Every `viewer`, `analyst`, and `admin` must enroll either a Passkey or TOTP 2FA before any data or admin endpoint unlocks (`403 MFA_ENROLLMENT_REQUIRED`).
-- **10-Minute Step-Up Re-Authentication:** High-risk admin actions (DB reset, category delete, creating/inviting/promoting/demoting/suspending an `admin`, user deletion, and password/credential resets) require a session authenticated within the last 10 minutes (`POST /api/auth/step-up` in-place confirmation or fresh re-sign-in).
-- **No Admin-Managed Passwords:** From the **🛡️ Admin** tab, enter a colleague's email and role (`viewer`, `analyst`, `admin`) to generate a 7-day activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so tokens are never sent in HTTP requests or logged in server access logs. Only the `SHA-256` hash of the invite token is stored in D1.
-- Invited colleagues can either open the link to set their own password (`>= 8` characters), or immediately click **Sign in with Google** (if Google OAuth is configured) using their invited email address.
-- **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 email • ROLE`) to manage **Passkeys (Face ID / Touch ID / Windows Hello / YubiKey)**, **Authenticator App 2FA (TOTP QR + backup codes)**, and active sessions.
+- **Mandatory MFA on All Roles:** Every `penpal`, `viewer`, `penpal_coordinator`, `analyst`, and `admin` must enroll either a Passkey or TOTP 2FA before any data or admin endpoint unlocks (`403 MFA_ENROLLMENT_REQUIRED`).
+- **10-Minute Step-Up Re-Authentication:** High-risk admin actions (DB reset, category delete, creating/inviting/promoting/demoting/suspending an `admin`, terminating an `admin` session, user deletion, and password/credential resets) require a session authenticated within the last 10 minutes (`POST /api/auth/step-up` in-place confirmation or fresh re-sign-in).
+- **No Admin-Managed Passwords:** From the **🛡️ Admin** tab, enter a colleague's email and role (`penpal`, `viewer`, `penpal_coordinator`, `analyst`, `admin`) to generate a 7-day activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so tokens are never sent in HTTP requests or logged in server access logs. Only the `SHA-256` hash of the invite token is stored in D1.
+- Invited colleagues can either open the link to set their own friendly display name and password (`>= 8` characters), or immediately click **Sign in with Google** (if Google OAuth is configured) using their invited email address.
+- **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 display name • ROLE`) to update their friendly display name and manage **Passkeys (Face ID / Touch ID / Windows Hello / YubiKey)**, **Authenticator App 2FA (TOTP QR + backup codes)**, and active sessions.
 
 ### Recommended Cloudflare Dashboard Settings (Custom Domain)
 - **SSL/TLS:** Set encryption mode to **Full (strict)** and enable **Always Use HTTPS** + **HSTS**.

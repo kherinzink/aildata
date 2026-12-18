@@ -29,5 +29,5 @@ EOF
 
 cd "$STAGE"
 # Production branch of the aildata-web Pages project (override with PAGES_BRANCH)
-BRANCH="${PAGES_BRANCH:-feature/cloudflare-d1-migration}"
+BRANCH="${PAGES_BRANCH:-main}"
 npx wrangler pages deploy ./dist --project-name=aildata-web --branch="$BRANCH" --commit-dirty=true

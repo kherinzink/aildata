@@ -84,7 +84,7 @@ To ensure accountability, compliance, and non-repudiation, an immutable audit lo
   npx wrangler secret put GOOGLE_CLIENT_ID
   npx wrangler secret put GOOGLE_CLIENT_SECRET
   ```
-- The Pages `API_WORKER` → `aildata` Service Binding is declared in code and applied automatically by `./scripts/deploy_pages.sh` (also called by `./scripts/deploy_prod.sh`); no dashboard step is required.
+- The Pages `API_WORKER` → `aildata` Service Binding is declared in code and applied automatically by `./scripts/deploy_pages.sh` (targeting the `main` production branch by default; override with `PAGES_BRANCH`, also called by `./scripts/deploy_prod.sh`); no dashboard step is required.
 - **D1 Schema & Migrations:**
   - *Fresh database:* Initialize with the consolidated schema `src/database/d1_schema.sql` (includes all tables, indexes, triggers, and Better Auth schema through `0018`).
   - *Upgrading an existing database:* Inspect `SELECT migration_name FROM schema_migrations;` and apply any pending files from `migrations/` (`0002_indexes_and_lifecycle.sql` through `0018_penpal_roles_and_notes.sql`) in numeric order. Remember to apply `migrations/0018_penpal_roles_and_notes.sql` to remote `aildata-db` when deploying the `penpal` and `penpal_coordinator` roles.
