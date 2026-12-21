@@ -287,6 +287,16 @@ async function syncActivePenpalDisplayName(db: D1Database, userId: string, nextD
   return Number(res.meta?.changes ?? 0);
 }
 
+async function hasDisplayNameCollision(db: D1Database, candidateName: string, excludeUserId: string): Promise<boolean> {
+  const hit = await db.prepare(
+    `SELECT id FROM user
+     WHERE id != ?
+       AND (LOWER(TRIM(COALESCE(name, ''))) = LOWER(TRIM(?)) OR LOWER(TRIM(COALESCE(email, ''))) = LOWER(TRIM(?)))
+     LIMIT 1`
+  ).bind(excludeUserId, candidateName, candidateName).first<{ id: string }>();
+  return Boolean(hit?.id);
+}
+
 // Shared SQL predicate for a detention stay that is currently active (in custody) as of a YYYY-MM-DD date.
 // Expects 2 bound parameters: (asOfDate, asOfDate) referencing table alias `dt`.
 const ACTIVE_CUSTODY_DETENTION_SQL = `(
@@ -687,25 +697,100 @@ export default {
         !(path === '/api/auth/step-up' && method === 'POST') &&
         !(path === '/api/auth/profile' && (method === 'PATCH' || method === 'PUT'))
       ) {
+        // Explicitly block Better Auth built-in profile/deletion routes that would bypass custom MFA, validation, sync & audit logging
+        if (path === '/api/auth/update-user') {
+          return new Response(
+            JSON.stringify({ error: 'Method not allowed: use PATCH /api/auth/profile to update your display name.' }),
+            { status: 405, headers: corsHeaders }
+          );
+        }
+        if (path === '/api/auth/delete-user') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Account deletion is restricted to administrators.' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
         const isEmailSignIn = method === 'POST' && path === '/api/auth/sign-in/email';
+        const isChangePassword = method === 'POST' && path === '/api/auth/change-password';
         const isTwoFactorVerify =
           method === 'POST' &&
           (path === '/api/auth/two-factor/verify-totp' || path === '/api/auth/two-factor/verify-backup-code');
 
+        let changePasswordActor: AuthenticatedUser | null = null;
+        if (isChangePassword) {
+          changePasswordActor = await getAuthenticatedSessionUser(request, env);
+          if (!changePasswordActor) {
+            return new Response(
+              JSON.stringify({ error: 'Unauthorized: Session missing, invalid, or expired' }),
+              { status: 401, headers: corsHeaders }
+            );
+          }
+          const cpMfaErr = requireMfaResponse(changePasswordActor, corsHeaders);
+          if (cpMfaErr) return cpMfaErr;
+        }
+
         let attemptedEmail: string | null = null;
         if (isEmailSignIn) {
+          let parsedBody: any = null;
           try {
-            const clonedBody: any = await request.clone().json();
-            if (typeof clonedBody?.email === 'string' && clonedBody.email.trim()) {
-              attemptedEmail = clonedBody.email.toLowerCase().trim().slice(0, 254);
-            }
-          } catch {
+            parsedBody = await readJsonWithLimit(request.clone() as unknown as Request, MAX_STANDARD_BODY_BYTES, true);
+          } catch (err) {
+            if (err instanceof PayloadTooLargeError) throw err;
             // Non-JSON or unreadable body; let Better Auth handle validation
+          }
+          if (typeof parsedBody?.email === 'string' && parsedBody.email.trim()) {
+            attemptedEmail = parsedBody.email.toLowerCase().trim().slice(0, 254);
+          }
+
+          // Prevent single-factor password login bypass on accounts that satisfied MFA via Passkey only (no TOTP 2FA)
+          if (attemptedEmail) {
+            const signInUser = await env.DB.prepare(`
+              SELECT u.id, u.email, COALESCE(u.twoFactorEnabled, 0) as twoFactorEnabled,
+                     (SELECT COUNT(*) FROM passkey p WHERE p.userId = u.id) as passkeyCount
+              FROM user u
+              WHERE LOWER(u.email) = ?
+              LIMIT 1
+            `).bind(attemptedEmail).first<{
+              id: string;
+              email: string;
+              twoFactorEnabled: number | null;
+              passkeyCount: number | null;
+            }>();
+
+            if (signInUser && Number(signInUser.passkeyCount || 0) > 0 && !Number(signInUser.twoFactorEnabled || 0)) {
+              await recordAuditLog(
+                env.DB,
+                { id: signInUser.id, email: signInUser.email },
+                'LOGIN_FAILED',
+                signInUser.id,
+                { path, reason: 'passkey_only_mfa_blocks_password_signin' },
+                request
+              );
+              return new Response(
+                JSON.stringify({
+                  error: 'This account uses a Passkey for MFA without Authenticator App 2FA. Please sign in with your Passkey or Google, or enable Authenticator App 2FA to allow password sign-in.',
+                  code: 'PASSKEY_SIGN_IN_REQUIRED'
+                }),
+                { status: 403, headers: corsHeaders }
+              );
+            }
           }
         }
 
         const auth = createAuth(env, request);
         const authResp = await auth.handler(request);
+
+        if (isChangePassword && authResp.ok && changePasswordActor) {
+          await recordAuditLog(
+            env.DB,
+            changePasswordActor,
+            'PASSWORD_CHANGED',
+            changePasswordActor.id,
+            { selfService: true },
+            request
+          );
+        }
 
         // Audit failed credential/2FA attempts and D1 rate-limit lockouts (never log secrets/passwords/codes)
         if ((isEmailSignIn || isTwoFactorVerify) && !authResp.ok) {
@@ -745,6 +830,16 @@ export default {
 
       // 5c. Auth: In-Session Step-Up Re-Authentication (verifies current password to refresh 10-min step-up window)
       if (path === '/api/auth/step-up' && method === 'POST') {
+        if (authUser.passkeyCount > 0 && !authUser.twoFactorEnabled) {
+          return new Response(
+            JSON.stringify({
+              error: 'Passkey-only accounts must sign out and re-authenticate with a Passkey (or enable Authenticator App 2FA) to refresh the step-up window.',
+              code: 'PASSKEY_REAUTH_REQUIRED'
+            }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const { password } = body || {};
         if (typeof password !== 'string' || !password) {
@@ -827,6 +922,12 @@ export default {
         }
 
         const nextName = validated.value!;
+        if (await hasDisplayNameCollision(env.DB, nextName, authUser.id)) {
+          return new Response(
+            JSON.stringify({ error: 'This display name is already in use by another team member.' }),
+            { status: 409, headers: corsHeaders }
+          );
+        }
         const previousName = authUser.name || authUser.email;
         const nowMs = Date.now();
 
@@ -1641,6 +1742,32 @@ export default {
             (SELECT cp_me.assigned_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_assigned_at,
             (SELECT cp_me.ended_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_ended_at`
           : '';
+        const correspondenceSummarySql = isPenpalRole
+          ? `
+            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as penpal,
+            (SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as penpal_user_id,
+            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
+            (SELECT COUNT(*) FROM correspondence_notes cn LEFT JOIN user cu ON cu.id = cn.author_user_id
+             WHERE cn.detainee_id = d.id
+               AND (
+                 cn.author_user_id = ?
+                 OR (
+                   COALESCE(cu.role, '') != 'penpal'
+                   AND (
+                     EXISTS (SELECT 1 FROM correspondence cp_act WHERE cp_act.detainee_id = d.id AND cp_act.penpal_user_id = ? AND COALESCE(cp_act.is_active, 1) = 1)
+                     OR cn.created_at <= COALESCE((SELECT MAX(cp_end.ended_at) FROM correspondence cp_end WHERE cp_end.detainee_id = d.id AND cp_end.penpal_user_id = ?), '')
+                   )
+                 )
+               )
+            ) as note_count`
+          : `
+            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY cp.id DESC LIMIT 1) as penpal,
+            (SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_user_id,
+            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
+            (SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count`;
+        if (isPenpalRole) {
+          selectParams.push(authUser.id, authUser.id, authUser.id, authUser.id, authUser.id, authUser.id);
+        }
         if (scopeToMyMatches) {
           selectParams.push(authUser.id, authUser.id, authUser.id);
         }
@@ -1679,11 +1806,7 @@ export default {
               )
               ELSE NULL
             END as day_wait,
-            (SELECT h.notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL LIMIT 1) as habeas_notes,
-            (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY cp.id DESC LIMIT 1) as penpal,
-            (SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_user_id,
-            (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
-            (SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count${penpalSelectExtra}
+            (SELECT h.notes FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL LIMIT 1) as habeas_notes,${correspondenceSummarySql}${penpalSelectExtra}
           ${fromJoins}
         `;
 
@@ -1747,9 +1870,16 @@ export default {
             `LOWER(COALESCE(a.name, '')) LIKE ?`,
             `EXISTS (SELECT 1 FROM charges c WHERE c.detention_id = dt.id AND LOWER(COALESCE(c.charge_description, '')) LIKE ?)`,
             `EXISTS (SELECT 1 FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND (LOWER(COALESCE(lp.judge_ordered, '')) LIKE ? OR LOWER(COALESCE(lp.decision_date, '')) LIKE ? OR LOWER(COALESCE(h.notes, '')) LIKE ?))`,
-            `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
+            isPenpalRole
+              ? `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
+              : `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
           ];
-          for (let i = 0; i < 20; i++) whereParams.push(likePattern);
+          for (let i = 0; i < 18; i++) whereParams.push(likePattern);
+          if (isPenpalRole) {
+            whereParams.push(authUser.id, likePattern, likePattern);
+          } else {
+            whereParams.push(likePattern, likePattern);
+          }
 
           // Also match displayed "In Custody" label when user searches for "in custody" / "custody"
           if ('in custody'.includes(search)) {
@@ -1869,15 +1999,20 @@ export default {
         }
 
         const matchRow = await env.DB.prepare(
-          `SELECT MAX(CASE WHEN COALESCE(is_active, 1) = 1 THEN 1 ELSE 0 END) as has_active, COUNT(*) as match_count
+          `SELECT
+             MAX(CASE WHEN COALESCE(is_active, 1) = 1 THEN 1 ELSE 0 END) as has_active,
+             COUNT(*) as match_count,
+             MAX(CASE WHEN COALESCE(is_active, 1) = 0 THEN ended_at ELSE NULL END) as latest_ended_at
            FROM correspondence
            WHERE detainee_id = ? AND penpal_user_id = ?`
-        ).bind(detaineeId, authUser.id).first<{ has_active: number | null; match_count: number }>();
+        ).bind(detaineeId, authUser.id).first<{ has_active: number | null; match_count: number; latest_ended_at: string | null }>();
 
         if (authUser.role === 'penpal' && (!matchRow || Number(matchRow.match_count || 0) === 0)) {
           return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
         }
         const hasActivePenpalMatch = Number(matchRow?.has_active || 0) === 1;
+        const latestFormerEndedAt = !hasActivePenpalMatch ? (matchRow?.latest_ended_at || null) : null;
+        const isFormerPenpalOnly = authUser.role === 'penpal' && !hasActivePenpalMatch;
 
         const detainee = await env.DB.prepare(
           'SELECT * FROM detainees WHERE id = ?'
@@ -1887,21 +2022,44 @@ export default {
           return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
         }
 
-        const detentions = (await env.DB.prepare(`
-          SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
-                 dt.days_prior_facility,
-                 f_from.name AS came_from,
-                 f_to.name AS sent_to,
-                 f_to.name AS sent_to_note,
-                 a.name AS delivering_agency,
-                 dt.created_at
-          FROM detentions dt
-          LEFT JOIN facilities f_from ON f_from.id = dt.came_from
-          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
-          LEFT JOIN agencies a ON a.id = dt.delivering_agency
-          WHERE dt.detainee_id = ?
-          ORDER BY dt.book_date_gcj DESC
-        `).bind(detaineeId).all()).results || [];
+        const detentionsQuery = isFormerPenpalOnly && latestFormerEndedAt
+          ? env.DB.prepare(`
+              SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+                     dt.days_prior_facility,
+                     f_from.name AS came_from,
+                     f_to.name AS sent_to,
+                     f_to.name AS sent_to_note,
+                     a.name AS delivering_agency,
+                     dt.created_at
+              FROM detentions dt
+              LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+              LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+              LEFT JOIN agencies a ON a.id = dt.delivering_agency
+              WHERE dt.detainee_id = ?
+                AND (
+                  dt.book_date_gcj IS NULL
+                  OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                  OR substr(dt.book_date_gcj, 1, 10) <= substr(?, 1, 10)
+                )
+              ORDER BY dt.book_date_gcj DESC
+            `).bind(detaineeId, latestFormerEndedAt)
+          : env.DB.prepare(`
+              SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+                     dt.days_prior_facility,
+                     f_from.name AS came_from,
+                     f_to.name AS sent_to,
+                     f_to.name AS sent_to_note,
+                     a.name AS delivering_agency,
+                     dt.created_at
+              FROM detentions dt
+              LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+              LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+              LEFT JOIN agencies a ON a.id = dt.delivering_agency
+              WHERE dt.detainee_id = ?
+              ORDER BY dt.book_date_gcj DESC
+            `).bind(detaineeId);
+
+        const detentions = (await detentionsQuery.all()).results || [];
 
         const detentionIds = detentions.map((d: any) => d.id);
         let charges: any[] = [];
@@ -1921,7 +2079,7 @@ export default {
           ).bind(...detentionIds).all()).results || [];
         }
 
-        const correspondence = (await env.DB.prepare(`
+        const rawCorrespondence = (await env.DB.prepare(`
           SELECT c.*, u.name AS penpal_user_name, u.email AS penpal_user_email
           FROM correspondence c
           LEFT JOIN user u ON u.id = c.penpal_user_id
@@ -1929,12 +2087,69 @@ export default {
           ORDER BY COALESCE(c.is_active, 1) DESC, c.id DESC
         `).bind(detaineeId).all()).results || [];
 
-        const correspondenceNotes = (await env.DB.prepare(`
-          SELECT id, detainee_id, correspondence_id, author_user_id, author_email, author_name, note, created_at
-          FROM correspondence_notes
-          WHERE detainee_id = ?
-          ORDER BY created_at DESC, id DESC
+        const rawCorrespondenceNotes = (await env.DB.prepare(`
+          SELECT cn.id, cn.detainee_id, cn.correspondence_id, cn.author_user_id, cn.author_email, cn.author_name, cn.note, cn.created_at,
+                 u.role AS author_role
+          FROM correspondence_notes cn
+          LEFT JOIN user u ON u.id = cn.author_user_id
+          WHERE cn.detainee_id = ?
+          ORDER BY cn.created_at DESC, cn.id DESC
         `).bind(detaineeId).all()).results || [];
+
+        const canViewVolunteerEmails = canManagePenpals(authUser.role);
+        let correspondence: any[];
+        let correspondenceNotes: any[];
+
+        if (authUser.role === 'penpal') {
+          correspondence = rawCorrespondence
+            .filter((c: any) => {
+              if (c.penpal_user_id === authUser.id) return true;
+              if (hasActivePenpalMatch) return true;
+              // Former penpal only: hide active replacement penpal and any rows created after their match ended
+              if (Number(c.is_active ?? 1) === 1) return false;
+              if (latestFormerEndedAt && c.assigned_at && String(c.assigned_at) > String(latestFormerEndedAt)) {
+                return false;
+              }
+              return true;
+            })
+            .map((c: any) => ({
+              ...c,
+              penpal_user_id: c.penpal_user_id === authUser.id ? c.penpal_user_id : null,
+              penpal_user_email: null
+            }));
+
+          correspondenceNotes = rawCorrespondenceNotes
+            .filter((n: any) => {
+              if (n.author_user_id === authUser.id) return true;
+              // Never expose another penpal volunteer's notes
+              if (n.author_role === 'penpal') return false;
+              // Former penpal only: do not expose staff notes created after their match ended
+              if (isFormerPenpalOnly && latestFormerEndedAt && n.created_at && String(n.created_at) > String(latestFormerEndedAt)) {
+                return false;
+              }
+              return true;
+            })
+            .map(({ author_role: _role, ...n }: any) => ({
+              ...n,
+              author_user_id: n.author_user_id === authUser.id ? n.author_user_id : null,
+              author_email: null
+            }));
+        } else if (!canViewVolunteerEmails) {
+          // Viewer role: redact internal user emails and IDs
+          correspondence = rawCorrespondence.map((c: any) => ({
+            ...c,
+            penpal_user_id: null,
+            penpal_user_email: null
+          }));
+          correspondenceNotes = rawCorrespondenceNotes.map(({ author_role: _role, ...n }: any) => ({
+            ...n,
+            author_user_id: null,
+            author_email: null
+          }));
+        } else {
+          correspondence = rawCorrespondence;
+          correspondenceNotes = rawCorrespondenceNotes.map(({ author_role: _role, ...n }: any) => n);
+        }
 
         const canAddCorrespondenceNote = authUser.role === 'viewer'
           ? false

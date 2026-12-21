@@ -311,10 +311,18 @@ async function main() {
 
   // Penpal B gets 404 on non-matched det_1 (no ID enumeration)
   assert.equal((await api(penpalBToken, 'GET', '/api/detainees/det_1')).status, 404);
-  // Penpal B CAN view former match det_3 (with full fields + prior correspondence)
+  // Penpal B CAN view former match det_3, but replacement penpal & emails/post-match notes are hidden
   const penpalBDet3 = await api(penpalBToken, 'GET', '/api/detainees/det_3');
   assert.equal(penpalBDet3.status, 200);
   assert.equal(penpalBDet3.json.canAddCorrespondenceNote, false);
+  assert.ok(
+    penpalBDet3.json.correspondence.every(c => c.penpal_user_email === null),
+    'Penpal must never receive other volunteers emails'
+  );
+  assert.ok(
+    !penpalBDet3.json.correspondence.some(c => Number(c.is_active ?? 1) === 1 && c.penpal_user_id !== 'usr_penpal_b'),
+    'Former penpal must not see active replacement penpal'
+  );
   // Penpal B CANNOT log note on former match (403) or non-matched detainee (404)
   assert.equal(
     (await api(penpalBToken, 'POST', '/api/detainees/det_3/correspondence-notes', { note: 'Former note' })).status,
@@ -325,11 +333,12 @@ async function main() {
     404
   );
 
-  // Penpal A has active matches on det_1, det_2, det_3 and CAN see prior correspondence + log notes
+  // Penpal A has active matches on det_1, det_2, det_3 and CAN see prior correspondence + log notes (without other emails)
   const penpalADet1 = await api(penpalAToken, 'GET', '/api/detainees/det_1');
   assert.equal(penpalADet1.status, 200);
   assert.equal(penpalADet1.json.canAddCorrespondenceNote, true);
   assert.ok(penpalADet1.json.correspondence.some(c => c.penpal === 'Prior Volunteer'), 'Should include prior correspondence row');
+  assert.ok(penpalADet1.json.correspondence.every(c => c.penpal_user_email === null), 'Active penpal must not see user emails');
 
   const noteRes = await api(penpalAToken, 'POST', '/api/detainees/det_1/correspondence-notes', {
     note: 'Sent intro letter today.',
@@ -337,12 +346,61 @@ async function main() {
   assert.equal(noteRes.status, 201);
   assert.equal(noteRes.json.note.note, 'Sent intro letter today.');
 
-  // Viewer cannot log notes or access coordinator endpoints
+  // Viewer cannot log notes, access coordinator endpoints, or read volunteer/staff emails on detainee detail
   assert.equal(
     (await api(viewerToken, 'POST', '/api/detainees/det_1/correspondence-notes', { note: 'Viewer note' })).status,
     403
   );
   assert.equal((await api(viewerToken, 'GET', '/api/penpals/volunteers')).status, 403);
+  const viewerDet1 = await api(viewerToken, 'GET', '/api/detainees/det_1');
+  assert.equal(viewerDet1.status, 200);
+  assert.ok(viewerDet1.json.correspondence.every(c => c.penpal_user_email === null && c.penpal_user_id === null));
+  assert.ok(viewerDet1.json.correspondenceNotes.every(n => n.author_email === null && n.author_user_id === null));
+
+  console.log('5b. Testing Security Hardening (Passkey-only password block, blocked update-user, display-name collision & no name-based auto-link)...');
+  // Blocked Better Auth /api/auth/update-user & /api/auth/delete-user
+  assert.equal((await api(penpalAToken, 'POST', '/api/auth/update-user', { name: '=EVIL()' })).status, 405);
+  assert.equal((await api(penpalAToken, 'POST', '/api/auth/delete-user', {})).status, 403);
+
+  // Display-name collision rejected on self-service profile update
+  assert.equal((await api(penpalAToken, 'PATCH', '/api/auth/profile', { name: 'Bob Volunteer' })).status, 409);
+  assert.equal((await api(penpalAToken, 'PATCH', '/api/auth/profile', { name: 'bob@test.org' })).status, 409);
+
+  // Self-renaming to an unlinked volunteer name must NOT auto-link on batch ingestion
+  assert.equal((await api(penpalBToken, 'PATCH', '/api/auth/profile', { name: 'External Volunteer' })).status, 200);
+  const batchRes = await api(adminToken, 'POST', '/api/records/batch', {
+    category: 'sec_test.xlsx',
+    rows: [{ Name: 'Hijack Target', 'Jacket #': 'J999', 'Departure Date': '2026-10-01', Penpal: 'External Volunteer' }],
+  });
+  assert.equal(batchRes.status, 200);
+  const hijackedRow = db
+    .prepare("SELECT penpal, penpal_user_id FROM correspondence WHERE penpal = 'External Volunteer'")
+    .get();
+  assert.equal(hijackedRow.penpal_user_id, null, 'Display name alone must NOT auto-link penpal_user_id');
+
+  // Passkey-only user (passkeyCount > 0, twoFactorEnabled = 0) must be blocked from password-only sign-in & step-up
+  const passkeyOnlyToken = seedSession(db, {
+    id: 'usr_pk_only',
+    email: 'pkonly@test.org',
+    name: 'Passkey Only Admin',
+    role: 'admin',
+    mfaEnrolled: false,
+  });
+  db.prepare(
+    `INSERT INTO passkey (id, name, publicKey, userId, credentialID, counter, deviceType, backedUp)
+     VALUES ('pk_1', 'YubiKey', 'pub', 'usr_pk_only', 'cred_1', 0, 'singleDevice', 0)`
+  ).run();
+  const pkPasswordSignIn = await api(passkeyOnlyToken, 'POST', '/api/auth/sign-in/email', {
+    email: 'pkonly@test.org',
+    password: 'SomePassword123!',
+  });
+  assert.equal(pkPasswordSignIn.status, 403);
+  assert.equal(pkPasswordSignIn.json.code, 'PASSKEY_SIGN_IN_REQUIRED');
+  const pkStepUp = await api(passkeyOnlyToken, 'POST', '/api/auth/step-up', {
+    password: 'SomePassword123!',
+  });
+  assert.equal(pkStepUp.status, 403);
+  assert.equal(pkStepUp.json.code, 'PASSKEY_REAUTH_REQUIRED');
 
   console.log('6. Testing Coordinator audited CSV export with formula-injection protection...');
   const exportRes = await api(coordToken, 'POST', '/api/penpals/export', { scope: 'active_matches' });

@@ -178,6 +178,7 @@ export function createAuth(env: AuthEnv, request?: Request) {
     baseURL,
     basePath: '/api/auth',
     secret,
+    disabledPaths: ['/update-user', '/delete-user'],
     database: drizzleAdapter(db, {
       provider: 'sqlite',
       schema: authSchema

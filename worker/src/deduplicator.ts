@@ -1011,7 +1011,8 @@ export async function buildActivePenpalNameLookup(db: D1Database): Promise<Activ
     if (!u?.id) continue;
     const displayName = u.name && u.name.trim() ? u.name.trim() : u.email;
     const entry = { id: u.id, displayName };
-    registerKey(normalizePenpalLookupKey(u.name), entry);
+    // Only auto-link by verified account email (never self-editable display name)
+    // to prevent row-level access hijacking via profile rename before an import.
     registerKey(normalizePenpalLookupKey(u.email), entry);
   }
 
