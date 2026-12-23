@@ -350,7 +350,7 @@ export function AccountSecurityModal({
             )}
 
             {loading ? (
-              <ActivityIndicator size="large" color="#2563eb" style={{ marginVertical: 24 }} />
+              <ActivityIndicator size="large" color="#1c576d" style={{ marginVertical: 24 }} />
             ) : (
               <>
                 {/* 0. Profile & Friendly Display Name (available once MFA is enrolled) */}
@@ -674,7 +674,7 @@ const styles = StyleSheet.create({
     paddingVertical: 16,
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   modalTitle: {
     fontSize: 18,
@@ -759,8 +759,8 @@ const styles = StyleSheet.create({
   },
   pillGreen: { backgroundColor: '#dcfce7' },
   pillGreenText: { color: '#166534' },
-  pillBlue: { backgroundColor: '#dbeafe' },
-  pillBlueText: { color: '#1d4ed8' },
+  pillBlue: { backgroundColor: '#d0f3f8' },
+  pillBlueText: { color: '#1c576d' },
   pillSlate: { backgroundColor: '#f1f5f9' },
   pillSlateText: { color: '#475569' },
   pillText: {
@@ -768,7 +768,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   input: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,
@@ -779,7 +779,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   primaryBtn: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     borderRadius: 8,
     paddingVertical: 11,
     alignItems: 'center',
@@ -803,7 +803,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   setupBox: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,

@@ -1092,7 +1092,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                   disabled={submitting}
                 >
                   {submitting ? (
-                    <ActivityIndicator size="small" color="#2563eb" />
+                    <ActivityIndicator size="small" color="#1c576d" />
                   ) : (
                     <Text style={styles.secondarySaveBtnText}>Save & Add Another</Text>
                   )}
@@ -1227,7 +1227,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   scrollContent: {
     flexGrow: 1,
@@ -1404,10 +1404,10 @@ const styles = StyleSheet.create({
   chevronText: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#2563eb',
+    color: '#1c576d',
   },
   countBadge: {
-    backgroundColor: '#dbeafe',
+    backgroundColor: '#d0f3f8',
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 10,
@@ -1415,7 +1415,7 @@ const styles = StyleSheet.create({
   countBadgeText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   cardBody: {
     marginTop: 14,
@@ -1482,16 +1482,16 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   suggestionChip: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     borderRadius: 16,
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
   suggestionChipText: {
     fontSize: 12,
-    color: '#1d4ed8',
+    color: '#1c576d',
     fontWeight: '500',
   },
   chipRow: {
@@ -1507,11 +1507,11 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#cbd5e1',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   choiceChipSelected: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   choiceChipText: {
     fontSize: 13,
@@ -1536,8 +1536,8 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
   },
   smallQuickChipActive: {
-    backgroundColor: '#dbeafe',
-    borderColor: '#93c5fd',
+    backgroundColor: '#d0f3f8',
+    borderColor: '#b4edf4',
   },
   smallQuickChipText: {
     fontSize: 11,
@@ -1545,7 +1545,7 @@ const styles = StyleSheet.create({
     color: '#475569',
   },
   smallQuickChipTextActive: {
-    color: '#1d4ed8',
+    color: '#1c576d',
     fontWeight: '700',
   },
   segmentedControl: {
@@ -1608,7 +1608,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   addChargeBtn: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     borderRadius: 8,
     paddingHorizontal: 14,
     minHeight: 44,
@@ -1672,8 +1672,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
   },
   checkboxChecked: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   checkboxMark: {
     color: '#ffffff',
@@ -1721,21 +1721,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     borderRadius: 8,
     borderWidth: 1.5,
-    borderColor: '#2563eb',
-    backgroundColor: '#eff6ff',
+    borderColor: '#1c576d',
+    backgroundColor: '#e6f8fa',
     minWidth: 160,
     alignItems: 'center',
   },
   secondarySaveBtnText: {
     fontSize: 14,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   primarySaveBtn: {
     paddingVertical: 12,
     paddingHorizontal: 22,
     borderRadius: 8,
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     minWidth: 160,
     alignItems: 'center',
   },
@@ -1770,7 +1770,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#cbd5e1',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1784,21 +1784,21 @@ const styles = StyleSheet.create({
     minHeight: 46,
     borderRadius: 8,
     borderWidth: 1.5,
-    borderColor: '#2563eb',
-    backgroundColor: '#eff6ff',
+    borderColor: '#1c576d',
+    backgroundColor: '#e6f8fa',
     justifyContent: 'center',
     alignItems: 'center',
   },
   mobileSecondaryText: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   mobilePrimaryBtn: {
     flex: 1.2,
     minHeight: 46,
     borderRadius: 8,
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1847,7 +1847,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   matchBox: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderRadius: 10,
@@ -1874,7 +1874,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   modalPrimaryBtn: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     minHeight: 44,
     borderRadius: 8,
     justifyContent: 'center',
@@ -1887,9 +1887,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   modalSecondaryBtn: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#93c5fd',
+    borderColor: '#b4edf4',
     minHeight: 44,
     borderRadius: 8,
     justifyContent: 'center',
@@ -1897,7 +1897,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   modalSecondaryText: {
-    color: '#1d4ed8',
+    color: '#1c576d',
     fontSize: 14,
     fontWeight: '600',
   },
@@ -1927,8 +1927,8 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
   },
   penpalModePillActive: {
-    backgroundColor: '#1d4ed8',
-    borderColor: '#1d4ed8',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   penpalModePillText: {
     fontSize: 12,

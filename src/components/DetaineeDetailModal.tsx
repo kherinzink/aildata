@@ -585,7 +585,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   </View>
                   <View style={styles.dateValueRow}>
                     <Text style={styles.value}>{localDates.book_date_gcj || 'N/A'}</Text>
-                    {savingField === 'book_date_gcj' && <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 6 }} />}
+                    {savingField === 'book_date_gcj' && <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 6 }} />}
                   </View>
                 </View>
 
@@ -606,7 +606,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     <Text style={styles.value}>
                       {isInCustodyDateValue(localDates.departure_date) ? 'In Custody' : localDates.departure_date}
                     </Text>
-                    {savingField === 'departure_date' && <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 6 }} />}
+                    {savingField === 'departure_date' && <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 6 }} />}
                   </View>
                 </View>
 
@@ -679,7 +679,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   </View>
                   <View style={styles.dateValueRow}>
                     <Text style={styles.value}>{localDates.decision_date || 'N/A'}</Text>
-                    {savingField === 'decision_date' && <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 6 }} />}
+                    {savingField === 'decision_date' && <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 6 }} />}
                   </View>
                 </View>
                 <View style={styles.field}>
@@ -995,7 +995,7 @@ const styles = StyleSheet.create({
   },
   section: {
     marginBottom: 20,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     padding: 16,
     borderRadius: 8,
     borderWidth: 1,
@@ -1037,14 +1037,14 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     paddingHorizontal: 6,
     borderRadius: 4,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
   },
   dateEditBtnText: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   dateValueRow: {
     flexDirection: 'row',
@@ -1077,7 +1077,7 @@ const styles = StyleSheet.create({
   },
   chargeBullet: {
     fontSize: 14,
-    color: '#2563eb',
+    color: '#1c576d',
     marginRight: 6,
     fontWeight: 'bold',
   },
@@ -1102,7 +1102,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     paddingVertical: 4,
     borderBottomWidth: 1,
-    borderBottomColor: '#f8fafc',
+    borderBottomColor: '#f2fafb',
   },
   rawKey: {
     fontSize: 12,
@@ -1123,7 +1123,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   dismissButton: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     paddingVertical: 10,
     paddingHorizontal: 20,
     borderRadius: 8,
@@ -1158,8 +1158,8 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
   },
   penpalModePillActive: {
-    backgroundColor: '#1d4ed8',
-    borderColor: '#1d4ed8',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   penpalModePillText: {
     fontSize: 11,
@@ -1190,7 +1190,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     fontSize: 13,
     color: '#0f172a',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   penpalActionRow: {
     flexDirection: 'row',
@@ -1201,14 +1201,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
   },
   penpalEditBtnText: {
     fontSize: 11,
     fontWeight: '600',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   penpalDisableBtn: {
     paddingHorizontal: 8,
@@ -1227,7 +1227,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 6,
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
   },
   penpalSaveBtnText: {
     fontSize: 11,
@@ -1275,7 +1275,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderRadius: 6,

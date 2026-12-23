@@ -678,7 +678,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           onChangeText={handleSearchChange}
         />
         <View style={styles.toolbarRight}>
-          {normalizedLoading && <ActivityIndicator size="small" color="#2563eb" style={{ marginRight: 8 }} />}
+          {normalizedLoading && <ActivityIndicator size="small" color="#1c576d" style={{ marginRight: 8 }} />}
           <TouchableOpacity 
             style={styles.refreshButton} 
             onPress={() => loadNormalizedDetainees()}
@@ -781,7 +781,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                           {val || '—'}
                         </Text>
                         {isSaving ? (
-                          <ActivityIndicator size="small" color="#2563eb" style={{ marginLeft: 4 }} />
+                          <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 4 }} />
                         ) : (
                           <Text style={styles.editPencil}>{isDateColumn(col) ? '📅' : '✎'}</Text>
                         )}
@@ -1079,8 +1079,8 @@ const styles = StyleSheet.create({
     borderColor: '#cbd5e1',
   },
   activeFilterPill: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   filterPillText: {
     fontSize: 12,
@@ -1092,7 +1092,7 @@ const styles = StyleSheet.create({
   },
   toolbar: {
     padding: 16,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     flexDirection: 'row',
@@ -1160,7 +1160,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
   },
   evenRow: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   cell: {
     paddingVertical: 6,
@@ -1176,8 +1176,8 @@ const styles = StyleSheet.create({
   viewBadge: {
     fontSize: 11,
     fontWeight: '600',
-    color: '#2563eb',
-    backgroundColor: '#eff6ff',
+    color: '#1c576d',
+    backgroundColor: '#e6f8fa',
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
@@ -1207,7 +1207,7 @@ const styles = StyleSheet.create({
   paginationBar: {
     flexDirection: 'row',
     padding: 12,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
     justifyContent: 'center',
@@ -1238,18 +1238,18 @@ const styles = StyleSheet.create({
     marginHorizontal: 8,
   },
   inlineEditHintBar: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: '#dbeafe',
+    borderBottomColor: '#d0f3f8',
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
   inlineEditHintText: {
     fontSize: 12,
-    color: '#1e40af',
+    color: '#1c576d',
   },
   toastBadge: {
     backgroundColor: '#10b981',
@@ -1274,9 +1274,9 @@ const styles = StyleSheet.create({
     opacity: 0.6,
   },
   activeEditCell: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 2,
-    borderColor: '#2563eb',
+    borderColor: '#1c576d',
     borderRadius: 4,
   },
   editorBackdrop: {
@@ -1330,10 +1330,10 @@ const styles = StyleSheet.create({
   editorCalendarBtn: {
     paddingVertical: 8,
     paddingHorizontal: 10,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderRadius: 6,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
   },
   editorCancelBtn: {
     paddingVertical: 8,
@@ -1348,7 +1348,7 @@ const styles = StyleSheet.create({
   editorSaveBtn: {
     paddingVertical: 8,
     paddingHorizontal: 18,
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     borderRadius: 6,
   },
   editorSaveText: {
@@ -1382,8 +1382,8 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
   },
   penpalModePillActive: {
-    backgroundColor: '#1d4ed8',
-    borderColor: '#1d4ed8',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   penpalModePillText: {
     fontSize: 12,
@@ -1396,7 +1396,7 @@ const styles = StyleSheet.create({
   editingCellContainer: {
     backgroundColor: '#ffffff',
     borderWidth: 2,
-    borderColor: '#2563eb',
+    borderColor: '#1c576d',
     borderRadius: 4,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1422,10 +1422,10 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     paddingHorizontal: 4,
     marginRight: 4,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderRadius: 3,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
   },
   cellCalendarIcon: {
     fontSize: 12,

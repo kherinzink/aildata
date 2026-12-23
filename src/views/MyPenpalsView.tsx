@@ -210,9 +210,9 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
           <Text style={styles.kpiLabel}>Former Matches</Text>
           <Text style={[styles.kpiValue, { color: '#475569' }]}>{counts.former}</Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' }]}>
+        <View style={[styles.kpiCard, { borderColor: '#b4edf4', backgroundColor: '#e6f8fa' }]}>
           <Text style={styles.kpiLabel}>Total Matched</Text>
-          <Text style={[styles.kpiValue, { color: '#1d4ed8' }]}>{counts.all}</Text>
+          <Text style={[styles.kpiValue, { color: '#1c576d' }]}>{counts.all}</Text>
         </View>
       </View>
 
@@ -263,7 +263,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
 
       {loading ? (
         <View style={styles.centered}>
-          <ActivityIndicator size="large" color="#2563eb" />
+          <ActivityIndicator size="large" color="#1c576d" />
           <Text style={styles.mutedText}>Loading your matches...</Text>
         </View>
       ) : matches.length === 0 ? (
@@ -415,7 +415,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc' },
+  container: { flex: 1, backgroundColor: '#f2fafb' },
   content: { padding: 16, maxWidth: 1100, width: '100%', alignSelf: 'center', gap: 14 },
   headerCard: {
     backgroundColor: '#ffffff',
@@ -467,11 +467,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0',
   },
-  filterPillActive: { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
+  filterPillActive: { backgroundColor: '#1c576d', borderColor: '#1c576d' },
   filterPillText: { fontSize: 12, fontWeight: '600', color: '#475569' },
   filterPillTextActive: { color: '#ffffff' },
   searchInput: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,
@@ -516,32 +516,32 @@ const styles = StyleSheet.create({
   activeMatchText: { color: '#15803d' },
   formerMatchBadge: { backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' },
   formerMatchText: { color: '#475569' },
-  inCustodyBadge: { backgroundColor: '#eff6ff', borderColor: '#bfdbfe' },
-  inCustodyText: { color: '#1d4ed8' },
+  inCustodyBadge: { backgroundColor: '#e6f8fa', borderColor: '#b4edf4' },
+  inCustodyText: { color: '#1c576d' },
   departedBadge: { backgroundColor: '#fef3c7', borderColor: '#fcd34d' },
   departedText: { color: '#92400e' },
   infoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   infoItem: { minWidth: 120, flex: 1 },
   infoLabel: { fontSize: 10, fontWeight: '700', color: '#64748b', textTransform: 'uppercase' },
   infoValue: { fontSize: 13, fontWeight: '600', color: '#1e293b', marginTop: 2 },
-  locNoteBox: { backgroundColor: '#f8fafc', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#e2e8f0' },
+  locNoteBox: { backgroundColor: '#f2fafb', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#e2e8f0' },
   locNoteLabel: { fontSize: 11, fontWeight: '700', color: '#475569' },
   locNoteValue: { fontSize: 13, color: '#1e293b', marginTop: 2 },
   cardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
-  primaryBtn: { backgroundColor: '#2563eb', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 },
+  primaryBtn: { backgroundColor: '#1c576d', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 },
   primaryBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
   secondaryBtn: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 8,
   },
-  secondaryBtnText: { color: '#1d4ed8', fontSize: 12, fontWeight: '700' },
+  secondaryBtnText: { color: '#1c576d', fontSize: 12, fontWeight: '700' },
   readOnlyHint: { fontSize: 12, color: '#94a3b8', fontStyle: 'italic' },
   noteComposer: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderRadius: 8,
     padding: 12,
     borderWidth: 1,

@@ -435,9 +435,9 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             {dirLoading ? '…' : `${summary?.inCustodyWithPenpal ?? 0} (${coveragePct}%)`}
           </Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#bfdbfe', backgroundColor: '#eff6ff' }]}>
+        <View style={[styles.kpiCard, { borderColor: '#b4edf4', backgroundColor: '#e6f8fa' }]}>
           <Text style={styles.kpiLabel}>Active Volunteers</Text>
-          <Text style={[styles.kpiValue, { color: '#1d4ed8' }]}>
+          <Text style={[styles.kpiValue, { color: '#1c576d' }]}>
             {dirLoading ? '…' : summary?.activeVolunteerCount ?? 0}
           </Text>
         </View>
@@ -580,7 +580,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
           {rosterLoading ? (
             <View style={styles.centered}>
-              <ActivityIndicator size="large" color="#2563eb" />
+              <ActivityIndicator size="large" color="#1c576d" />
             </View>
           ) : roster.length === 0 ? (
             <View style={styles.emptyBox}>
@@ -1053,7 +1053,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#f8fafc' },
+  container: { flex: 1, backgroundColor: '#f2fafb' },
   content: { padding: 16, maxWidth: 1200, width: '100%', alignSelf: 'center', gap: 14 },
   headerCard: {
     backgroundColor: '#ffffff',
@@ -1118,25 +1118,25 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0',
   },
-  filterPillActive: { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
+  filterPillActive: { backgroundColor: '#1c576d', borderColor: '#1c576d' },
   filterPillText: { fontSize: 12, fontWeight: '600', color: '#475569' },
   filterPillTextActive: { color: '#ffffff' },
   activeFilterTag: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: '#eff6ff',
-    borderColor: '#93c5fd',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#b4edf4',
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 8,
   },
-  activeFilterTagText: { fontSize: 12, fontWeight: '600', color: '#1e40af', flex: 1 },
-  clearFilterText: { fontSize: 12, fontWeight: '700', color: '#1d4ed8' },
+  activeFilterTagText: { fontSize: 12, fontWeight: '600', color: '#1c576d', flex: 1 },
+  clearFilterText: { fontSize: 12, fontWeight: '700', color: '#1c576d' },
   searchInput: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,
@@ -1164,10 +1164,10 @@ const styles = StyleSheet.create({
   },
   pageBtnText: { fontSize: 12, fontWeight: '600', color: '#334155' },
   centered: { padding: 32, alignItems: 'center' },
-  emptyBox: { padding: 24, alignItems: 'center', backgroundColor: '#f8fafc', borderRadius: 8 },
+  emptyBox: { padding: 24, alignItems: 'center', backgroundColor: '#f2fafb', borderRadius: 8 },
   emptyText: { fontSize: 13, color: '#64748b', textAlign: 'center' },
   detaineeRow: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderRadius: 10,
     padding: 12,
     borderWidth: 1,
@@ -1191,7 +1191,7 @@ const styles = StyleSheet.create({
   unassignedBadge: { backgroundColor: '#fef2f2', borderColor: '#fca5a5' },
   unassignedText: { color: '#b91c1c' },
   rowActions: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  primaryBtn: { backgroundColor: '#2563eb', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
+  primaryBtn: { backgroundColor: '#1c576d', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
   primaryBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
   secondaryBtn: {
     backgroundColor: '#ffffff',
@@ -1213,7 +1213,7 @@ const styles = StyleSheet.create({
   dangerBtnText: { color: '#b91c1c', fontSize: 12, fontWeight: '700' },
   disabledBtn: { opacity: 0.45 },
   volunteerRow: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderRadius: 10,
     padding: 12,
     borderWidth: 1,
@@ -1225,14 +1225,14 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   caseloadPill: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#bfdbfe',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#b4edf4',
     borderWidth: 1,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 14,
   },
-  caseloadText: { fontSize: 12, fontWeight: '700', color: '#1d4ed8' },
+  caseloadText: { fontSize: 12, fontWeight: '700', color: '#1c576d' },
   checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   checkbox: {
     width: 18,
@@ -1244,11 +1244,11 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#ffffff',
   },
-  checkboxChecked: { backgroundColor: '#2563eb', borderColor: '#2563eb' },
+  checkboxChecked: { backgroundColor: '#1c576d', borderColor: '#1c576d' },
   checkboxTick: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
   checkboxLabel: { fontSize: 13, color: '#334155' },
   legacyRow: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderRadius: 10,
     padding: 12,
     borderWidth: 1,
@@ -1289,7 +1289,7 @@ const styles = StyleSheet.create({
   exportBtnText: { color: '#ffffff', fontSize: 13, fontWeight: '700' },
   csvPreviewBox: { gap: 6, marginTop: 8 },
   csvPreviewInput: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,

@@ -18,7 +18,7 @@ interface BarChartProps {
   valueSuffix?: string;
 }
 
-export function BarChart({ data, height = 180, barColor = '#2563eb', valueSuffix = '' }: BarChartProps) {
+export function BarChart({ data, height = 180, barColor = '#1c576d', valueSuffix = '' }: BarChartProps) {
   if (!data || data.length === 0) {
     return (
       <View style={[styles.emptyContainer, { height }]}>
@@ -106,7 +106,7 @@ interface LineChartProps {
 export function LineChart({
   data,
   height = 190,
-  strokeColor = '#0284c7',
+  strokeColor = '#1c576d',
   valuePrefix = '',
   valueSuffix = '/day'
 }: LineChartProps) {
@@ -139,8 +139,8 @@ export function LineChart({
       <Svg width="100%" height={height} viewBox={`0 0 ${svgWidth} ${height}`}>
         <Defs>
           <LinearGradient id="lineGrad" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0%" stopColor={strokeColor} stopOpacity="0.35" />
-            <Stop offset="100%" stopColor={strokeColor} stopOpacity="0.02" />
+            <Stop offset="0%" stopColor="#b4edf4" stopOpacity="0.65" />
+            <Stop offset="100%" stopColor="#b4edf4" stopOpacity="0.05" />
           </LinearGradient>
         </Defs>
 
@@ -206,7 +206,7 @@ interface DonutChartProps {
   centerSubtitle?: string;
 }
 
-const DEFAULT_PALETTE = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'];
+const DEFAULT_PALETTE = ['#1c576d', '#2b7a96', '#10b981', '#f59e0b', '#8b5cf6', '#46a5bd', '#64748b'];
 
 export function DonutChart({
   data,

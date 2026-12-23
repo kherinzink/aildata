@@ -81,7 +81,7 @@ function getCaseloadColors(activeMatches: number): { bg: string; border: string;
   if (activeMatches >= 5) {
     return { bg: '#fffbeb', border: '#fde68a', text: '#b45309' };
   }
-  return { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' };
+  return { bg: '#e6f8fa', border: '#b4edf4', text: '#1c576d' };
 }
 
 interface VolunteerSearchListProps {
@@ -190,7 +190,7 @@ function VolunteerSearchList({
   if (loading) {
     return (
       <View style={styles.stateBox}>
-        <ActivityIndicator size="small" color="#2563eb" />
+        <ActivityIndicator size="small" color="#1c576d" />
         <Text style={styles.stateText}>Loading active penpal volunteers…</Text>
       </View>
     );
@@ -571,7 +571,7 @@ const styles = StyleSheet.create({
     minHeight: 36,
   },
   triggerBtnSelected: {
-    borderColor: '#93c5fd',
+    borderColor: '#b4edf4',
     backgroundColor: '#f8fbff',
   },
   triggerBtnDisabled: {
@@ -595,8 +595,8 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   compactCountPill: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#bfdbfe',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#b4edf4',
     borderWidth: 1,
     borderRadius: 10,
     paddingHorizontal: 6,
@@ -605,7 +605,7 @@ const styles = StyleSheet.create({
   compactCountText: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   triggerClearBtn: {
     paddingHorizontal: 5,
@@ -641,7 +641,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,
@@ -682,8 +682,8 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
   },
   sortChipActive: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#2563eb',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#1c576d',
   },
   sortChipText: {
     fontSize: 11,
@@ -691,7 +691,7 @@ const styles = StyleSheet.create({
     color: '#475569',
   },
   sortChipTextActive: {
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   resultCountText: {
     fontSize: 11,
@@ -711,11 +711,11 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   optionRowSelected: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#2563eb',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#1c576d',
   },
   optionTitleRow: {
     flexDirection: 'row',
@@ -729,7 +729,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   optionNameSelected: {
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   optionSub: {
     fontSize: 11,
@@ -780,14 +780,14 @@ const styles = StyleSheet.create({
   checkMark: {
     fontSize: 14,
     fontWeight: '800',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   stateBox: {
     padding: 16,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#e2e8f0',
@@ -801,14 +801,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 6,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
   },
   resetSearchBtnText: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   modalBackdrop: {
     flex: 1,

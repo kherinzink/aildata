@@ -1086,7 +1086,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       case 'admin':
         return { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c' };
       case 'analyst':
-        return { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' };
+        return { bg: '#e6f8fa', border: '#b4edf4', text: '#1c576d' };
       case 'penpal_coordinator':
         return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
       case 'penpal':
@@ -1181,9 +1181,9 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           <Text style={[styles.metricValue, { color: '#b91c1c' }]}>{metrics.admins}</Text>
           <Text style={styles.metricSub}>Full Security Control</Text>
         </View>
-        <View style={[styles.metricCard, { borderLeftColor: '#3b82f6' }]}>
+        <View style={[styles.metricCard, { borderLeftColor: '#236b85' }]}>
           <Text style={styles.metricLabel}>Analysts</Text>
-          <Text style={[styles.metricValue, { color: '#1d4ed8' }]}>{metrics.analysts}</Text>
+          <Text style={[styles.metricValue, { color: '#1c576d' }]}>{metrics.analysts}</Text>
           <Text style={styles.metricSub}>Data Ingestion & Edit</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#7c3aed' }]}>
@@ -1389,7 +1389,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         {/* User Table / Directory */}
         {loadingUsers ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#2563eb" />
+            <ActivityIndicator size="large" color="#1c576d" />
             <Text style={styles.loadingText}>Loading team accounts...</Text>
           </View>
         ) : filteredUsers.length === 0 ? (
@@ -1514,7 +1514,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   <View style={styles.actionCol}>
                     {busyAction ? (
                       <View style={styles.busyContainer}>
-                        <ActivityIndicator size="small" color="#2563eb" />
+                        <ActivityIndicator size="small" color="#1c576d" />
                         <Text style={styles.busyText}>{busyAction}...</Text>
                       </View>
                     ) : (
@@ -1768,7 +1768,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
             {loadingSessions ? (
               <View style={styles.loadingContainer}>
-                <ActivityIndicator size="large" color="#2563eb" />
+                <ActivityIndicator size="large" color="#1c576d" />
                 <Text style={styles.loadingText}>Loading active sessions...</Text>
               </View>
             ) : filteredSessions.length === 0 ? (
@@ -1995,7 +1995,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         {/* Audit Logs Table / List */}
         {loadingAuditLogs ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#2563eb" />
+            <ActivityIndicator size="large" color="#1c576d" />
             <Text style={styles.loadingText}>Loading immutable audit logs...</Text>
           </View>
         ) : auditLogs.length === 0 ? (
@@ -2212,7 +2212,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
         {loadingCategories ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#2563eb" />
+            <ActivityIndicator size="large" color="#1c576d" />
             <Text style={styles.loadingText}>Loading imported files...</Text>
           </View>
         ) : categories.length === 0 ? (
@@ -2413,7 +2413,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         </View>
         {loadingEntityCounts ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="small" color="#2563eb" />
+            <ActivityIndicator size="small" color="#1c576d" />
           </View>
         ) : (
           <View style={styles.entityBadgeContainer}>
@@ -2938,9 +2938,9 @@ const styles = StyleSheet.create({
     fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
   },
   metadataButton: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 6,
@@ -2948,7 +2948,7 @@ const styles = StyleSheet.create({
   metadataButtonText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   metadataBox: {
     backgroundColor: '#0f172a',
@@ -2967,7 +2967,7 @@ const styles = StyleSheet.create({
   },
   container: {
     padding: 24,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     flexGrow: 1,
     gap: 20,
   },
@@ -3059,9 +3059,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   inviteHighlightCard: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     borderRadius: 12,
     padding: 16,
   },
@@ -3071,11 +3071,11 @@ const styles = StyleSheet.create({
   inviteHighlightTitle: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#1e40af',
+    color: '#1c576d',
   },
   inviteHighlightSubtitle: {
     fontSize: 13,
-    color: '#3b82f6',
+    color: '#236b85',
     marginTop: 2,
   },
   inviteLinkRow: {
@@ -3087,16 +3087,16 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: '#93c5fd',
+    borderColor: '#b4edf4',
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
     fontSize: 13,
-    color: '#1e3a8a',
+    color: '#1c576d',
     fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
   },
   copyButton: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     paddingHorizontal: 16,
     paddingVertical: 9,
     borderRadius: 8,
@@ -3121,7 +3121,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderLeftWidth: 4,
-    borderLeftColor: '#2563eb',
+    borderLeftColor: '#1c576d',
     borderRadius: 10,
     padding: 14,
   },
@@ -3180,7 +3180,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   provisionForm: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#f1f5f9',
     borderRadius: 10,
@@ -3222,8 +3222,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   rolePillActive: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   rolePillText: {
     fontSize: 12,
@@ -3234,7 +3234,7 @@ const styles = StyleSheet.create({
     color: '#ffffff',
   },
   primaryButton: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     paddingVertical: 10,
     paddingHorizontal: 16,
     borderRadius: 8,
@@ -3277,7 +3277,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   searchInput: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,
@@ -3384,7 +3384,7 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   entityTableBadgeHighlight: {
-    color: '#2563eb',
+    color: '#1c576d',
     fontWeight: '700',
   },
   storageEngineBadge: {
@@ -3392,9 +3392,9 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 8,
@@ -3408,7 +3408,7 @@ const styles = StyleSheet.create({
   storageEngineValue: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   filterPill: {
     paddingHorizontal: 8,
@@ -3471,7 +3471,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#ffffff',
   },
   userRowSuspended: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderColor: '#cbd5e1',
     opacity: 0.85,
   },
@@ -3498,7 +3498,7 @@ const styles = StyleSheet.create({
     color: '#64748b',
   },
   selfBadge: {
-    backgroundColor: '#dbeafe',
+    backgroundColor: '#d0f3f8',
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
@@ -3506,7 +3506,7 @@ const styles = StyleSheet.create({
   selfBadgeText: {
     fontSize: 10,
     fontWeight: '800',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   badgeRow: {
     flexDirection: 'row',
@@ -3561,11 +3561,11 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   badgeSecurity: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#bfdbfe',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#b4edf4',
   },
   badgeSecurityText: {
-    color: '#1d4ed8',
+    color: '#1c576d',
     fontSize: 11,
     fontWeight: '700',
   },
@@ -3633,7 +3633,7 @@ const styles = StyleSheet.create({
   },
   busyText: {
     fontSize: 12,
-    color: '#2563eb',
+    color: '#1c576d',
     fontWeight: '600',
   },
   actionButtonsRow: {
@@ -3656,7 +3656,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   actionBtn: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     paddingHorizontal: 8,
@@ -3719,7 +3719,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   purgeButton: {
-    backgroundColor: '#0284c7',
+    backgroundColor: '#236b85',
     paddingVertical: 10,
     paddingHorizontal: 16,
     borderRadius: 8,
@@ -3824,7 +3824,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   subRunList: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderTopWidth: 1,
     borderTopColor: '#f1f5f9',
     paddingLeft: 24,
@@ -3872,16 +3872,16 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   badgeRelationalActive: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#bfdbfe',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#b4edf4',
   },
   badgeRelationalText: {
-    color: '#1d4ed8',
+    color: '#1c576d',
     fontSize: 11,
     fontWeight: '600',
   },
   badgeInactive: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderColor: '#e2e8f0',
   },
   badgeInactiveText: {
@@ -3896,7 +3896,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   viewReportBtn: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 6,
@@ -3941,7 +3941,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     padding: 12,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
     justifyContent: 'space-between',
@@ -4086,11 +4086,11 @@ const styles = StyleSheet.create({
     color: '#ffffff',
   },
   sessionsActionBtn: {
-    backgroundColor: '#eff6ff',
-    borderColor: '#93c5fd',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#b4edf4',
   },
   sessionsActionBtnText: {
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   sessionFilterBanner: {
     flexDirection: 'row',
@@ -4098,8 +4098,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 8,
-    backgroundColor: '#eff6ff',
-    borderColor: '#93c5fd',
+    backgroundColor: '#e6f8fa',
+    borderColor: '#b4edf4',
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 12,
@@ -4108,7 +4108,7 @@ const styles = StyleSheet.create({
   },
   sessionFilterBannerText: {
     fontSize: 12,
-    color: '#1e40af',
+    color: '#1c576d',
     flex: 1,
   },
   clearSessionFilterBtn: {
@@ -4117,12 +4117,12 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: '#93c5fd',
+    borderColor: '#b4edf4',
   },
   clearSessionFilterText: {
     fontSize: 11,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   sessionBulkActions: {
     flexDirection: 'row',
@@ -4151,7 +4151,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     flexWrap: 'wrap',
   },
   sessionRowSelected: {

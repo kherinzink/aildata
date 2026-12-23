@@ -441,7 +441,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 
         {loading && (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#2563eb" />
+            <ActivityIndicator size="large" color="#1c576d" />
             <Text style={styles.loadingText}>{statusMessage || 'Processing...'}</Text>
           </View>
         )}
@@ -470,7 +470,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 const styles = StyleSheet.create({
   container: {
     padding: 24,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     alignItems: 'center',
     flexGrow: 1,
   },
@@ -506,7 +506,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 20,
     alignItems: 'center',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   nativeNotice: {
     color: '#64748b',
@@ -532,7 +532,7 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
     borderRadius: 8,
     marginBottom: 16,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   sheetItem: {
     flexDirection: 'row',
@@ -560,7 +560,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   previewCard: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderRadius: 8,
@@ -580,8 +580,8 @@ const styles = StyleSheet.create({
   },
   headerRowBadge: {
     fontSize: 11,
-    color: '#2563eb',
-    backgroundColor: '#eff6ff',
+    color: '#1c576d',
+    backgroundColor: '#e6f8fa',
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 12,
@@ -641,7 +641,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   importButton: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     paddingVertical: 12,
     paddingHorizontal: 20,
     borderRadius: 8,
@@ -659,7 +659,7 @@ const styles = StyleSheet.create({
   },
   loadingText: {
     marginTop: 10,
-    color: '#2563eb',
+    color: '#1c576d',
     fontWeight: '500',
   },
   statusBox: {

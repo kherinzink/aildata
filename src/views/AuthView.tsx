@@ -11,6 +11,7 @@ import {
   signInWithGoogle,
 } from '../services/dataService';
 import { isWebAuthnSupported } from '../services/authClient';
+import { THEME } from '../theme/colors';
 
 interface AuthViewProps {
   onLoginSuccess: () => void;
@@ -217,7 +218,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
   if (checkingSetup) {
     return (
       <View style={styles.container}>
-        <ActivityIndicator size="large" color="#2563eb" />
+        <ActivityIndicator size="large" color={THEME.primary} />
       </View>
     );
   }
@@ -481,14 +482,14 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f4f6f9',
+    backgroundColor: THEME.canvas,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
   scrollContainer: {
     flexGrow: 1,
-    backgroundColor: '#f4f6f9',
+    backgroundColor: THEME.canvas,
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
@@ -496,10 +497,14 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 440,
-    backgroundColor: '#ffffff',
+    backgroundColor: THEME.surface,
     borderRadius: 12,
+    borderTopWidth: 5,
+    borderTopColor: THEME.primary,
+    borderWidth: 1,
+    borderColor: THEME.border,
     padding: 30,
-    shadowColor: '#000',
+    shadowColor: THEME.primary,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.1,
     shadowRadius: 12,
@@ -508,7 +513,7 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 24,
     fontWeight: '700',
-    color: '#1e293b',
+    color: THEME.primary,
     marginBottom: 6,
     textAlign: 'center',
   },
@@ -533,15 +538,15 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   setupBanner: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: THEME.accentTint,
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: THEME.accent,
     borderRadius: 8,
     padding: 12,
     marginBottom: 16,
   },
   setupBannerText: {
-    color: '#1d4ed8',
+    color: THEME.primary,
     fontSize: 12,
     fontWeight: '500',
     lineHeight: 18,
@@ -562,14 +567,14 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   input: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: THEME.surfaceSubtle,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
+    borderColor: THEME.border,
     borderRadius: 8,
     paddingHorizontal: 14,
     paddingVertical: 12,
     fontSize: 15,
-    color: '#0f172a',
+    color: THEME.textPrimary,
     marginBottom: 16,
   },
   codeInput: {
@@ -579,7 +584,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   button: {
-    backgroundColor: '#2563eb',
+    backgroundColor: THEME.primary,
     borderRadius: 8,
     paddingVertical: 14,
     alignItems: 'center',
@@ -608,15 +613,15 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   secondaryButton: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: THEME.accentTint,
     borderWidth: 1,
-    borderColor: '#cbd5e1',
+    borderColor: THEME.accent,
     borderRadius: 8,
     paddingVertical: 12,
     alignItems: 'center',
   },
   secondaryButtonText: {
-    color: '#0f172a',
+    color: THEME.primary,
     fontSize: 14,
     fontWeight: '600',
   },
@@ -625,7 +630,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   linkButtonText: {
-    color: '#2563eb',
+    color: THEME.primary,
     fontSize: 13,
     fontWeight: '600',
   },

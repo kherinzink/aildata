@@ -304,7 +304,7 @@ export function IngestionReviewModal({
   const getBadgeStyle = (matchType: string) => {
     switch (matchType) {
       case 'EXACT_DUPLICATE':
-        return { bg: '#dbeafe', text: '#1e40af', label: '🔵 Exact Duplicate Stay' };
+        return { bg: '#d0f3f8', text: '#1c576d', label: '🔵 Exact Duplicate Stay' };
       case 'STAY_UPDATE':
         return { bg: '#fef3c7', text: '#92400e', label: '🟡 Stay Update / Enriched Data' };
       case 'REPEAT_BOOKING':
@@ -415,7 +415,7 @@ export function IngestionReviewModal({
                 >
                   <View style={styles.cardHeader}>
                     <Text style={styles.choiceIcon}>🗄️</Text>
-                    <Text style={[styles.choiceCardTitle, { color: '#1e3a8a' }]}>KEEP DATABASE</Text>
+                    <Text style={[styles.choiceCardTitle, { color: '#1c576d' }]}>KEEP DATABASE</Text>
                   </View>
                   <Text style={styles.choiceCardSubtitle}>(Discard Incoming Spreadsheet Row)</Text>
                   <Text style={styles.choiceCardDesc}>
@@ -423,7 +423,7 @@ export function IngestionReviewModal({
                   </Text>
 
                   {currentDecision.action === 'skip' ? (
-                    <View style={[styles.selectedBanner, { backgroundColor: '#2563eb' }]}>
+                    <View style={[styles.selectedBanner, { backgroundColor: '#1c576d' }]}>
                       <Text style={styles.selectedBannerText}>✓ ACTIVE: DATABASE PRESERVED</Text>
                     </View>
                   ) : (
@@ -877,7 +877,7 @@ export function IngestionReviewModal({
                 <Text style={styles.tallyText}>
                   Decisions:{' '}
                   <Text style={{ color: '#059669', fontWeight: 'bold' }}>{tally.merge} Update/Merge</Text> •{' '}
-                  <Text style={{ color: '#2563eb', fontWeight: 'bold' }}>{tally.skip} Keep DB</Text> •{' '}
+                  <Text style={{ color: '#1c576d', fontWeight: 'bold' }}>{tally.skip} Keep DB</Text> •{' '}
                   <Text style={{ color: '#7c3aed', fontWeight: 'bold' }}>{tally.create_new} Split New</Text>
                   {tally.overriddenFields > 0 && (
                     <>
@@ -924,7 +924,7 @@ const styles = StyleSheet.create({
   modalContent: {
     width: '100%',
     height: '100%',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     display: 'flex',
     flexDirection: 'column',
   },
@@ -1000,7 +1000,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#f1f5f9',
   },
   activeFilterChip: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
   },
   filterChipDisabled: {
     opacity: 0.45,
@@ -1102,15 +1102,15 @@ const styles = StyleSheet.create({
     minHeight: 155,
   },
   databaseChoiceCard: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   databaseChoiceCardActive: {
-    borderColor: '#2563eb',
-    backgroundColor: '#eff6ff',
+    borderColor: '#1c576d',
+    backgroundColor: '#e6f8fa',
     borderWidth: 3,
   },
   spreadsheetChoiceCard: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   spreadsheetChoiceCardActive: {
     borderColor: '#059669',
@@ -1118,7 +1118,7 @@ const styles = StyleSheet.create({
     borderWidth: 3,
   },
   splitChoiceCard: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   splitChoiceCardActive: {
     borderColor: '#7c3aed',
@@ -1189,7 +1189,7 @@ const styles = StyleSheet.create({
   },
   diffTableHeadingBar: {
     padding: 14,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
@@ -1208,7 +1208,7 @@ const styles = StyleSheet.create({
   diffTableHint: {
     fontSize: 12,
     fontWeight: '600',
-    color: '#2563eb',
+    color: '#1c576d',
     marginTop: 4,
   },
   diffToggleBtn: {
@@ -1281,14 +1281,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 3,
     borderRadius: 5,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
   },
   useDbBtnText: {
     fontSize: 10,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
   },
   fieldActionRow: {
     flexDirection: 'row',
@@ -1398,7 +1398,7 @@ const styles = StyleSheet.create({
     flex: 2,
   },
   activeColumnHeaderBlue: {
-    backgroundColor: '#dbeafe',
+    backgroundColor: '#d0f3f8',
   },
   activeColumnHeaderGreen: {
     backgroundColor: '#d1fae5',
@@ -1467,7 +1467,7 @@ const styles = StyleSheet.create({
     flex: 2,
   },
   cellChosenBlue: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
   },
   cellChosenGreen: {
     backgroundColor: '#f0fdf4',
@@ -1505,7 +1505,7 @@ const styles = StyleSheet.create({
   badgeLeftKept: {
     fontSize: 10,
     fontWeight: '800',
-    color: '#2563eb',
+    color: '#1c576d',
     marginTop: 4,
   },
   badgeRightApplied: {
@@ -1555,7 +1555,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   bulkShortcutCard: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderRadius: 12,
     padding: 14,
     borderWidth: 1,

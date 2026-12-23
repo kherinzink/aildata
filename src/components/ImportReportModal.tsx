@@ -40,15 +40,15 @@ function getOutcomeBadge(outcome: string): { bg: string; text: string; border: s
     case 'CURATED_REPEAT_STAY':
       return { bg: '#ede9fe', text: '#5b21b6', border: '#c4b5fd', label: 'DB Repeat Stay' };
     case 'CURATED_CREATED_NEW':
-      return { bg: '#e0f2fe', text: '#075985', border: '#7dd3fc', label: 'Split / Created New' };
+      return { bg: '#d0f3f8', text: '#1c576d', border: '#b4edf4', label: 'Split / Created New' };
     case 'CLEAN_INSERTED':
       return { bg: '#dcfce7', text: '#166534', border: '#86efac', label: 'Clean Inserted' };
     case 'SKIPPED':
       return { bg: '#f1f5f9', text: '#475569', border: '#cbd5e1', label: 'Skipped' };
     case 'BATCH_INSERTED':
-      return { bg: '#ecfeff', text: '#155e75', border: '#a5f3fc', label: 'Batch Inserted' };
+      return { bg: '#e6f8fa', text: '#1c576d', border: '#b4edf4', label: 'Batch Inserted' };
     default:
-      return { bg: '#f8fafc', text: '#64748b', border: '#cbd5e1', label: 'Legacy (No Report)' };
+      return { bg: '#f2fafb', text: '#64748b', border: '#cbd5e1', label: 'Legacy (No Report)' };
   }
 }
 
@@ -328,7 +328,7 @@ export function ImportReportModal({ visible, category, initialRunId, onClose }: 
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
             {loading && !data ? (
               <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#2563eb" />
+                <ActivityIndicator size="large" color="#1c576d" />
                 <Text style={styles.centerText}>Loading import report...</Text>
               </View>
             ) : !data || data.rows.length === 0 ? (
@@ -496,7 +496,7 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 18,
     paddingVertical: 14,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
   },
@@ -516,7 +516,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   exportBtn: {
-    backgroundColor: '#0284c7',
+    backgroundColor: '#236b85',
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 6,
@@ -600,8 +600,8 @@ const styles = StyleSheet.create({
     borderColor: '#fdba74',
   },
   filterPillActive: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   filterPillText: {
     fontSize: 12,
@@ -622,7 +622,7 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   searchInput: {
     flex: 1,
@@ -636,7 +636,7 @@ const styles = StyleSheet.create({
     color: '#0f172a',
   },
   searchBtn: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 6,
@@ -770,7 +770,7 @@ const styles = StyleSheet.create({
   idChip: {
     fontSize: 11,
     color: '#475569',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#e2e8f0',
     borderRadius: 4,
@@ -785,7 +785,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   snapshotBox: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderRadius: 6,
     paddingHorizontal: 10,
     paddingVertical: 6,
@@ -810,9 +810,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   changesBox: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     borderRadius: 6,
     paddingHorizontal: 10,
     paddingVertical: 7,
@@ -821,7 +821,7 @@ const styles = StyleSheet.create({
   changesTitle: {
     fontSize: 11.5,
     fontWeight: '700',
-    color: '#1e40af',
+    color: '#1c576d',
     marginBottom: 2,
   },
   changeItem: {
@@ -845,7 +845,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 18,
     paddingVertical: 12,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
   },

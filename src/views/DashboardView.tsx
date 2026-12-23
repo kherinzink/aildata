@@ -239,7 +239,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
   const originChartData = useMemo(() => {
     const source = originScope === 'current' ? serverStats?.originDistributionCurrent : serverStats?.originDistribution;
     if (source && source.length > 0) {
-      const colors = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'];
+      const colors = ['#1c576d', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'];
       return source.map((r, i) => ({
         label: r.country,
         value: r.count,
@@ -270,7 +270,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
     <ScrollView contentContainerStyle={styles.container}>
       <View style={styles.titleRow}>
         <Text style={styles.title}>System Overview & Custody Analytics</Text>
-        {statsLoading && <ActivityIndicator size="small" color="#2563eb" />}
+        {statsLoading && <ActivityIndicator size="small" color="#1c576d" />}
       </View>
 
       {/* Top Metric Cards */}
@@ -285,7 +285,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
         </View>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>✉️ Current with Penpals</Text>
-          <Text style={[styles.cardValue, { color: '#2563eb' }]}>{penpalPercent}%</Text>
+          <Text style={[styles.cardValue, { color: '#1c576d' }]}>{penpalPercent}%</Text>
         </View>
         <View style={[styles.card, { borderLeftColor: '#dc2626', borderLeftWidth: 4 }]}>
           <Text style={styles.cardTitle}>🚪 Removed (Last 6 Mo)</Text>
@@ -293,9 +293,9 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
             {serverStats?.removedLast6Months !== undefined ? serverStats.removedLast6Months.toLocaleString() : '-'}
           </Text>
         </View>
-        <View style={[styles.card, { borderLeftColor: '#0284c7', borderLeftWidth: 4 }]}>
+        <View style={[styles.card, { borderLeftColor: '#236b85', borderLeftWidth: 4 }]}>
           <Text style={styles.cardTitle}>⚡ New / Day (Intake)</Text>
-          <Text style={[styles.cardValue, { color: '#0369a1' }]}>
+          <Text style={[styles.cardValue, { color: '#1c576d' }]}>
             {serverStats?.intakeVelocity && serverStats.intakeVelocity.length > 0
               ? `${serverStats.intakeVelocity[serverStats.intakeVelocity.length - 1].avgPerDay}/d`
               : '0.0/d'}
@@ -332,8 +332,8 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
         <View style={styles.halfSection}>
           <View style={styles.chartTitleRow}>
             <Text style={styles.sectionTitle}>📈 Average New Per Day Per Month</Text>
-            <View style={[styles.kpiPill, { backgroundColor: '#e0f2fe', borderColor: '#7dd3fc' }]}>
-              <Text style={[styles.kpiPillText, { color: '#0369a1' }]}>
+            <View style={[styles.kpiPill, { backgroundColor: '#d0f3f8', borderColor: '#b4edf4' }]}>
+              <Text style={[styles.kpiPillText, { color: '#1c576d' }]}>
                 {serverStats?.intakeVelocity && serverStats.intakeVelocity.length > 0 
                   ? `${serverStats.intakeVelocity[serverStats.intakeVelocity.length - 1].avgPerDay}/day` 
                   : '0.0/day'}
@@ -343,7 +343,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
           <Text style={styles.chartSubtitle}>Intake velocity rate calculated from normalized book_date_gcj</Text>
           <LineChart 
             data={intakeVelocityChartData} 
-            strokeColor="#0284c7" 
+            strokeColor="#236b85" 
             height={190} 
             valueSuffix="/d"
           />
@@ -449,7 +449,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
 const styles = StyleSheet.create({
   container: {
     padding: 24,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     flexGrow: 1,
   },
   titleRow: {
@@ -542,7 +542,7 @@ const styles = StyleSheet.create({
   cardValue: {
     fontSize: 28,
     fontWeight: 'bold',
-    color: '#2563eb',
+    color: '#1c576d',
   },
   cardSubValue: {
     fontSize: 13,
@@ -620,7 +620,7 @@ const styles = StyleSheet.create({
   },
   statCount: {
     fontSize: 14,
-    color: '#2563eb',
+    color: '#1c576d',
     fontWeight: 'bold',
   },
   emptyText: {
@@ -629,15 +629,15 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   categoryBadge: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 6,
   },
   categoryText: {
-    color: '#1d4ed8',
+    color: '#1c576d',
     fontSize: 12,
     fontWeight: '500',
   },
@@ -660,7 +660,7 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   adminInput: {
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
     borderRadius: 8,
@@ -680,11 +680,11 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     borderWidth: 1,
     borderColor: '#cbd5e1',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
   },
   activeRolePill: {
-    backgroundColor: '#2563eb',
-    borderColor: '#2563eb',
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
   },
   rolePillText: {
     fontSize: 12,
@@ -728,9 +728,9 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   inviteLinkCard: {
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
     borderWidth: 1,
-    borderColor: '#bfdbfe',
+    borderColor: '#b4edf4',
     borderRadius: 8,
     padding: 16,
     marginBottom: 16,
@@ -738,13 +738,13 @@ const styles = StyleSheet.create({
   inviteLinkHeading: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#1d4ed8',
+    color: '#1c576d',
     marginBottom: 6,
   },
   inviteLinkInput: {
     backgroundColor: '#ffffff',
     borderWidth: 1,
-    borderColor: '#93c5fd',
+    borderColor: '#b4edf4',
     borderRadius: 6,
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -753,7 +753,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   copyButton: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
     paddingVertical: 10,
     paddingHorizontal: 16,
     borderRadius: 6,
@@ -827,7 +827,7 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   toggleButtonActive: {
-    backgroundColor: '#2563eb',
+    backgroundColor: '#1c576d',
   },
   toggleButtonText: {
     fontSize: 11,

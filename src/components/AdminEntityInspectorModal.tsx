@@ -291,7 +291,7 @@ export function AdminEntityInspectorModal({
               </View>
             ) : loading && !data ? (
               <View style={styles.centered}>
-                <ActivityIndicator size="large" color="#2563eb" />
+                <ActivityIndicator size="large" color="#1c576d" />
                 <Text style={styles.mutedText}>Querying {table}...</Text>
               </View>
             ) : rows.length === 0 ? (
@@ -328,7 +328,7 @@ export function AdminEntityInspectorModal({
                   <ScrollView style={styles.tableBody}>
                     {loading && (
                       <View style={styles.inlineLoading}>
-                        <ActivityIndicator size="small" color="#2563eb" />
+                        <ActivityIndicator size="small" color="#1c576d" />
                         <Text style={styles.mutedText}>Updating...</Text>
                       </View>
                     )}
@@ -492,7 +492,7 @@ const styles = StyleSheet.create({
   closeBtnText: { fontSize: 15, fontWeight: '700', color: '#475569' },
   controls: {
     padding: 12,
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     gap: 8,
@@ -536,7 +536,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#cbd5e1',
   },
-  filterPillActive: { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
+  filterPillActive: { backgroundColor: '#1c576d', borderColor: '#1c576d' },
   filterPillText: { fontSize: 11, fontWeight: '600', color: '#475569' },
   filterPillTextActive: { color: '#ffffff' },
   searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -586,7 +586,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     padding: 6,
-    backgroundColor: '#eff6ff',
+    backgroundColor: '#e6f8fa',
   },
   tableRow: {
     flexDirection: 'row',
@@ -594,7 +594,7 @@ const styles = StyleSheet.create({
     borderBottomColor: '#f1f5f9',
     alignItems: 'center',
   },
-  tableRowAlt: { backgroundColor: '#f8fafc' },
+  tableRowAlt: { backgroundColor: '#f2fafb' },
   cell: { paddingHorizontal: 12, paddingVertical: 9, justifyContent: 'center' },
   cellRight: { alignItems: 'flex-end' },
   cellText: { fontSize: 12, color: '#1e293b' },
@@ -608,7 +608,7 @@ const styles = StyleSheet.create({
     padding: 12,
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',
-    backgroundColor: '#f8fafc',
+    backgroundColor: '#f2fafb',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -625,7 +625,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#cbd5e1',
   },
-  sizePillActive: { backgroundColor: '#1d4ed8', borderColor: '#1d4ed8' },
+  sizePillActive: { backgroundColor: '#1c576d', borderColor: '#1c576d' },
   sizePillText: { fontSize: 11, fontWeight: '600', color: '#475569' },
   sizePillTextActive: { color: '#ffffff' },
   pageNav: { flexDirection: 'row', alignItems: 'center', gap: 6 },

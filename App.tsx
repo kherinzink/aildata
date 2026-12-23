@@ -12,6 +12,7 @@ import { AnalyticsView } from './src/views/AnalyticsView';
 import { MyPenpalsView } from './src/views/MyPenpalsView';
 import { PenpalCoordinatorView } from './src/views/PenpalCoordinatorView';
 import { AccountSecurityModal } from './src/components/AccountSecurityModal';
+import { THEME } from './src/theme/colors';
 
 export default function App() {
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
@@ -93,7 +94,7 @@ export default function App() {
     return (
       <SafeAreaView style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
         <StatusBar style="dark" />
-        <ActivityIndicator size="large" color="#2563eb" />
+        <ActivityIndicator size="large" color={THEME.primary} />
       </SafeAreaView>
     );
   }
@@ -139,18 +140,18 @@ export default function App() {
   };
 
   const getRoleBadgeStyle = (userRole: string) => {
-    if (userRole === 'admin') return { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c' };
-    if (userRole === 'analyst') return { bg: '#eff6ff', border: '#bfdbfe', text: '#1d4ed8' };
+    if (userRole === 'admin') return { bg: '#fef2f2', border: '#fca5a5', text: '#991b1b' };
+    if (userRole === 'analyst') return { bg: THEME.accent, border: THEME.accentBorder, text: THEME.primary };
     if (userRole === 'penpal_coordinator') return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
-    if (userRole === 'penpal') return { bg: '#f0fdfa', border: '#99f6e4', text: '#0f766e' };
-    return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
+    if (userRole === 'penpal') return { bg: THEME.accentTint, border: THEME.accent, text: THEME.primary };
+    return { bg: '#f0fdf4', border: '#bbf7d0', text: '#166534' };
   };
 
   const roleStyle = getRoleBadgeStyle(role);
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar style="dark" />
+      <StatusBar style="light" />
       
       {/* Header */}
       <View style={styles.header}>
@@ -358,16 +359,16 @@ export default function App() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f8fafc',
+    backgroundColor: THEME.canvas,
     width: '100%',
     maxWidth: '100%',
   },
   header: {
     paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: '#ffffff',
-    borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
+    paddingVertical: 13,
+    backgroundColor: THEME.primary,
+    borderBottomWidth: 2,
+    borderBottomColor: THEME.accent,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
@@ -390,11 +391,11 @@ const styles = StyleSheet.create({
   title: {
     fontSize: 20,
     fontWeight: 'bold',
-    color: '#0f172a',
+    color: THEME.textOnPrimary,
   },
   subtitle: {
     fontSize: 12,
-    color: '#64748b',
+    color: THEME.textAccentOnPrimary,
     marginTop: 2,
   },
   userBadge: {
@@ -409,18 +410,22 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   badge: {
-    backgroundColor: '#dcfce7',
+    backgroundColor: 'rgba(180, 237, 244, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(180, 237, 244, 0.45)',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 16,
   },
   badgeText: {
-    color: '#166534',
+    color: THEME.accent,
     fontSize: 11,
     fontWeight: '600',
   },
   logoutButton: {
-    backgroundColor: '#fee2e2',
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fca5a5',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 16,
@@ -428,12 +433,12 @@ const styles = StyleSheet.create({
   logoutText: {
     color: '#991b1b',
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   tabBarContainer: {
-    backgroundColor: '#ffffff',
+    backgroundColor: THEME.surface,
     borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
+    borderBottomColor: THEME.border,
     width: '100%',
     maxWidth: '100%',
   },
@@ -446,20 +451,21 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 14,
     marginRight: 4,
-    borderBottomWidth: 2,
+    borderBottomWidth: 3,
     borderBottomColor: 'transparent',
   },
   activeTab: {
-    borderBottomColor: '#2563eb',
+    borderBottomColor: THEME.primary,
+    backgroundColor: THEME.accentTint,
   },
   tabText: {
     fontSize: 14,
     fontWeight: '500',
-    color: '#64748b',
+    color: THEME.textMuted,
   },
   activeTabText: {
-    color: '#2563eb',
-    fontWeight: '600',
+    color: THEME.primary,
+    fontWeight: '700',
   },
   contentContainer: {
     flex: 1,
