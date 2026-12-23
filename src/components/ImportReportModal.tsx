@@ -61,7 +61,9 @@ function formatSnapshotSummary(snap?: ImportReportSnapshot | null): string {
   if (snap.ice_case_number) parts.push(`A# ${snap.ice_case_number}`);
   if (snap.jacket_number) parts.push(`Jkt ${snap.jacket_number}`);
   if (snap.book_date_gcj) parts.push(`Booked ${snap.book_date_gcj}`);
-  if (snap.departure_date) {
+  if (snap.hasStay === false) {
+    parts.push('(No prior stay)');
+  } else if (snap.departure_date) {
     parts.push(`Dep ${snap.departure_date}`);
   } else {
     parts.push('In Custody');

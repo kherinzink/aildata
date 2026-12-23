@@ -54,7 +54,7 @@ flowchart TD
    - Selects the highest-scoring row as `headerRowIndex` (falls back to row `0` if none match).
 3. **Formula & Native Date Pre-Pass:**
    - Identifies "rolling date" column indices on the header row (headers matching departure/release date **or** arrival/book/booking date).
-   - Deletes any data cell whose formula (`cell.f`) matches `/^(?:of:)?=?\s*today\s*\(\s*\)\s*$/i` in those columns (or in any column if no rolling-date headers were detected).
+   - Deletes any data cell whose formula (`cell.f`) is bare `=TODAY()` (`/^(?:of:)?=?\s*today\s*\(\s*\)\s*$/i`) — or a conditional formula containing `TODAY()` (such as `=IF(D2="",TODAY(),D2)`) whose evaluated date is within ±36 hours of today — in those rolling-date columns (preserving historical departure dates from conditional formulas).
    - Deletes cached formatted text (`cell.w`) on native date cells (`cell.t === 'd'`) so `sheet_to_json(..., { raw: false, dateNF: 'yyyy-mm-dd' })` formats dates as ISO `YYYY-MM-DD` rather than Excel's 2-digit-year display string (e.g. `5/15/25`).
 4. **Row Filtering:**
    - Converts rows from `headerRowIndex` onward via `XLSX.utils.sheet_to_json(worksheet, { raw: false, dateNF: 'yyyy-mm-dd', range: headerRowIndex })`.
@@ -202,8 +202,8 @@ Implemented in `analyzeSpreadsheetRows()` (`worker/src/deduplicator.ts`).
 ### Step 1: Candidate Pre-Fetch (`fetchCandidateDetainees`)
 Queries D1 in 30-item chunks:
 - **By ICE A#:** Incoming ICE numbers whose normalized key (`normalizeIceKey`: uppercase, strip spaces/`#`/`-`, strip leading `A`) has **>= 7 digits** (`isReliableIceKey`). Matched against the same SQL transformation on `detainees.ice_case_number`.
-- **By Name:** Collects lowercased raw name, `canonicalNameKey` (NFD accent-stripped, punctuation-stripped, `"LAST, FIRST"` converted to `"first last"`), and for 2-token `"first last"` names also queries `"last, first"`. Matched against `LOWER(TRIM(detainees.name))`.
-- **Jacket # is NOT queried.**
+- **By Active-Custody Jacket #:** For incoming rows that are currently in custody (`isStayOpen(departure_date)`), queries D1 for detainees who **currently have an open in-custody stay** with the same normalized `jacket_number` (departed/historical stays are NOT queried by jacket alone, preserving recycled-jacket safety).
+- **By Name:** Collects lowercased raw name, `canonicalNameKey` (NFD accent-stripped, punctuation-stripped, `"LAST, FIRST"` converted to `"first last"`), plus `"last, first"` variants for both 2-token and 3-token names. Matched against `LOWER(TRIM(detainees.name))`.
 - For every matched candidate detainee, pre-fetches all `detentions` (joined with `facilities`, `agencies`, `charges`, `legal_proceedings`, `habeas`) and the latest active `correspondence` row (`is_active = 1`).
 
 ### Step 2: Identity Matching Priority (Per Row)
@@ -218,7 +218,14 @@ Queries D1 in 30-item chunks:
    - Compatible candidate found → `matchQuality = 'ice_name'`.
    - DB has same ICE A# but **no** compatible name → **`KEY_CONFLICT`** (`isConflict = true`, `suggestedAction = 'create_new'`).
 
-2. **Priority 2 — Canonical Full Name (if no ICE match):**
+1.5. **Priority 1.5 — Active-Custody Jacket # (when BOTH existing and incoming are currently in custody):**
+   - Two different people cannot share the same Jacket # while both are simultaneously in custody.
+   - Looks up candidates in `byActiveJacket` (detainees currently holding an open stay with that `jacket_number`).
+   - If a candidate has a compatible name (`areNamesCompatible`) and no conflicting reliable ICE A# → deterministic match (`matchQuality = 'active_jacket_name'`, binding directly to the active open stay as `EXACT_DUPLICATE` or `STAY_UPDATE` — even if `country` or name-order/accents changed).
+   - If a candidate has the same active-custody Jacket # with a conflicting reliable ICE A# (suggests `merge` when names match) or an incompatible name (suggests `create_new`) → flags **`KEY_CONFLICT`** for review (never silently inserted into `cleanRows`).
+   - The same active-custody Jacket # check also runs during intra-batch deduplication (`INTRA_BATCH_ACTIVE_JACKET`) inside `commitCuratedIngestion`.
+
+2. **Priority 2 — Canonical Full Name (if no ICE or active-custody Jacket # match):**
    - Look up candidates matching exact `canonicalNameKey(incoming.name)`.
    - Filter out any candidate that has:
      - A **different** reliable ICE A#, **OR**
@@ -299,7 +306,7 @@ Because `/analyze` only compares incoming rows against the **pre-existing D1 dat
 | **`skip`** | Inserts `SKIPPED` report snapshot | Untouched | Untouched | Untouched | Untouched | Untouched |
 | **`create_new`** | Inserts snapshot | Inserts new `det_<uuid>` | Inserts new `dtn_<uuid>` | Inserts all incoming/overridden | Inserts if any legal/habeas data | Inserts active row if penpal/loc_note present |
 | **`merge` (Existing Stay: `targetDetentionId` set)** | Inserts snapshot | `UPDATE`: `COALESCE(?, col)` normally; `col = ?` if overridden. `is_uncharged` updated only if `charges` overridden. | `UPDATE WHERE id = ? AND detainee_id = ?`: `book_date_gcj` uses `COALESCE(book_date_gcj, ?)` unless overridden; other fields `COALESCE(?, col)` unless overridden. | Normal: additive `WHERE NOT EXISTS` exact match. Overridden: `DELETE` stay charges + re-insert verbatim. | If existing row for stay: `UPDATE` (`COALESCE` unless overridden). Else: `INSERT` if data present. | Rotates active row to `is_active = 0, ended_at = NOW` if penpal changes or is explicitly cleared; otherwise `UPDATE` in place (`COALESCE` unless overridden) or `INSERT`. |
-| **`merge` (Repeat Booking: `targetDetentionId` omitted)** | Inserts snapshot | Same `UPDATE` as above | Inserts brand-new `dtn_<uuid>` under `targetDetaineeId` (prior stays untouched) | Inserts all for new stay | Inserts for new stay if data present | Same rotation / update / insert logic as above |
+| **`merge` (Repeat Booking: `targetDetentionId` omitted)** | Inserts snapshot (with latest existing stay snapshot) | Same `UPDATE` as above | Hard concurrent-custody guard: if incoming stay is open AND detainee already has an active open stay in D1 (or opened earlier in this commit), coalesces into that existing open stay (`CURATED_MERGED_STAY`) instead of creating a duplicate open stay; otherwise inserts brand-new `dtn_<uuid>` under `targetDetaineeId` | Inserts (or merges if coalesced) | Inserts (or merges if coalesced) | Same rotation / update / insert logic as above |
 
 ### Execution Chunking & Audit Trail
 - All generated prepared statements are executed via `await db.batch(chunk)` in **chunks of 80 statements**. Each 80-statement chunk is atomic; large multi-thousand-row imports span multiple sequential `db.batch()` calls.

@@ -114,6 +114,20 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
       const workbook = XLSX.read(data, { type: 'array', cellDates: true, cellFormula: true });
 
       const TODAY_FORMULA_RE = /^(?:of:)?=?\s*today\s*\(\s*\)\s*$/i;
+      const CONTAINS_TODAY_FORMULA_RE = /\btoday\s*\(\s*\)/i;
+      const nowMs = Date.now();
+      const ONE_DAY_PLUS_TZ_MS = 36 * 60 * 60 * 1000;
+
+      const isCellEvaluatedNearToday = (cell: XLSX.CellObject): boolean => {
+        if (cell.v instanceof Date && !isNaN(cell.v.getTime())) {
+          return Math.abs(cell.v.getTime() - nowMs) <= ONE_DAY_PLUS_TZ_MS;
+        }
+        if (typeof cell.v === 'number' && cell.v >= 20000 && cell.v <= 75000) {
+          const ms = (Math.floor(cell.v) - 25569) * 86400 * 1000;
+          return Math.abs(ms - nowMs) <= ONE_DAY_PLUS_TZ_MS;
+        }
+        return false;
+      };
 
       // 1. Treat `=TODAY()` formula cells in departure-date AND arrival/book-date columns as blank
       //    (departure = still in custody; arrival = rolling placeholder that must not trigger false new stays).
@@ -158,11 +172,17 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
           const cell = sheet[addr];
           if (!cell) continue;
 
-          if (typeof cell.f === 'string' && TODAY_FORMULA_RE.test(cell.f.trim())) {
-            const decoded = XLSX.utils.decode_cell(addr);
-            if (decoded.r > headerRowIndex && (rollingDateCols.size === 0 || rollingDateCols.has(decoded.c))) {
-              delete sheet[addr];
-              continue;
+          if (typeof cell.f === 'string') {
+            const formula = cell.f.trim();
+            const isRollingTodayFormula =
+              TODAY_FORMULA_RE.test(formula) ||
+              (CONTAINS_TODAY_FORMULA_RE.test(formula) && isCellEvaluatedNearToday(cell));
+            if (isRollingTodayFormula) {
+              const decoded = XLSX.utils.decode_cell(addr);
+              if (decoded.r > headerRowIndex && (rollingDateCols.size === 0 || rollingDateCols.has(decoded.c))) {
+                delete sheet[addr];
+                continue;
+              }
             }
           }
 

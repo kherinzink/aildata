@@ -438,13 +438,20 @@ export function normalizeJudgeOrdered(raw: string | undefined): string | undefin
   return 'Other';
 }
 
+function sanitizeSimpleField(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || EXCEL_ERROR_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
 export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEntity {
   const detainee: ExtractedDetainee = {
-    jacket_number: getField(row, 'jacket_number'),
-    name: getField(row, 'name'),
-    age: getField(row, 'age'),
-    race: getField(row, 'race'),
-    sex: getField(row, 'sex'),
+    jacket_number: sanitizeSimpleField(getField(row, 'jacket_number')),
+    name: sanitizeSimpleField(getField(row, 'name')),
+    age: sanitizeSimpleField(getField(row, 'age')),
+    race: sanitizeSimpleField(getField(row, 'race')),
+    sex: sanitizeSimpleField(getField(row, 'sex')),
     country: normalizeCountry(getField(row, 'country')),
     ice_case_number: normalizeIceCaseNumber(getField(row, 'ice_case_number'))
   };
@@ -455,8 +462,8 @@ export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEnt
   const detention: ExtractedDetention = {
     book_date_gcj: normalizeDateString(rawBookDate) ?? undefined,
     departure_date: normalizeDateString(rawDepartureDate) ?? undefined,
-    cell: getField(row, 'cell'),
-    days_prior_facility: getField(row, 'days_prior_facility'),
+    cell: sanitizeSimpleField(getField(row, 'cell')),
+    days_prior_facility: sanitizeSimpleField(getField(row, 'days_prior_facility')),
     came_from: normalizeFacilityName(getField(row, 'came_from')),
     sent_to: normalizeFacilityName(getField(row, 'sent_to')),
     delivering_agency: normalizeAgencyName(getField(row, 'delivering_agency'))
@@ -464,7 +471,7 @@ export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEnt
 
   const rawCharges = getField(row, 'charges');
   const charges = rawCharges 
-    ? rawCharges.split(/[;\n]/).map(c => c.trim()).filter(Boolean)
+    ? rawCharges.split(/[;\n]/).map(c => c.trim()).filter(c => Boolean(c) && !EXCEL_ERROR_RE.test(c))
     : [];
 
   const rawJudgeOrdered = getField(row, 'judge_ordered');

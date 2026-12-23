@@ -689,6 +689,7 @@ export interface ImportReportSnapshot {
   book_date_gcj: string | null;
   departure_date: string | null;
   cell: string | null;
+  hasStay?: boolean;
   matchedBatchRowIndex?: number;
 }
 
