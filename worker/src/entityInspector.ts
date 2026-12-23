@@ -223,7 +223,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     groupOptions: [
       { key: 'detainee', label: 'Detainee (Repeat Stays)' },
       { key: 'cell', label: 'Housing Cell' },
-      { key: 'category', label: 'Import Category' },
+      { key: 'category', label: 'Import Batch' },
     ],
     grouped: {
       detainee: {
@@ -279,7 +279,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         groupBySql: `GROUP BY COALESCE(NULLIF(TRIM(dt.category), ''), '(Orphaned / Manual)')`,
         searchExprs: [`LOWER(COALESCE(dt.category, '')) LIKE ?`],
         columns: [
-          { key: 'label', label: 'Import Category' },
+          { key: 'label', label: 'Import Batch' },
           { key: 'count', label: 'Stays', align: 'right' },
           { key: 'distinct_detainees', label: 'Distinct Detainees', align: 'right' },
         ],

@@ -62,9 +62,12 @@ flowchart TD
      1. At least one cell is non-empty, **AND**
      2. At least one column whose header contains the substring `'name'` (case-insensitive) has a non-empty value.
    - Rows failing this check are skipped client-side and never sent to the server.
-5. **Category Tagging:**
-   - `category = "import_" + sheetName.replace(/['#\\/]/g, '_')`.
-   - For `.csv` files, SheetJS always assigns `sheetName = "Sheet1"`, so all CSV uploads receive `category = "import_Sheet1"`.
+5. **Import Batch Labeling (`category`):**
+   - Built per upload via `buildImportBatchLabel(fileName, sheetName, totalSheets)`:
+     - CSV files and single-sheet `Sheet1` workbooks: `<sanitizedFileName> (YYYY-MM-DD HH:MM:SS)` (omitting SheetJS's synthetic `"Sheet1"`).
+     - Multi-sheet workbooks or custom tab names: `<sanitizedFileName> [<sanitizedSheetName>] (YYYY-MM-DD HH:MM:SS)`.
+   - Every periodic re-upload of the same file receives its own timestamped batch entry in Admin → **Imported Files & Batches** (sorted newest-first), with independent **View Report**, **Delete Staging**, and **Delete Relational** controls.
+   - Any older legacy batches that previously collided under a shared `category` (such as `import_Sheet1`) are also surfaced with per-run rows (`runs[]`) and support run-scoped deletion via `?runId=<import_run_id|legacy>`.
 
 ---
 
@@ -293,7 +296,7 @@ Because `/analyze` only compares incoming rows against the **pre-existing D1 dat
 
 | Action | `dynamic_records` | `detainees` | `detentions` | `charges` | `legal_proceedings` & `habeas` | `correspondence` |
 |---|---|---|---|---|---|---|
-| **`skip`** | Not written | Untouched | Untouched | Untouched | Untouched | Untouched |
+| **`skip`** | Inserts `SKIPPED` report snapshot | Untouched | Untouched | Untouched | Untouched | Untouched |
 | **`create_new`** | Inserts snapshot | Inserts new `det_<uuid>` | Inserts new `dtn_<uuid>` | Inserts all incoming/overridden | Inserts if any legal/habeas data | Inserts active row if penpal/loc_note present |
 | **`merge` (Existing Stay: `targetDetentionId` set)** | Inserts snapshot | `UPDATE`: `COALESCE(?, col)` normally; `col = ?` if overridden. `is_uncharged` updated only if `charges` overridden. | `UPDATE WHERE id = ? AND detainee_id = ?`: `book_date_gcj` uses `COALESCE(book_date_gcj, ?)` unless overridden; other fields `COALESCE(?, col)` unless overridden. | Normal: additive `WHERE NOT EXISTS` exact match. Overridden: `DELETE` stay charges + re-insert verbatim. | If existing row for stay: `UPDATE` (`COALESCE` unless overridden). Else: `INSERT` if data present. | Rotates active row to `is_active = 0, ended_at = NOW` if penpal changes or is explicitly cleared; otherwise `UPDATE` in place (`COALESCE` unless overridden) or `INSERT`. |
 | **`merge` (Repeat Booking: `targetDetentionId` omitted)** | Inserts snapshot | Same `UPDATE` as above | Inserts brand-new `dtn_<uuid>` under `targetDetaineeId` (prior stays untouched) | Inserts all for new stay | Inserts for new stay if data present | Same rotation / update / insert logic as above |
@@ -310,8 +313,8 @@ Because `/analyze` only compares incoming rows against the **pre-existing D1 dat
    - In `.xlsx`/`.ods` uploads, `ImportFileView` detects `cell.f === 'TODAY()'` and blanks the cell so in-custody detainees stay open (`NULL`).
    - In `.csv` files, Excel exports `=TODAY()` as a **literal date string** (e.g. `12/22/2026`). SheetJS cannot tell it came from a formula, so **in-custody detainees exported to CSV from a `=TODAY()` sheet will be ingested as departed on today's date** unless the column is blank or contains `Present`/`Today`.
    - *(By contrast, `book_date_gcj` is protected against literal today dates on merges via `COALESCE(book_date_gcj, ?)` and `todayIso` diff suppression.)*
-2. **All CSV Uploads Share `category = "import_Sheet1"`:**
-   - SheetJS names the single sheet of every `.csv` file `"Sheet1"`, so all CSV uploads receive `category = "import_Sheet1"` rather than using the filename. Admin **Delete by Category** on `import_Sheet1` will therefore affect *every* CSV import tagged with that category.
+2. **Periodic Re-Uploads of the Same File:**
+   - Each upload receives a distinct timestamped batch label (`<fileName> (YYYY-MM-DD HH:MM:SS)`, plus `[<sheetName>]` for multi-sheet/custom-tab workbooks) so repeated exports of the same document never collide in Admin. Legacy multi-run batches (e.g. earlier `import_Sheet1` uploads) expose per-run reports and `?runId=` scoped deletion.
 3. **Mandatory `"name"` Header Substring & 5-Row Header Scan Limit:**
    - Any CSV lacking a column header containing `"name"` (e.g., separate `First` and `Last` columns), or having more than 5 banner/title rows above the headers, will have rows silently skipped (`0 valid rows`).
 4. **Multi-Sheet Selection Processes Only One Sheet Per Click:**

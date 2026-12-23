@@ -51,6 +51,30 @@ function detectHeaderRow(worksheet: XLSX.WorkSheet): { headerRowIndex: number; h
   return { headerRowIndex: bestRowIndex, headers: bestHeaders };
 }
 
+function sanitizeBatchSegment(raw: string, maxLen: number): string {
+  return raw
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/[\/\\?#%']/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function formatImportTimestamp(date: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function buildImportBatchLabel(fileName: string, sheetName: string, totalSheets: number): string {
+  const safeFile = sanitizeBatchSegment(fileName, 80) || 'upload';
+  const safeSheet = sanitizeBatchSegment(sheetName, 40);
+  const isCsv = /\.csv$/i.test(fileName.trim());
+  const isDefaultSheet = safeSheet.toLowerCase() === 'sheet1';
+  const includeSheet = Boolean(safeSheet) && !isCsv && (totalSheets > 1 || !isDefaultSheet);
+  const base = includeSheet ? `${safeFile} [${safeSheet}]` : safeFile;
+  return `${base} (${formatImportTimestamp()})`;
+}
+
 interface SheetPreview {
   sheetName: string;
   headerRowIndex: number;
@@ -245,14 +269,18 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 
         if (validRows.length === 0) continue;
 
-        const cleanCategory = `import_${sheetName.replace(/['#\\/]/g, '_')}`;
+        const importBatchLabel = buildImportBatchLabel(
+          fileData.fileName,
+          sheetName,
+          fileData.workbook.SheetNames.length
+        );
         setStatusMessage(`Analyzing ${validRows.length} rows against existing database records...`);
-        const analysis = await analyzeBatchRecords(cleanCategory, validRows);
+        const analysis = await analyzeBatchRecords(importBatchLabel, validRows);
 
         if (analysis.flaggedItems.length > 0) {
           // Found duplicate / conflicting records requiring curation!
           setReviewData({
-            category: cleanCategory,
+            category: importBatchLabel,
             cleanRows: analysis.cleanRows,
             flaggedItems: analysis.flaggedItems
           });
@@ -264,7 +292,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
           // All rows are clean new records! Commit directly
           setStatusMessage(`Committing ${analysis.cleanRows.length} clean new records...`);
           const result = await commitCuratedBatch({
-            category: cleanCategory,
+            category: importBatchLabel,
             cleanRows: analysis.cleanRows,
             curatedDecisions: []
           });

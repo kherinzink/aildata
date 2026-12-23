@@ -272,11 +272,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     return [...AUDIT_ACTION_GROUPS, { label: 'Other', actions: extraActions }];
   }, [availableAuditActions]);
 
-  // State: Imported Spreadsheet Categories & Import Report Modal
+  // State: Imported Files / Batches & Import Report Modal
   const [categories, setCategories] = useState<CategoryBreakdown[]>([]);
   const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
-  const [deletingCategoryAction, setDeletingCategoryAction] = useState<{ category: string; scope: 'staging' | 'relational' } | null>(null);
-  const [reportCategory, setReportCategory] = useState<string | null>(null);
+  const [deletingCategoryAction, setDeletingCategoryAction] = useState<{ category: string; runId?: string; scope: 'staging' | 'relational' } | null>(null);
+  const [reportTarget, setReportTarget] = useState<{ category: string; runId?: string | null } | null>(null);
 
   // State: Normalized Relational Entity Live Counts & Inspector Modal
   const [entityCounts, setEntityCounts] = useState<DashboardStats['counts'] | null>(null);
@@ -418,28 +418,29 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     }
   };
 
-  const handleDeleteCategoryStaging = (category: string) => {
+  const handleDeleteCategoryStaging = (category: string, runId?: string, runLabel?: string) => {
+    const targetDesc = runLabel ? `"${category}" (${runLabel})` : `"${category}"`;
     const confirmDelete = async () => {
-      setDeletingCategoryAction({ category, scope: 'staging' });
+      setDeletingCategoryAction({ category, runId, scope: 'staging' });
       setErrorMessage(null);
       setSuccessMessage(null);
       try {
-        await deleteCategoryRecords(category, 'staging');
-        setSuccessMessage(`Successfully deleted staging for "${category}". Relational records have been safely orphaned and preserved in the database.`);
+        await deleteCategoryRecords(category, 'staging', runId);
+        setSuccessMessage(`Successfully deleted staging for ${targetDesc}. Relational records have been safely orphaned and preserved in the database.`);
         loadCategories(true);
         if (onDataChanged) onDataChanged();
       } catch (err: any) {
         if (err instanceof StepUpRequiredError) {
-          openStepUpModal(`Clear staging records for "${category}"`, confirmDelete);
+          openStepUpModal(`Clear staging records for ${targetDesc}`, confirmDelete);
         } else {
-          setErrorMessage(err.message || `Failed to clear staging records for "${category}"`);
+          setErrorMessage(err.message || `Failed to clear staging records for ${targetDesc}`);
         }
       } finally {
         setDeletingCategoryAction(null);
       }
     };
 
-    const promptMsg = `Clear Staging Records:\n\nAre you sure you want to delete raw staging records for spreadsheet "${category}"?\n\n• Clears raw dynamic_records staging data and removes this spreadsheet from the imported list.\n• ALL normalized detainees, detentions, and charges remain safely in the database (safely orphaned as permanent records).`;
+    const promptMsg = `Clear Staging Records:\n\nAre you sure you want to delete raw staging records for import batch ${targetDesc}?\n\n• Clears raw dynamic_records staging data for this upload.\n• ALL normalized detainees, detentions, and charges remain safely in the database (safely orphaned as permanent records).`;
 
     if (Platform.OS === 'web') {
       if (window.confirm(promptMsg)) {
@@ -457,29 +458,30 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     }
   };
 
-  const handleDeleteCategoryRelational = (category: string) => {
+  const handleDeleteCategoryRelational = (category: string, runId?: string, runLabel?: string) => {
+    const targetDesc = runLabel ? `"${category}" (${runLabel})` : `"${category}"`;
     const confirmDelete = async () => {
-      setDeletingCategoryAction({ category, scope: 'relational' });
+      setDeletingCategoryAction({ category, runId, scope: 'relational' });
       setErrorMessage(null);
       setSuccessMessage(null);
       try {
-        await deleteCategoryRecords(category, 'relational');
-        setSuccessMessage(`Successfully deleted relational records for "${category}". Raw staging records remain intact.`);
+        await deleteCategoryRecords(category, 'relational', runId);
+        setSuccessMessage(`Successfully deleted relational records for ${targetDesc}. Raw staging records remain intact.`);
         loadCategories(true);
         loadEntityCounts(true);
         if (onDataChanged) onDataChanged();
       } catch (err: any) {
         if (err instanceof StepUpRequiredError) {
-          openStepUpModal(`Delete relational records for "${category}"`, confirmDelete);
+          openStepUpModal(`Delete relational records for ${targetDesc}`, confirmDelete);
         } else {
-          setErrorMessage(err.message || `Failed to delete relational records for "${category}"`);
+          setErrorMessage(err.message || `Failed to delete relational records for ${targetDesc}`);
         }
       } finally {
         setDeletingCategoryAction(null);
       }
     };
 
-    const promptMsg = `WARNING: Delete Relational Records:\n\nAre you sure you want to delete normalized relational records for "${category}"?\n\n• Permanently removes detentions, charges, legal proceedings, and orphaned detainees associated with this category.\n• Raw staging records in dynamic_records will remain intact.`;
+    const promptMsg = `WARNING: Delete Relational Records:\n\nAre you sure you want to delete normalized relational records created by import batch ${targetDesc}?\n\n• Permanently removes detentions, charges, legal proceedings, and orphaned detainees created by this upload.\n• Raw staging records in dynamic_records will remain intact.`;
 
     if (Platform.OS === 'web') {
       if (window.confirm(promptMsg)) {
@@ -2194,97 +2196,200 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         )}
       </View>
 
-      {/* Section 4: Imported Spreadsheets & Category Management */}
+      {/* Section 4: Imported Files & Staging Batches */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
           <View style={{ flex: 1, minWidth: 220 }}>
-            <Text style={styles.cardTitle}>📁 Imported Spreadsheets & Categories</Text>
+            <Text style={styles.cardTitle}>📁 Imported Files & Batches</Text>
             <Text style={styles.cardSubtitle}>
-              Manage active spreadsheet staging uploads. Deleting staging removes the sheet from this list and safely orphans normalized records into permanent entries.
+              Manage each uploaded file's staging records independently. Deleting staging clears raw import rows and safely preserves normalized database records.
             </Text>
           </View>
           <Text style={styles.countBadge}>
-            {categories.length} categories
+            {categories.length} {categories.length === 1 ? 'batch' : 'batches'}
           </Text>
         </View>
 
         {loadingCategories ? (
           <View style={styles.loadingContainer}>
             <ActivityIndicator size="large" color="#2563eb" />
-            <Text style={styles.loadingText}>Loading spreadsheet categories...</Text>
+            <Text style={styles.loadingText}>Loading imported files...</Text>
           </View>
         ) : categories.length === 0 ? (
           <View style={styles.emptyContainer}>
-            <Text style={styles.emptyTitle}>No imported spreadsheets found</Text>
-            <Text style={styles.emptySubtitle}>Import spreadsheets via the Ingestion tab to see them here.</Text>
+            <Text style={styles.emptyTitle}>No imported files found</Text>
+            <Text style={styles.emptySubtitle}>Import CSV or spreadsheet files via the Ingestion tab to see them here.</Text>
           </View>
         ) : (
           <View style={styles.tableContainer}>
             {categories.map(cat => {
-              const isDeletingStaging = deletingCategoryAction?.category === cat.category && deletingCategoryAction?.scope === 'staging';
-              const isDeletingRelational = deletingCategoryAction?.category === cat.category && deletingCategoryAction?.scope === 'relational';
-              const isBusy = deletingCategoryAction?.category === cat.category;
+              const isDeletingBatchStaging =
+                deletingCategoryAction?.category === cat.category &&
+                !deletingCategoryAction?.runId &&
+                deletingCategoryAction?.scope === 'staging';
+              const isDeletingBatchRelational =
+                deletingCategoryAction?.category === cat.category &&
+                !deletingCategoryAction?.runId &&
+                deletingCategoryAction?.scope === 'relational';
+              const isBatchBusy = deletingCategoryAction?.category === cat.category;
+              const multiRun = Array.isArray(cat.runs) && cat.runs.length > 1;
+              const latestLabel = cat.latestImportedAt
+                ? cat.latestImportedAt.replace('T', ' ').slice(0, 19) + ' UTC'
+                : null;
 
               return (
-                <View key={cat.category} style={styles.categoryRow}>
-                  <View style={{ flex: 1, minWidth: 200 }}>
-                    <Text style={styles.categoryName}>{cat.category}</Text>
-                    <View style={styles.categoryBadgeRow}>
-                      <View style={[styles.statusBadge, cat.stagingCount > 0 ? styles.badgeStagingActive : styles.badgeInactive]}>
-                        <Text style={[styles.statusBadgeText, cat.stagingCount > 0 ? styles.badgeStagingText : styles.badgeInactiveText]}>
-                          📦 Staging: {cat.stagingCount.toLocaleString()}
-                        </Text>
+                <View key={cat.category} style={styles.categoryGroupContainer}>
+                  <View style={styles.categoryRow}>
+                    <View style={{ flex: 1, minWidth: 200 }}>
+                      <Text style={styles.categoryName}>{cat.category}</Text>
+                      {latestLabel && (
+                        <Text style={styles.categoryMetaText}>Last uploaded: {latestLabel}</Text>
+                      )}
+                      <View style={styles.categoryBadgeRow}>
+                        <View style={[styles.statusBadge, cat.stagingCount > 0 ? styles.badgeStagingActive : styles.badgeInactive]}>
+                          <Text style={[styles.statusBadgeText, cat.stagingCount > 0 ? styles.badgeStagingText : styles.badgeInactiveText]}>
+                            📦 Staging: {cat.stagingCount.toLocaleString()}
+                          </Text>
+                        </View>
+                        <View style={[styles.statusBadge, cat.detentionCount > 0 ? styles.badgeRelationalActive : styles.badgeInactive]}>
+                          <Text style={[styles.statusBadgeText, cat.detentionCount > 0 ? styles.badgeRelationalText : styles.badgeInactiveText]}>
+                            🗄️ Relational: {cat.detentionCount.toLocaleString()}
+                          </Text>
+                        </View>
+                        {multiRun && (
+                          <View style={[styles.statusBadge, styles.badgeMultiRun]}>
+                            <Text style={styles.badgeMultiRunText}>
+                              🗂️ {cat.runs!.length} separate uploads
+                            </Text>
+                          </View>
+                        )}
                       </View>
-                      <View style={[styles.statusBadge, cat.detentionCount > 0 ? styles.badgeRelationalActive : styles.badgeInactive]}>
-                        <Text style={[styles.statusBadgeText, cat.detentionCount > 0 ? styles.badgeRelationalText : styles.badgeInactiveText]}>
-                          🗄️ Relational: {cat.detentionCount.toLocaleString()}
-                        </Text>
-                      </View>
+                    </View>
+
+                    <View style={styles.categoryActionsRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.viewReportBtn,
+                          (cat.stagingCount === 0 || isBatchBusy) && styles.disabledButton
+                        ]}
+                        disabled={cat.stagingCount === 0 || isBatchBusy}
+                        onPress={() => setReportTarget({ category: cat.category, runId: null })}
+                      >
+                        <Text style={styles.viewReportBtnText}>📋 View Report</Text>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.deleteStagingBtn,
+                          (cat.stagingCount === 0 || isBatchBusy) && styles.disabledButton
+                        ]}
+                        disabled={cat.stagingCount === 0 || isBatchBusy}
+                        onPress={() => handleDeleteCategoryStaging(cat.category)}
+                      >
+                        {isDeletingBatchStaging ? (
+                          <ActivityIndicator color="#fff" size="small" />
+                        ) : (
+                          <Text style={styles.deleteStagingBtnText}>
+                            {multiRun ? '🗑️ Delete All Staging' : '🗑️ Delete Staging'}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.deleteRelationalBtn,
+                          (cat.detentionCount === 0 || isBatchBusy) && styles.disabledButton
+                        ]}
+                        disabled={cat.detentionCount === 0 || isBatchBusy}
+                        onPress={() => handleDeleteCategoryRelational(cat.category)}
+                      >
+                        {isDeletingBatchRelational ? (
+                          <ActivityIndicator color="#fff" size="small" />
+                        ) : (
+                          <Text style={styles.deleteRelationalBtnText}>
+                            {multiRun ? '🗑️ Delete All Relational' : '🗑️ Delete Relational'}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
                     </View>
                   </View>
 
-                  <View style={styles.categoryActionsRow}>
-                    <TouchableOpacity
-                      style={[
-                        styles.viewReportBtn,
-                        (cat.stagingCount === 0 || isBusy) && styles.disabledButton
-                      ]}
-                      disabled={cat.stagingCount === 0 || isBusy}
-                      onPress={() => setReportCategory(cat.category)}
-                    >
-                      <Text style={styles.viewReportBtnText}>📋 View Report</Text>
-                    </TouchableOpacity>
+                  {multiRun && (
+                    <View style={styles.subRunList}>
+                      {cat.runs!.map((run, idx) => {
+                        const runLabel = run.runId === 'legacy'
+                          ? 'Legacy upload'
+                          : run.startedAt
+                            ? `Upload #${cat.runs!.length - idx} • ${run.startedAt.replace('T', ' ').slice(0, 19)} UTC`
+                            : `Upload #${cat.runs!.length - idx}`;
+                        const isDeletingRunStaging =
+                          deletingCategoryAction?.category === cat.category &&
+                          deletingCategoryAction?.runId === run.runId &&
+                          deletingCategoryAction?.scope === 'staging';
+                        const isDeletingRunRelational =
+                          deletingCategoryAction?.category === cat.category &&
+                          deletingCategoryAction?.runId === run.runId &&
+                          deletingCategoryAction?.scope === 'relational';
 
-                    <TouchableOpacity
-                      style={[
-                        styles.deleteStagingBtn,
-                        (cat.stagingCount === 0 || isBusy) && styles.disabledButton
-                      ]}
-                      disabled={cat.stagingCount === 0 || isBusy}
-                      onPress={() => handleDeleteCategoryStaging(cat.category)}
-                    >
-                      {isDeletingStaging ? (
-                        <ActivityIndicator color="#fff" size="small" />
-                      ) : (
-                        <Text style={styles.deleteStagingBtnText}>🗑️ Delete Staging</Text>
-                      )}
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={[
-                        styles.deleteRelationalBtn,
-                        (cat.detentionCount === 0 || isBusy) && styles.disabledButton
-                      ]}
-                      disabled={cat.detentionCount === 0 || isBusy}
-                      onPress={() => handleDeleteCategoryRelational(cat.category)}
-                    >
-                      {isDeletingRelational ? (
-                        <ActivityIndicator color="#fff" size="small" />
-                      ) : (
-                        <Text style={styles.deleteRelationalBtnText}>🗑️ Delete Relational</Text>
-                      )}
-                    </TouchableOpacity>
-                  </View>
+                        return (
+                          <View key={run.runId} style={styles.subRunRow}>
+                            <View style={{ flex: 1, minWidth: 180 }}>
+                              <Text style={styles.subRunTitle}>{runLabel}</Text>
+                              <View style={styles.categoryBadgeRow}>
+                                <View style={[styles.statusBadge, run.stagingCount > 0 ? styles.badgeStagingActive : styles.badgeInactive]}>
+                                  <Text style={[styles.statusBadgeText, run.stagingCount > 0 ? styles.badgeStagingText : styles.badgeInactiveText]}>
+                                    📦 Staging: {run.stagingCount.toLocaleString()}
+                                  </Text>
+                                </View>
+                                <View style={[styles.statusBadge, run.detentionCount > 0 ? styles.badgeRelationalActive : styles.badgeInactive]}>
+                                  <Text style={[styles.statusBadgeText, run.detentionCount > 0 ? styles.badgeRelationalText : styles.badgeInactiveText]}>
+                                    🗄️ Created Stays: {run.detentionCount.toLocaleString()}
+                                  </Text>
+                                </View>
+                              </View>
+                            </View>
+                            <View style={styles.categoryActionsRow}>
+                              <TouchableOpacity
+                                style={[styles.viewReportBtn, isBatchBusy && styles.disabledButton]}
+                                disabled={isBatchBusy}
+                                onPress={() => setReportTarget({ category: cat.category, runId: run.runId })}
+                              >
+                                <Text style={styles.viewReportBtnText}>📋 Report</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[
+                                  styles.deleteStagingBtn,
+                                  (run.stagingCount === 0 || isBatchBusy) && styles.disabledButton
+                                ]}
+                                disabled={run.stagingCount === 0 || isBatchBusy}
+                                onPress={() => handleDeleteCategoryStaging(cat.category, run.runId, runLabel)}
+                              >
+                                {isDeletingRunStaging ? (
+                                  <ActivityIndicator color="#fff" size="small" />
+                                ) : (
+                                  <Text style={styles.deleteStagingBtnText}>🗑️ Staging</Text>
+                                )}
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[
+                                  styles.deleteRelationalBtn,
+                                  (run.detentionCount === 0 || isBatchBusy) && styles.disabledButton
+                                ]}
+                                disabled={run.detentionCount === 0 || isBatchBusy}
+                                onPress={() => handleDeleteCategoryRelational(cat.category, run.runId, runLabel)}
+                              >
+                                {isDeletingRunRelational ? (
+                                  <ActivityIndicator color="#fff" size="small" />
+                                ) : (
+                                  <Text style={styles.deleteRelationalBtnText}>🗑️ Relational</Text>
+                                )}
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  )}
                 </View>
               );
             })}
@@ -2759,9 +2864,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
       {/* Modal: Per-Row Staging Import Report */}
       <ImportReportModal
-        visible={reportCategory !== null}
-        category={reportCategory}
-        onClose={() => setReportCategory(null)}
+        visible={reportTarget !== null}
+        category={reportTarget?.category || null}
+        initialRunId={reportTarget?.runId || null}
+        onClose={() => setReportTarget(null)}
       />
     </ScrollView>
   );
@@ -3685,6 +3791,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     fontSize: 13,
   },
+  categoryGroupContainer: {
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+  },
   categoryRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -3692,14 +3802,49 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 12,
     paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f1f5f9',
     gap: 12,
   },
   categoryName: {
     fontSize: 14,
     fontWeight: '700',
     color: '#1e293b',
+  },
+  categoryMetaText: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  badgeMultiRun: {
+    backgroundColor: '#f5f3ff',
+    borderColor: '#ddd6fe',
+  },
+  badgeMultiRunText: {
+    color: '#6d28d9',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  subRunList: {
+    backgroundColor: '#f8fafc',
+    borderTopWidth: 1,
+    borderTopColor: '#f1f5f9',
+    paddingLeft: 24,
+    paddingRight: 16,
+    paddingVertical: 6,
+  },
+  subRunRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+    gap: 10,
+  },
+  subRunTitle: {
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#334155',
   },
   categoryBadgeRow: {
     flexDirection: 'row',

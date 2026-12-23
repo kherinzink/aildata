@@ -23,6 +23,7 @@ import {
 interface ImportReportModalProps {
   visible: boolean;
   category: string | null;
+  initialRunId?: string | null;
   onClose: () => void;
 }
 
@@ -69,12 +70,12 @@ function formatSnapshotSummary(snap?: ImportReportSnapshot | null): string {
   return parts.length > 0 ? parts.join(' • ') : '—';
 }
 
-export function ImportReportModal({ visible, category, onClose }: ImportReportModalProps) {
+export function ImportReportModal({ visible, category, initialRunId, onClose }: ImportReportModalProps) {
   const [data, setData] = useState<ImportReportResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [selectedRunId, setSelectedRunId] = useState<string>('');
+  const [selectedRunId, setSelectedRunId] = useState<string>(initialRunId || '');
   const [selectedOutcome, setSelectedOutcome] = useState<ImportReportOutcomeFilter>('ALL');
   const [searchDraft, setSearchDraft] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
@@ -82,10 +83,10 @@ export function ImportReportModal({ visible, category, onClose }: ImportReportMo
   const [expandedRawIds, setExpandedRawIds] = useState<Record<string, boolean>>({});
   const [exportingCsv, setExportingCsv] = useState(false);
 
-  // Reset filters when opening a different category
+  // Reset filters when opening a different import batch or specific run
   useEffect(() => {
     if (visible && category) {
-      setSelectedRunId('');
+      setSelectedRunId(initialRunId || '');
       setSelectedOutcome('ALL');
       setSearchDraft('');
       setAppliedSearch('');
@@ -93,7 +94,7 @@ export function ImportReportModal({ visible, category, onClose }: ImportReportMo
       setExpandedRawIds({});
       setError(null);
     }
-  }, [visible, category]);
+  }, [visible, category, initialRunId]);
 
   const loadReport = async () => {
     if (!visible || !category) return;
@@ -202,7 +203,7 @@ export function ImportReportModal({ visible, category, onClose }: ImportReportMo
             <View style={{ flex: 1, minWidth: 200 }}>
               <Text style={styles.title}>📋 Staging Import Report</Text>
               <Text style={styles.subtitle} numberOfLines={1}>
-                Category: {category}
+                Import Batch: {category}
               </Text>
             </View>
             <View style={styles.headerActions}>

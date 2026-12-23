@@ -1357,21 +1357,41 @@ export async function runRetentionPurge(): Promise<any> {
   return data;
 }
 
-export interface CategoryBreakdown {
-  category: string;
+export interface CategoryRunSummary {
+  runId: string;
+  startedAt: string | null;
   stagingCount: number;
   detentionCount: number;
 }
 
+export interface CategoryBreakdown {
+  category: string;
+  stagingCount: number;
+  detentionCount: number;
+  latestImportedAt?: string | null;
+  runCount?: number;
+  runs?: CategoryRunSummary[];
+}
+
 export async function getSpreadsheetCategories(): Promise<CategoryBreakdown[]> {
   const res = await apiFetch(`${API_URL}/api/records/categories`);
-  if (!res.ok) throw new Error('Failed to fetch spreadsheet categories');
+  if (!res.ok) throw new Error('Failed to fetch imported batches');
   const data = await res.json();
   if (Array.isArray(data)) {
     return data.map((r: any) => ({
       category: r.category,
       stagingCount: Number(r.stagingCount || 0),
-      detentionCount: Number(r.detentionCount || 0)
+      detentionCount: Number(r.detentionCount || 0),
+      latestImportedAt: r.latestImportedAt || null,
+      runCount: Number(r.runCount || (Array.isArray(r.runs) ? r.runs.length : 1) || 1),
+      runs: Array.isArray(r.runs)
+        ? r.runs.map((run: any) => ({
+            runId: String(run.runId || 'legacy'),
+            startedAt: run.startedAt || null,
+            stagingCount: Number(run.stagingCount || 0),
+            detentionCount: Number(run.detentionCount || 0)
+          }))
+        : []
     }));
   }
   return [];
@@ -1388,14 +1408,22 @@ export async function clearDatabase(scope: 'all' | 'staging' | 'relational' = 'a
   }
 }
 
-export async function deleteCategoryRecords(category: string, scope: 'staging' | 'relational' | 'all' = 'all'): Promise<void> {
-  const res = await apiFetch(`${API_URL}/api/records/category/${encodeURIComponent(category)}?scope=${encodeURIComponent(scope)}`, {
+export async function deleteCategoryRecords(
+  category: string,
+  scope: 'staging' | 'relational' | 'all' = 'all',
+  runId?: string
+): Promise<void> {
+  const query = new URLSearchParams({ scope });
+  if (runId && runId.trim()) {
+    query.set('runId', runId.trim());
+  }
+  const res = await apiFetch(`${API_URL}/api/records/category/${encodeURIComponent(category)}?${query.toString()}`, {
     method: 'DELETE',
     headers: { 'X-Confirm-Destructive': 'true' }
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throwApiError(data, 'Failed to delete category records via Cloudflare D1 API');
+    throwApiError(data, 'Failed to delete import batch records via Cloudflare D1 API');
   }
 }
 

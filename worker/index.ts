@@ -2005,17 +2005,20 @@ export default {
         return new Response(JSON.stringify(results), { status: 200, headers: corsHeaders });
       }
 
-      // 7b. Imported Spreadsheet Staging Categories Breakdown (Viewer+ — blocked for penpal)
-      // Only returns categories currently present in dynamic_records staging.
+      // 7b. Imported File / Batch Staging Breakdown (Viewer+ — blocked for penpal)
+      // Only returns batches currently present in dynamic_records staging, ordered newest-first,
+      // including per-run breakdown so legacy multi-upload categories can be inspected or deleted per run.
       if (path === '/api/records/categories' && method === 'GET') {
         if (authUser.role === 'penpal') {
           return new Response(JSON.stringify({ error: 'Forbidden: Penpal accounts cannot access dataset categories' }), { status: 403, headers: corsHeaders });
         }
-        const query = `
+        const summaryQuery = `
           SELECT 
             dr.category,
             COUNT(dr.id) as stagingCount,
-            COALESCE(dt_counts.detention_count, 0) as detentionCount
+            COALESCE(dt_counts.detention_count, 0) as detentionCount,
+            MAX(dr.created_at) as latestImportedAt,
+            COUNT(DISTINCT COALESCE(dr.import_run_id, 'legacy')) as runCount
           FROM dynamic_records dr
           LEFT JOIN (
             SELECT category, COUNT(*) as detention_count 
@@ -2025,14 +2028,60 @@ export default {
           ) dt_counts ON dr.category = dt_counts.category
           WHERE dr.category IS NOT NULL
           GROUP BY dr.category
-          ORDER BY dr.category ASC;
+          ORDER BY MAX(dr.created_at) DESC, dr.category ASC;
         `;
-        const { results } = await env.DB.prepare(query).all();
-        const mapped = (results || []).map((r: any) => ({
-          category: r.category,
-          stagingCount: Number(r.stagingCount || 0),
-          detentionCount: Number(r.detentionCount || 0)
-        }));
+        const runsQuery = `
+          SELECT
+            dr.category,
+            COALESCE(dr.import_run_id, 'legacy') AS run_id,
+            MIN(dr.created_at) AS started_at,
+            COUNT(dr.id) AS staging_count,
+            COUNT(DISTINCT CASE
+              WHEN dr.target_detention_id IS NOT NULL
+                AND dr.import_outcome IN ('CLEAN_INSERTED', 'INTRA_BATCH_REPEAT_STAY', 'CURATED_REPEAT_STAY', 'CURATED_CREATED_NEW', 'BATCH_INSERTED')
+                AND EXISTS (SELECT 1 FROM detentions dt WHERE dt.id = dr.target_detention_id)
+              THEN dr.target_detention_id
+            END) AS detention_count
+          FROM dynamic_records dr
+          WHERE dr.category IS NOT NULL
+          GROUP BY dr.category, COALESCE(dr.import_run_id, 'legacy')
+          ORDER BY started_at DESC;
+        `;
+        const [summaryRes, runsRes] = await Promise.all([
+          env.DB.prepare(summaryQuery).all(),
+          env.DB.prepare(runsQuery).all()
+        ]);
+
+        const runsByCategory = new Map<string, Array<{
+          runId: string;
+          startedAt: string | null;
+          stagingCount: number;
+          detentionCount: number;
+        }>>();
+        for (const r of (runsRes.results || []) as any[]) {
+          const cat = String(r.category);
+          const list = runsByCategory.get(cat) || [];
+          list.push({
+            runId: String(r.run_id || 'legacy'),
+            startedAt: r.started_at || null,
+            stagingCount: Number(r.staging_count || 0),
+            detentionCount: Number(r.detention_count || 0)
+          });
+          runsByCategory.set(cat, list);
+        }
+
+        const mapped = ((summaryRes.results || []) as any[]).map((r: any) => {
+          const cat = String(r.category);
+          const runs = runsByCategory.get(cat) || [];
+          return {
+            category: cat,
+            stagingCount: Number(r.stagingCount || 0),
+            detentionCount: Number(r.detentionCount || 0),
+            latestImportedAt: r.latestImportedAt || null,
+            runCount: Number(r.runCount || runs.length || 1),
+            runs
+          };
+        });
         return new Response(JSON.stringify(mapped), { status: 200, headers: corsHeaders });
       }
 
@@ -4098,7 +4147,8 @@ export default {
         }
       }
 
-      // 13. Records: Delete By Category (Admin only + explicit confirmation header + Step-Up Required)
+      // 13. Records: Delete By Import Batch / Category (Admin only + explicit confirmation header + Step-Up Required)
+      // Supports optional ?runId=<import_run_id|legacy> to delete a single upload run without affecting sibling runs.
       if (path.startsWith('/api/records/category/') && method === 'DELETE') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Admin role required to delete category records' }), { status: 403, headers: corsHeaders });
@@ -4111,11 +4161,132 @@ export default {
         }
         const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
         if (stepUpErr) return stepUpErr;
-        const category = decodeURIComponent(path.split('/api/records/category/')[1] || '');
+        let category = '';
+        try {
+          category = decodeURIComponent(path.slice('/api/records/category/'.length)).trim();
+        } catch {
+          return new Response(JSON.stringify({ error: 'Invalid category encoding' }), { status: 400, headers: corsHeaders });
+        }
         if (!category) {
           return new Response(JSON.stringify({ error: 'Category required' }), { status: 400, headers: corsHeaders });
         }
         const scope = url.searchParams.get('scope') || 'all';
+        const runIdParam = url.searchParams.get('runId')?.trim() || '';
+
+        if (runIdParam) {
+          const isLegacyRun = runIdParam === 'legacy';
+          const runFilterSql = isLegacyRun ? 'import_run_id IS NULL' : 'import_run_id = ?';
+          const runBindings = isLegacyRun ? [category] : [category, runIdParam];
+
+          if (scope === 'staging') {
+            await env.DB.batch([
+              env.DB.prepare(`
+                UPDATE detentions
+                SET category = NULL
+                WHERE category = ?
+                  AND id IN (
+                    SELECT DISTINCT target_detention_id
+                    FROM dynamic_records
+                    WHERE category = ? AND ${runFilterSql} AND target_detention_id IS NOT NULL
+                  );
+              `).bind(category, ...runBindings),
+              env.DB.prepare(`DELETE FROM dynamic_records WHERE category = ? AND ${runFilterSql};`).bind(...runBindings)
+            ]);
+            // If no staging rows remain for this batch at all, safely clear any remaining category tags on detentions
+            const remaining = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM dynamic_records WHERE category = ?')
+              .bind(category)
+              .first<{ cnt: number }>();
+            if (!remaining || Number(remaining.cnt) === 0) {
+              await env.DB.prepare('UPDATE detentions SET category = NULL WHERE category = ?;').bind(category).run();
+            }
+            await recordAuditLog(
+              env.DB,
+              authUser,
+              'CATEGORY_STAGING_DELETED',
+              null,
+              { category, runId: runIdParam, scope: 'staging', orphanedRelational: true },
+              request
+            );
+            return new Response(
+              JSON.stringify({ success: true, category, runId: runIdParam, scope: 'staging', orphanedRelational: true }),
+              { status: 200, headers: corsHeaders }
+            );
+          }
+
+          // Run-scoped relational deletion (only detentions created by this specific upload run)
+          const createdDetentionsRes = await env.DB.prepare(`
+            SELECT DISTINCT dr.target_detention_id AS id
+            FROM dynamic_records dr
+            INNER JOIN detentions dt ON dt.id = dr.target_detention_id
+            WHERE dr.category = ?
+              AND ${isLegacyRun ? 'dr.import_run_id IS NULL' : 'dr.import_run_id = ?'}
+              AND dr.import_outcome IN ('CLEAN_INSERTED', 'INTRA_BATCH_REPEAT_STAY', 'CURATED_REPEAT_STAY', 'CURATED_CREATED_NEW', 'BATCH_INSERTED')
+          `).bind(...runBindings).all<{ id: string }>();
+
+          const detentionIds = (createdDetentionsRes.results || []).map(r => r.id).filter(Boolean);
+          const deleteStmts: D1PreparedStatement[] = [];
+          const CHUNK = 50;
+          for (let i = 0; i < detentionIds.length; i += CHUNK) {
+            const chunk = detentionIds.slice(i, i + CHUNK);
+            const ph = chunk.map(() => '?').join(', ');
+            deleteStmts.push(env.DB.prepare(`DELETE FROM charges WHERE detention_id IN (${ph})`).bind(...chunk));
+            deleteStmts.push(env.DB.prepare(`DELETE FROM legal_proceedings WHERE detention_id IN (${ph})`).bind(...chunk));
+            deleteStmts.push(env.DB.prepare(`DELETE FROM detentions WHERE id IN (${ph})`).bind(...chunk));
+          }
+          if (scope !== 'relational') {
+            deleteStmts.push(
+              env.DB.prepare(`DELETE FROM dynamic_records WHERE category = ? AND ${runFilterSql};`).bind(...runBindings)
+            );
+          }
+          deleteStmts.push(
+            env.DB.prepare(`
+              DELETE FROM habeas
+              WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
+            `),
+            env.DB.prepare(`
+              DELETE FROM correspondence_notes
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM correspondence
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM detainees
+              WHERE id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
+              DELETE FROM facilities
+              WHERE id NOT IN (
+                SELECT came_from FROM detentions WHERE came_from IS NOT NULL
+                UNION
+                SELECT sent_to FROM detentions WHERE sent_to IS NOT NULL
+              )
+            `),
+            env.DB.prepare(`
+              DELETE FROM agencies
+              WHERE id NOT IN (SELECT DISTINCT delivering_agency FROM detentions WHERE delivering_agency IS NOT NULL)
+            `)
+          );
+
+          for (let i = 0; i < deleteStmts.length; i += 80) {
+            await env.DB.batch(deleteStmts.slice(i, i + 80));
+          }
+
+          const auditAction = scope === 'relational' ? 'CATEGORY_RELATIONAL_DELETED' : 'CATEGORY_DELETED';
+          await recordAuditLog(
+            env.DB,
+            authUser,
+            auditAction,
+            null,
+            { category, runId: runIdParam, scope, deletedDetentions: detentionIds.length },
+            request
+          );
+          return new Response(
+            JSON.stringify({ success: true, category, runId: runIdParam, scope, deletedDetentions: detentionIds.length }),
+            { status: 200, headers: corsHeaders }
+          );
+        }
 
         if (scope === 'staging') {
           // Delete raw staging records and safely orphan related detentions without removing them from normalized tables

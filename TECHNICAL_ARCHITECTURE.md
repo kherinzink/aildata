@@ -21,7 +21,7 @@ Aildata is built as a cloud-native application running on a pure serverless edge
 The database architecture employs a **Dual-Tier Storage Strategy**:
 
 ### Tier 1 — Raw Dynamic Staging (`dynamic_records`)
-Stores immutable JSON snapshots of imported spreadsheet rows (`category = import_<sheetName>`), guaranteeing auditability and zero data loss regardless of source schema variance. Per-row staging import report columns (`import_run_id`, `source_row_index`, `import_outcome`, `match_type`, `match_reason`, `target_detainee_id`, `target_detention_id`, `report_json` — added in `migrations/0019_staging_import_report.sql`) record the exact ingestion outcome and `before -> after` diffs for every row (including `SKIPPED` rows) and are automatically cleared when staging is deleted or purged.
+Stores immutable JSON snapshots of imported spreadsheet/CSV rows keyed by a per-upload batch label (`category = "<fileName> (<YYYY-MM-DD HH:MM:SS>)"`, or `"<fileName> [<sheetName>] (<YYYY-MM-DD HH:MM:SS>)"` for multi-sheet/custom-tab workbooks), guaranteeing auditability and zero data loss regardless of source schema variance while keeping periodic re-uploads of the same file distinct. Per-row staging import report columns (`import_run_id`, `source_row_index`, `import_outcome`, `match_type`, `match_reason`, `target_detainee_id`, `target_detention_id`, `report_json` — added in `migrations/0019_staging_import_report.sql`) record the exact ingestion outcome and `before -> after` diffs for every row (including `SKIPPED` rows) and are automatically cleared when staging is deleted or purged.
 
 ### Tier 2 — Normalized Relational Core
 Structured relational tables populated deterministically during batch/curated ingestion:
@@ -114,7 +114,7 @@ To balance historical data retention with privacy and storage efficiency:
 | `POST /api/admin/users/:id/password` | **Admin** (+ Step-Up) | Direct manual password reset (>= 8 chars) and session revocation (audit-logged `PASSWORD_RESET`) |
 | `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Auto-ends active penpal matches (`CORRESPONDENCE_AUTO_ENDED`) then permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
 | `GET /api/records` | **Analyst** | Returns paginated raw dynamic staging snapshots (`limit` 1..500, optional `?category=`) |
-| `GET /api/records/categories` | Viewer+ (blocked for `penpal`) | Returns category breakdown with staging and relational counts |
+| `GET /api/records/categories` | Viewer+ (blocked for `penpal`) | Returns newest-first import batch breakdown with staging/relational counts, `latestImportedAt`, `runCount`, and per-run `runs[]` summaries |
 | `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized subjects (`limit` 1..1000); `penpal` is unconditionally scoped server-side to active/former matches (`?matchStatus=active\|former\|all`); coordinator/analyst/admin may also pass `?myMatches=true` for their own `My Penpals` tab, or roster filters (`?custody=`, `?penpalFilter=`, `?penpalUserId=`) |
 | `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile including `correspondence` history & `correspondenceNotes`; returns `404` for `penpal` on non-matched IDs |
 | `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`); `penpal` restricted to active matches only (`403` on former, `404` on non-matched) |
@@ -132,7 +132,7 @@ To balance historical data retention with privacy and storage efficiency:
 | `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, validated `penpal_user_id` linking & unambiguous plain-text penpal auto-matching, per-field manual overrides (`IMPORT_MANUAL_OVERRIDE`), and 50,000-row / 100 MB cap |
 | `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables with validated `penpal_user_id` linking & unambiguous plain-text penpal auto-matching (capped at 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
-| `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Deletes category records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all`) |
+| `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Deletes import batch records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all` and optional `&runId=<import_run_id\|legacy>` to target a single upload run) |
 | `DELETE /api/records` | **Admin** (+ Step-Up) | Clears database records (requires `X-Confirm-Destructive: true` header; supports `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Manually triggers the 3-year rollup snapshot and cascading purge job |
 
