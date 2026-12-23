@@ -159,6 +159,26 @@ function getTrustedOrigins(env: AuthEnv, baseUrl: string): string[] {
   return Array.from(origins);
 }
 
+function getPasskeyOrigins(env: AuthEnv, parsedBase: URL): string | string[] {
+  const baseOrigin = parsedBase.origin;
+  if (
+    env.ALLOW_LOCALHOST_CORS === 'true' &&
+    parsedBase.protocol === 'http:' &&
+    parsedBase.hostname === 'localhost'
+  ) {
+    return Array.from(
+      new Set([
+        baseOrigin,
+        'http://localhost:8081',
+        'http://localhost:19006',
+        'http://localhost:3000',
+        'http://localhost:8787'
+      ])
+    );
+  }
+  return baseOrigin;
+}
+
 export function createAuth(env: AuthEnv, request?: Request) {
   const secret = getValidatedAuthSecret(env);
   if (!secret) {
@@ -258,7 +278,8 @@ export function createAuth(env: AuthEnv, request?: Request) {
       customRules: {
         '/sign-in/email': { window: 900, max: 10 },
         '/two-factor/verify-totp': { window: 900, max: 10 },
-        '/two-factor/verify-backup-code': { window: 900, max: 5 }
+        '/two-factor/verify-backup-code': { window: 900, max: 5 },
+        '/passkey/verify-authentication': { window: 900, max: 15 }
       }
     },
     advanced: {
@@ -280,7 +301,7 @@ export function createAuth(env: AuthEnv, request?: Request) {
       passkey({
         rpID,
         rpName: 'Aildata',
-        origin: baseURL
+        origin: getPasskeyOrigins(env, parsedBase)
       })
     ],
     databaseHooks: {

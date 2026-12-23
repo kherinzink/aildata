@@ -18,6 +18,14 @@ CREATE TABLE IF NOT EXISTS dynamic_records (
     id TEXT PRIMARY KEY,
     category TEXT NOT NULL,
     data_json TEXT NOT NULL,
+    import_run_id TEXT,
+    source_row_index INTEGER,
+    import_outcome TEXT,
+    match_type TEXT,
+    match_reason TEXT,
+    target_detainee_id TEXT,
+    target_detention_id TEXT,
+    report_json TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -239,6 +247,8 @@ CREATE TABLE IF NOT EXISTS aggregate_rollups (
 
 -- 6. Indexes for Fast Lookups
 CREATE INDEX IF NOT EXISTS idx_detainees_jacket ON detainees(jacket_number);
+CREATE INDEX IF NOT EXISTS idx_dynamic_records_cat_outcome ON dynamic_records(category, import_outcome, source_row_index);
+CREATE INDEX IF NOT EXISTS idx_dynamic_records_run_row ON dynamic_records(import_run_id, source_row_index);
 CREATE INDEX IF NOT EXISTS idx_detainees_ice_case ON detainees(ice_case_number);
 CREATE INDEX IF NOT EXISTS idx_detainees_name ON detainees(name);
 CREATE INDEX IF NOT EXISTS idx_detentions_detainee_id ON detentions(detainee_id);

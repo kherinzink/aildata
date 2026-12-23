@@ -102,7 +102,7 @@ The repository includes `./scripts/deploy_prod.sh`, which runs TypeScript checks
    npx wrangler dev worker/index.ts --local
    EXPO_PUBLIC_API_BASE_URL="http://localhost:8787" npm run web
    ```
-   *(Or place `EXPO_PUBLIC_API_BASE_URL=http://localhost:8787` inside a gitignored `.env.development.local` file.)*
+   *(Or place `EXPO_PUBLIC_API_BASE_URL=http://localhost:8787` inside a gitignored `.env.development.local` file. Always access the web app via `http://localhost:8081` rather than `127.0.0.1` or a LAN IP when testing WebAuthn Passkeys so the browser origin matches `rpID: "localhost"`.)*
 
 ---
 

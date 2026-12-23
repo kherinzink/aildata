@@ -65,7 +65,7 @@ aildata/
 │   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
 │   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
-│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
 │   └── views/                  # DashboardView, MyPenpalsView, PenpalCoordinatorView, AnalyticsView,
@@ -83,7 +83,7 @@ aildata/
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       ├── entityInspector.ts  # Allowlisted, bounded Admin entity counts, repeats (>1) & row inspector
 │       └── retention.ts        # 3-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0018_*.sql)
+├── migrations/                 # D1 SQL migrations (0002_ through 0019_*.sql)
 ├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
@@ -114,6 +114,7 @@ aildata/
 | `POST /api/admin/sessions/terminate` | **Admin** (+ Step-Up for `admin` sessions) | Selectively or bulk-terminates 1–100 active sessions (`ADMIN_SESSIONS_TERMINATED`) |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=`) |
 | `GET /api/admin/entities/:table` | **Admin** | Paginated (`1..100`) grouped counts, repeats (`?repeatsOnly=true`), and raw rows for allowlisted normalized tables |
+| `GET /api/admin/import-reports/:category` | **Admin** | Per-row staging import report stored on `dynamic_records` (outcome/run filters, search, pagination `1..200`, formula-safe audited CSV export) |
 | `PATCH /api/admin/users/:id/name` | **Admin** | Updates any user's friendly display name and syncs their already-linked active penpal matches (`ADMIN_USER_DISPLAY_NAME_UPDATED`) |
 | `PATCH /api/admin/users/:id/role` | **Admin** (+ Step-Up for `admin`) | Promotes/demotes user (`admin`, `analyst`, `penpal_coordinator`, `viewer`, `penpal`), revokes active sessions, auto-ends active penpal matches if moved to `viewer`, last-admin guard |
 | `PATCH /api/admin/users/:id/status` | **Admin** (+ Step-Up for `admin`) | Suspends/reactivates account, revokes active sessions & pending invites, auto-ends active penpal matches on suspend, self/sole-admin safeguards |
@@ -166,6 +167,7 @@ npm run build:web         # Production static web export verification
    npx wrangler dev worker/index.ts --local
    EXPO_PUBLIC_API_BASE_URL="http://localhost:8787" npm run web
    ```
+   Open the app at `http://localhost:8081` (not `127.0.0.1` or a LAN IP) so WebAuthn Passkeys match `rpID: "localhost"`.
 
 ---
 

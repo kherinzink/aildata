@@ -220,15 +220,24 @@ Queries D1 in 30-item chunks:
    - Filter out any candidate that has:
      - A **different** reliable ICE A#, **OR**
      - A **different** non-empty country.
+   - Partition remaining candidates with `checkConcurrentCustodyConflict()` and `checkAgeCompatibility()`:
+     - **Concurrent-custody guard (`checkConcurrentCustodyConflict()`):** One person can never be in custody at the same time twice. When **both** the existing detainee has an open stay AND the incoming record is currently in custody (`isStayOpen`), different non-empty `jacket_number`s are treated as a conflict (and within the same uploaded file, two concurrent open stays with different non-empty `book_date_gcj`s are also treated as a conflict). Prior completed stays (with a `departure_date`) never trigger this check, preserving returning detainees who receive a new Jacket # on a later booking.
+     - **Age guard (`checkAgeCompatibility()`, when both sides have valid integer ages `1–115`; blank/non-numeric ages are always treated as compatible):**
+       - **Active / open stay:** Allows at most a **1-year** difference when the existing stay was updated/booked within 1 year (scaling to `Math.ceil(elapsedYears) + 1` if an open stay spans > 1 year).
+       - **Departed prior stay (returning detainee):** Computes signed `elapsedYears` between the latest prior stay's `departure_date` (or `book_date_gcj`) and the incoming booking date (or today), allowing `|(incomingAge - existingAge) - elapsedYears| <= 2` years so returning detainees are still linked without combining different-age people.
    - If **exactly 1** compatible candidate remains → match it (`matchQuality = 'name_country'` if both countries match, else `'name_only'`).
    - If **> 1** compatible candidates remain → use **Jacket # strictly as a tie-breaker** (`normalizeIdentifier(jacket)`). If no jacket tie-breaker hits, no match is selected and the row goes to `cleanRows`.
+   - If **0** compatible candidates remain but **>= 1** same-name (+ compatible country) candidate failed the concurrent-custody or age check → flag **`KEY_CONFLICT`** (`matchQuality = 'concurrent_custody_conflict' | 'age_conflict'`, `severity = 'danger'`, `suggestedAction = 'create_new'`, keeping `matchedStayId` populated in case an analyst intentionally overrides a typo to `merge`).
+   - Intra-batch `cleanRows` deduplication in `commitCuratedIngestion` applies both `checkConcurrentCustodyConflict(..., sameFile: true)` and `checkAgeCompatibility()` so two same-name current-custody detainees in the same file with different Jacket Numbers, different booking dates, or conflicting ages are never silently merged.
 
 3. **No Match:** Row is added to `cleanRows`.
+
+- **Staging Import Report (`migrations/0019_staging_import_report.sql`):** Every committed row (including `SKIPPED` rows, `CLEAN_INSERTED`, `INTRA_BATCH_MERGED_STAY`, `INTRA_BATCH_REPEAT_STAY`, `CURATED_MERGED_STAY`, `CURATED_REPEAT_STAY`, `CURATED_CREATED_NEW`, and `BATCH_INSERTED`) stores `import_run_id`, `source_row_index`, `import_outcome`, `match_type`, `match_reason`, `target_detainee_id`, `target_detention_id`, and `report_json` (incoming snapshot, authoritative before/existing snapshot, matched same-file row index if intra-batch, and effective `before -> after` `fieldChanges`) directly on `dynamic_records`. Admins inspect or CSV-export reports per category from **Admin → Imported Spreadsheets & Categories → View Report** (`GET /api/admin/import-reports/:category`). Deleting or purging staging clears the report automatically.
 
 ### Step 3: Stay Matching Priority (Non-Conflict Matches)
 Evaluates the matched detainee's existing `detentions` in strict order:
 1. **Exact `book_date_gcj` match** (normalized).
-2. **Existing OPEN stay** (`isStayOpen(s.departure_date)` is true: `NULL`, `""`, `present`, `today`, `ongoing`, `in custody`, `active`, `current`) — **always updates the active in-custody stay rather than creating a second concurrent stay**.
+2. **Existing OPEN stay** (`isStayOpen(s.departure_date)` is true: `NULL`, `""`, `present`, `today`, `ongoing`, `in custody`, `active`, `current`) — updates the active in-custody stay **unless** the incoming row has a `departure_date` strictly earlier than the open stay's `book_date_gcj` (`isDepartedBeforeOpenStay()`). An older departed stay never closes or overwrites a newer active stay; it attaches as a separate historical stay (`REPEAT_BOOKING` / `INTRA_BATCH_REPEAT_STAY`).
 3. **Existing stay with blank `book_date_gcj`** — backfills stays where a rolling `=TODAY()` arrival date was previously stripped.
 4. **Exact non-empty `departure_date` match** — handles corrected booking dates on an already-departed stay.
 
@@ -245,7 +254,7 @@ If none of 1–4 match (all prior stays are closed/departed and incoming booking
 
 | `matchType` | Condition | Severity | Suggested Action | `matchedStayId` |
 |---|---|---|---|---|
-| `KEY_CONFLICT` | Reliable ICE A# matches DB, but Full Name is incompatible | `danger` | `create_new` | `null` |
+| `KEY_CONFLICT` | Reliable ICE A# matches DB with incompatible Full Name, **or** Name-only match fails `checkConcurrentCustodyConflict()` / `checkAgeCompatibility()` | `danger` | `create_new` | `null` (ICE conflict) or matched stay ID (age/custody conflict) |
 | `EXACT_DUPLICATE` | Existing stay matched (ICE+Name or Name-only) AND no `added`/`changed` diffs | `info` | `skip` | Matched stay ID |
 | `AMBIGUOUS_MATCH` | Matched by Name/Country **without** a reliable incoming ICE A#, AND has `added`/`changed` diffs (or no matching stay) | `warning` | `merge` | Matched stay ID or `null` |
 | `STAY_UPDATE` | Matched by reliable ICE+Name to an existing stay AND has `added`/`changed` diffs | `warning` | `merge` | Matched stay ID |

@@ -257,6 +257,8 @@ export function IngestionReviewModal({
           chosenSource: hasOverrides ? 'custom' : dec.chosenSource,
           targetDetaineeId: item.existingDetainee?.id,
           targetDetentionId: resolvedTargetDetentionId,
+          matchType: item.matchType,
+          matchReason: item.reason,
           fieldOverrides: hasOverrides ? itemOverrides : undefined,
           incomingRow: JSON.parse(item.rawJson),
         };
@@ -310,7 +312,7 @@ export function IngestionReviewModal({
       case 'AMBIGUOUS_MATCH':
         return { bg: '#ffedd5', text: '#9a3412', label: '🟠 Name & Country Match (Ambiguous)' };
       case 'KEY_CONFLICT':
-        return { bg: '#fee2e2', text: '#991b1b', label: '🔴 High Conflict (ICE A# / Name Mismatch)' };
+        return { bg: '#fee2e2', text: '#991b1b', label: '🔴 High Conflict (Identity / Age Mismatch)' };
       default:
         return { bg: '#f1f5f9', text: '#334155', label: matchType };
     }

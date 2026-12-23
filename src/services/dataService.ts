@@ -286,6 +286,8 @@ export interface CuratedDecision {
   chosenSource: 'existing' | 'incoming' | 'custom';
   targetDetaineeId?: string;
   targetDetentionId?: string;
+  matchType?: 'EXACT_DUPLICATE' | 'STAY_UPDATE' | 'REPEAT_BOOKING' | 'AMBIGUOUS_MATCH' | 'KEY_CONFLICT';
+  matchReason?: string;
   detaineeOverrides?: Record<string, string | null>;
   detentionOverrides?: Record<string, string | null>;
   fieldOverrides?: Record<string, string | null>;
@@ -300,6 +302,7 @@ export interface IngestionCommitPayload {
 
 export interface IngestionCommitResult {
   success: boolean;
+  importRunId?: string;
   insertedDetainees: number;
   updatedDetainees: number;
   insertedDetentions: number;
@@ -661,18 +664,154 @@ export async function getAdminEntityInspection(params: {
   return data;
 }
 
+export type ImportReportOutcomeFilter =
+  | 'ALL'
+  | 'MERGED_ONLY'
+  | 'INTRA_BATCH_ONLY'
+  | 'CLEAN_INSERTED'
+  | 'INTRA_BATCH_MERGED_STAY'
+  | 'INTRA_BATCH_REPEAT_STAY'
+  | 'CURATED_MERGED_STAY'
+  | 'CURATED_REPEAT_STAY'
+  | 'CURATED_CREATED_NEW'
+  | 'SKIPPED'
+  | 'BATCH_INSERTED'
+  | 'LEGACY';
+
+export interface ImportReportSnapshot {
+  name: string | null;
+  age: string | null;
+  country: string | null;
+  sex: string | null;
+  race: string | null;
+  ice_case_number: string | null;
+  jacket_number: string | null;
+  book_date_gcj: string | null;
+  departure_date: string | null;
+  cell: string | null;
+  matchedBatchRowIndex?: number;
+}
+
+export interface ImportReportRow {
+  id: string;
+  importRunId: string | null;
+  sourceRowIndex: number | null;
+  outcome: string;
+  matchType: string | null;
+  matchReason: string | null;
+  targetDetaineeId: string | null;
+  targetDetentionId: string | null;
+  report: {
+    incoming?: ImportReportSnapshot;
+    existing?: ImportReportSnapshot | null;
+    decision?: {
+      action: 'merge' | 'create_new' | 'skip';
+      chosenSource: 'existing' | 'incoming' | 'custom';
+      hadManualOverrides: boolean;
+    };
+    fieldChanges?: Array<{ field: string; before: string | null; after: string | null }>;
+  } | null;
+  rawRow: Record<string, any> | null;
+  createdAt: string | null;
+}
+
+export interface ImportReportRun {
+  runId: string;
+  startedAt: string | null;
+  totalRows: number;
+  intraBatchCount: number;
+  curatedMergedCount: number;
+  skippedCount: number;
+}
+
+export interface ImportReportResponse {
+  category: string;
+  runId: string | null;
+  outcome: ImportReportOutcomeFilter;
+  runs: ImportReportRun[];
+  outcomeCounts: Record<string, number>;
+  totalFiltered: number;
+  limit: number;
+  offset: number;
+  rows: ImportReportRow[];
+}
+
+export async function getAdminImportReport(params: {
+  category: string;
+  runId?: string | null;
+  outcome?: ImportReportOutcomeFilter;
+  search?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<ImportReportResponse> {
+  const query = new URLSearchParams();
+  if (params.runId) query.set('runId', params.runId);
+  if (params.outcome && params.outcome !== 'ALL') query.set('outcome', params.outcome);
+  if (params.search && params.search.trim()) query.set('search', params.search.trim());
+  if (params.limit) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+
+  const qs = query.toString();
+  const res = await apiFetch(
+    `${API_URL}/api/admin/import-reports/${encodeURIComponent(params.category)}${qs ? '?' + qs : ''}`
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to load import report');
+  return data;
+}
+
+export async function exportAdminImportReportCsv(params: {
+  category: string;
+  runId?: string | null;
+  outcome?: ImportReportOutcomeFilter;
+  search?: string;
+}): Promise<{ success: boolean; filename: string; rowCount: number; csv: string }> {
+  const query = new URLSearchParams();
+  query.set('format', 'csv');
+  if (params.runId) query.set('runId', params.runId);
+  if (params.outcome && params.outcome !== 'ALL') query.set('outcome', params.outcome);
+  if (params.search && params.search.trim()) query.set('search', params.search.trim());
+
+  const res = await apiFetch(
+    `${API_URL}/api/admin/import-reports/${encodeURIComponent(params.category)}?${query.toString()}`
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'Failed to export import report CSV');
+  return data;
+}
+
 export async function verifyStepUp(password: string): Promise<{ success: boolean; stepUpVerifiedAt: number; expiresAt: string }> {
-  const res = await apiFetch(`${API_URL}/api/auth/step-up`, {
+  const res = await fetch(`${API_URL}/api/auth/step-up`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
     body: JSON.stringify({ password })
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && data?.code !== 'INVALID_STEP_UP_PASSWORD') {
+    cachedSessionUser = null;
+    scrubLegacyAuthStorage();
+    if (unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+  }
   if (!res.ok) throw new Error(data.error || 'Identity confirmation failed');
   if (cachedSessionUser && typeof data.stepUpVerifiedAt === 'number') {
     cachedSessionUser = { ...cachedSessionUser, stepUpVerifiedAt: data.stepUpVerifiedAt };
   }
   return data;
+}
+
+export async function verifyStepUpWithPasskey(): Promise<AuthUser> {
+  const res = await authClient.signIn.passkey();
+  if (res?.error) {
+    throw new Error(res.error.message || 'Passkey verification failed or was cancelled');
+  }
+  const user = await getCurrentSessionUser();
+  if (!user) {
+    throw new Error('Passkey verified, but refreshed session could not be loaded');
+  }
+  return user;
 }
 
 export async function updateUserDisplayName(

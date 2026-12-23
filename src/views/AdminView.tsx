@@ -40,12 +40,20 @@ import {
   runRetentionPurge,
   clearDatabase,
   StepUpRequiredError,
-  verifyStepUp
+  verifyStepUp,
+  verifyStepUpWithPasskey
 } from '../services/dataService';
+import { isWebAuthnSupported } from '../services/authClient';
 import { AdminEntityInspectorModal } from '../components/AdminEntityInspectorModal';
+import { ImportReportModal } from '../components/ImportReportModal';
 
 interface AdminViewProps {
-  currentUser?: { email?: string | null; role?: string | null } | null;
+  currentUser?: {
+    email?: string | null;
+    role?: string | null;
+    passkeyCount?: number;
+    twoFactorEnabled?: boolean;
+  } | null;
   storageMode?: string;
   onDataChanged?: () => void;
   onForceRelogin?: () => void;
@@ -102,6 +110,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'BATCH_INGESTION',
       'DATA_EXPORTED',
       'PENPAL_ROSTER_EXPORTED',
+      'IMPORT_REPORT_EXPORTED',
     ],
   },
   {
@@ -263,10 +272,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     return [...AUDIT_ACTION_GROUPS, { label: 'Other', actions: extraActions }];
   }, [availableAuditActions]);
 
-  // State: Imported Spreadsheet Categories
+  // State: Imported Spreadsheet Categories & Import Report Modal
   const [categories, setCategories] = useState<CategoryBreakdown[]>([]);
   const [loadingCategories, setLoadingCategories] = useState<boolean>(true);
   const [deletingCategoryAction, setDeletingCategoryAction] = useState<{ category: string; scope: 'staging' | 'relational' } | null>(null);
+  const [reportCategory, setReportCategory] = useState<string | null>(null);
 
   // State: Normalized Relational Entity Live Counts & Inspector Modal
   const [entityCounts, setEntityCounts] = useState<DashboardStats['counts'] | null>(null);
@@ -288,6 +298,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     setPendingStepUp({ label, retry });
   };
 
+  const hasRegisteredPasskey = Number(currentUser?.passkeyCount || 0) > 0;
+  const isPasskeyOnlyAccount = hasRegisteredPasskey && !currentUser?.twoFactorEnabled;
+  const canStepUpWithPasskey = hasRegisteredPasskey && isWebAuthnSupported();
+
   const handleConfirmStepUp = async () => {
     if (!pendingStepUp) return;
     if (!stepUpPassword) {
@@ -304,6 +318,23 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       await retryFn();
     } catch (err: any) {
       setStepUpError(err.message || 'Identity confirmation failed.');
+    } finally {
+      setStepUpLoading(false);
+    }
+  };
+
+  const handleConfirmStepUpWithPasskey = async () => {
+    if (!pendingStepUp) return;
+    setStepUpLoading(true);
+    setStepUpError(null);
+    try {
+      await verifyStepUpWithPasskey();
+      const retryFn = pendingStepUp.retry;
+      setPendingStepUp(null);
+      setStepUpPassword('');
+      await retryFn();
+    } catch (err: any) {
+      setStepUpError(err.message || 'Passkey verification failed or was cancelled.');
     } finally {
       setStepUpLoading(false);
     }
@@ -2215,6 +2246,17 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   <View style={styles.categoryActionsRow}>
                     <TouchableOpacity
                       style={[
+                        styles.viewReportBtn,
+                        (cat.stagingCount === 0 || isBusy) && styles.disabledButton
+                      ]}
+                      disabled={cat.stagingCount === 0 || isBusy}
+                      onPress={() => setReportCategory(cat.category)}
+                    >
+                      <Text style={styles.viewReportBtnText}>📋 View Report</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
                         styles.deleteStagingBtn,
                         (cat.stagingCount === 0 || isBusy) && styles.disabledButton
                       ]}
@@ -2490,16 +2532,36 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               </Text>
             )}
 
-            <Text style={styles.inputLabel}>Current Account Password</Text>
-            <TextInput
-              style={styles.textInput}
-              placeholder="Enter your password"
-              placeholderTextColor="#94a3b8"
-              secureTextEntry
-              value={stepUpPassword}
-              onChangeText={setStepUpPassword}
-              onSubmitEditing={handleConfirmStepUp}
-            />
+            {canStepUpWithPasskey && (
+              <TouchableOpacity
+                style={[styles.primaryButton, { marginBottom: isPasskeyOnlyAccount ? 14 : 16 }, stepUpLoading && styles.disabledButton]}
+                onPress={handleConfirmStepUpWithPasskey}
+                disabled={stepUpLoading}
+              >
+                {stepUpLoading ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <Text style={styles.primaryButtonText}>🔑 Confirm with Passkey</Text>
+                )}
+              </TouchableOpacity>
+            )}
+
+            {!isPasskeyOnlyAccount && (
+              <>
+                <Text style={styles.inputLabel}>
+                  {canStepUpWithPasskey ? 'Or Current Account Password' : 'Current Account Password'}
+                </Text>
+                <TextInput
+                  style={styles.textInput}
+                  placeholder="Enter your password"
+                  placeholderTextColor="#94a3b8"
+                  secureTextEntry
+                  value={stepUpPassword}
+                  onChangeText={setStepUpPassword}
+                  onSubmitEditing={handleConfirmStepUp}
+                />
+              </>
+            )}
 
             <View style={[styles.modalActions, { flexWrap: 'wrap', gap: 8 }]}>
               <TouchableOpacity
@@ -2523,21 +2585,23 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   }}
                   disabled={stepUpLoading}
                 >
-                  <Text style={styles.modalCancelText}>Re-Sign In (Passkey / Google)</Text>
+                  <Text style={styles.modalCancelText}>Re-Sign In (Google / Other)</Text>
                 </TouchableOpacity>
               )}
 
-              <TouchableOpacity
-                style={[styles.primaryButton, stepUpLoading && styles.disabledButton]}
-                onPress={handleConfirmStepUp}
-                disabled={stepUpLoading}
-              >
-                {stepUpLoading ? (
-                  <ActivityIndicator color="#fff" size="small" />
-                ) : (
-                  <Text style={styles.primaryButtonText}>Confirm & Continue</Text>
-                )}
-              </TouchableOpacity>
+              {!isPasskeyOnlyAccount && (
+                <TouchableOpacity
+                  style={[styles.primaryButton, stepUpLoading && styles.disabledButton]}
+                  onPress={handleConfirmStepUp}
+                  disabled={stepUpLoading}
+                >
+                  {stepUpLoading ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Text style={styles.primaryButtonText}>Confirm & Continue</Text>
+                  )}
+                </TouchableOpacity>
+              )}
             </View>
           </View>
         </View>
@@ -2691,6 +2755,13 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         visible={inspectedEntityTable !== null}
         table={inspectedEntityTable}
         onClose={() => setInspectedEntityTable(null)}
+      />
+
+      {/* Modal: Per-Row Staging Import Report */}
+      <ImportReportModal
+        visible={reportCategory !== null}
+        category={reportCategory}
+        onClose={() => setReportCategory(null)}
       />
     </ScrollView>
   );
@@ -3678,6 +3749,20 @@ const styles = StyleSheet.create({
     gap: 8,
     alignItems: 'center',
     flexWrap: 'wrap',
+  },
+  viewReportBtn: {
+    backgroundColor: '#2563eb',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 110,
+  },
+  viewReportBtnText: {
+    color: '#ffffff',
+    fontWeight: '700',
+    fontSize: 12,
   },
   deleteStagingBtn: {
     backgroundColor: '#d97706',

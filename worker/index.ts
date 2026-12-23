@@ -713,6 +713,7 @@ export default {
 
         const isEmailSignIn = method === 'POST' && path === '/api/auth/sign-in/email';
         const isChangePassword = method === 'POST' && path === '/api/auth/change-password';
+        const isPasskeyVerify = method === 'POST' && path === '/api/auth/passkey/verify-authentication';
         const isTwoFactorVerify =
           method === 'POST' &&
           (path === '/api/auth/two-factor/verify-totp' || path === '/api/auth/two-factor/verify-backup-code');
@@ -728,6 +729,17 @@ export default {
           }
           const cpMfaErr = requireMfaResponse(changePasswordActor, corsHeaders);
           if (cpMfaErr) return cpMfaErr;
+        }
+
+        // Capture active session prior to Passkey verification so in-session Passkey Step-Up
+        // can revoke the superseded session, mark stepUpVerifiedAt, and audit STEP_UP_VERIFIED/FAILED.
+        let passkeyStepUpActor: AuthenticatedUser | null = null;
+        if (isPasskeyVerify) {
+          try {
+            passkeyStepUpActor = await getAuthenticatedSessionUser(request, env);
+          } catch {
+            passkeyStepUpActor = null;
+          }
         }
 
         let attemptedEmail: string | null = null;
@@ -792,6 +804,58 @@ export default {
           );
         }
 
+        // In-session Passkey Step-Up cleanup & audit logging (keeps a single active session row)
+        if (isPasskeyVerify && passkeyStepUpActor) {
+          if (authResp.ok) {
+            const verifiedPayload: any = await authResp.clone().json().catch(() => null);
+            const verifiedUserId = verifiedPayload?.user?.id;
+            const newSessionId = typeof verifiedPayload?.session?.id === 'string' ? verifiedPayload.session.id : null;
+            if (verifiedUserId === passkeyStepUpActor.id) {
+              const nowMs = Date.now();
+              const stepUpBatch: D1PreparedStatement[] = [];
+              if (newSessionId && newSessionId !== passkeyStepUpActor.sessionId) {
+                stepUpBatch.push(
+                  env.DB.prepare('DELETE FROM session WHERE id = ? AND userId = ?').bind(
+                    passkeyStepUpActor.sessionId,
+                    passkeyStepUpActor.id
+                  ),
+                  env.DB.prepare('UPDATE session SET stepUpVerifiedAt = ? WHERE id = ? AND userId = ?').bind(
+                    nowMs,
+                    newSessionId,
+                    passkeyStepUpActor.id
+                  )
+                );
+              } else {
+                stepUpBatch.push(
+                  env.DB.prepare('UPDATE session SET stepUpVerifiedAt = ? WHERE id = ? AND userId = ?').bind(
+                    nowMs,
+                    passkeyStepUpActor.sessionId,
+                    passkeyStepUpActor.id
+                  )
+                );
+              }
+              await env.DB.batch(stepUpBatch);
+              await recordAuditLog(
+                env.DB,
+                passkeyStepUpActor,
+                'STEP_UP_VERIFIED',
+                passkeyStepUpActor.id,
+                { method: 'passkey', windowSeconds: Math.round(STEP_UP_WINDOW_MS / 1000) },
+                request
+              );
+            }
+          } else {
+            await recordAuditLog(
+              env.DB,
+              passkeyStepUpActor,
+              'STEP_UP_FAILED',
+              passkeyStepUpActor.id,
+              { method: 'passkey', status: authResp.status },
+              request
+            );
+          }
+        }
+
         // Audit failed credential/2FA attempts and D1 rate-limit lockouts (never log secrets/passwords/codes)
         if ((isEmailSignIn || isTwoFactorVerify) && !authResp.ok) {
           if (authResp.status === 429) {
@@ -833,7 +897,7 @@ export default {
         if (authUser.passkeyCount > 0 && !authUser.twoFactorEnabled) {
           return new Response(
             JSON.stringify({
-              error: 'Passkey-only accounts must sign out and re-authenticate with a Passkey (or enable Authenticator App 2FA) to refresh the step-up window.',
+              error: 'Passkey-only accounts must confirm with a Passkey (or enable Authenticator App 2FA) to refresh the step-up window.',
               code: 'PASSKEY_REAUTH_REQUIRED'
             }),
             { status: 403, headers: corsHeaders }
@@ -891,7 +955,10 @@ export default {
             .bind(`rl_${crypto.randomUUID()}`, rlKey, nextCount, nowMs)
             .run();
           await recordAuditLog(env.DB, authUser, 'STEP_UP_FAILED', authUser.id, { reason: 'invalid_password' }, request);
-          return new Response(JSON.stringify({ error: 'Incorrect password. Identity confirmation failed.' }), { status: 401, headers: corsHeaders });
+          return new Response(
+            JSON.stringify({ error: 'Incorrect password. Identity confirmation failed.', code: 'INVALID_STEP_UP_PASSWORD' }),
+            { status: 401, headers: corsHeaders }
+          );
         }
 
         await env.DB.batch([
@@ -1250,6 +1317,302 @@ export default {
         });
 
         return new Response(JSON.stringify(inspection), { status: 200, headers: corsHeaders });
+      }
+
+      // 6h3. Admin: Per-Row Staging Import Report (inspect merges, skips, inserts & diffs stored on dynamic_records)
+      if (path.startsWith('/api/admin/import-reports/') && method === 'GET') {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        let category = '';
+        try {
+          category = decodeURIComponent(path.slice('/api/admin/import-reports/'.length)).trim();
+        } catch {
+          return new Response(JSON.stringify({ error: 'Invalid category encoding' }), { status: 400, headers: corsHeaders });
+        }
+        if (!category) {
+          return new Response(JSON.stringify({ error: 'Category is required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const runIdParam = url.searchParams.get('runId')?.trim() || '';
+        const outcomeParam = (url.searchParams.get('outcome')?.trim() || 'ALL').toUpperCase();
+        const searchParam = (url.searchParams.get('search')?.trim().toLowerCase() || '').slice(0, 200);
+        const formatParam = (url.searchParams.get('format') || 'json').toLowerCase();
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 50, 1, 200);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+
+        const ALLOWED_OUTCOMES = new Set([
+          'ALL',
+          'MERGED_ONLY',
+          'INTRA_BATCH_ONLY',
+          'CLEAN_INSERTED',
+          'INTRA_BATCH_MERGED_STAY',
+          'INTRA_BATCH_REPEAT_STAY',
+          'CURATED_MERGED_STAY',
+          'CURATED_REPEAT_STAY',
+          'CURATED_CREATED_NEW',
+          'SKIPPED',
+          'BATCH_INSERTED',
+          'LEGACY'
+        ]);
+        const safeOutcome = ALLOWED_OUTCOMES.has(outcomeParam) ? outcomeParam : 'ALL';
+
+        // 1. Available import runs for this category
+        const runsRes = await env.DB.prepare(`
+          SELECT
+            COALESCE(import_run_id, 'legacy') AS run_id,
+            MIN(created_at) AS started_at,
+            COUNT(*) AS total_rows,
+            SUM(CASE WHEN import_outcome IN ('INTRA_BATCH_MERGED_STAY', 'INTRA_BATCH_REPEAT_STAY') THEN 1 ELSE 0 END) AS intra_batch_count,
+            SUM(CASE WHEN import_outcome IN ('CURATED_MERGED_STAY', 'CURATED_REPEAT_STAY') THEN 1 ELSE 0 END) AS curated_merged_count,
+            SUM(CASE WHEN import_outcome = 'SKIPPED' THEN 1 ELSE 0 END) AS skipped_count
+          FROM dynamic_records
+          WHERE category = ?
+          GROUP BY COALESCE(import_run_id, 'legacy')
+          ORDER BY started_at DESC
+        `).bind(category).all<any>();
+
+        const runs = (runsRes.results || []).map((r: any) => ({
+          runId: String(r.run_id),
+          startedAt: r.started_at || null,
+          totalRows: Number(r.total_rows || 0),
+          intraBatchCount: Number(r.intra_batch_count || 0),
+          curatedMergedCount: Number(r.curated_merged_count || 0),
+          skippedCount: Number(r.skipped_count || 0),
+        }));
+
+        // 2. Per-outcome summary counts (scoped to category + optional runId)
+        const baseWhere: string[] = ['category = ?'];
+        const baseBindings: any[] = [category];
+        if (runIdParam) {
+          if (runIdParam === 'legacy') {
+            baseWhere.push('import_run_id IS NULL');
+          } else {
+            baseWhere.push('import_run_id = ?');
+            baseBindings.push(runIdParam);
+          }
+        }
+
+        const countsRes = await env.DB.prepare(`
+          SELECT COALESCE(import_outcome, 'LEGACY') AS outcome, COUNT(*) AS cnt
+          FROM dynamic_records
+          WHERE ${baseWhere.join(' AND ')}
+          GROUP BY COALESCE(import_outcome, 'LEGACY')
+        `).bind(...baseBindings).all<any>();
+
+        const outcomeCounts: Record<string, number> = {
+          ALL: 0,
+          MERGED_ONLY: 0,
+          INTRA_BATCH_ONLY: 0,
+          CLEAN_INSERTED: 0,
+          INTRA_BATCH_MERGED_STAY: 0,
+          INTRA_BATCH_REPEAT_STAY: 0,
+          CURATED_MERGED_STAY: 0,
+          CURATED_REPEAT_STAY: 0,
+          CURATED_CREATED_NEW: 0,
+          SKIPPED: 0,
+          BATCH_INSERTED: 0,
+          LEGACY: 0,
+        };
+        for (const r of countsRes.results || []) {
+          const key = String(r.outcome || 'LEGACY');
+          const c = Number(r.cnt || 0);
+          outcomeCounts.ALL += c;
+          if (key in outcomeCounts) {
+            outcomeCounts[key] += c;
+          }
+          if (
+            key === 'INTRA_BATCH_MERGED_STAY' ||
+            key === 'INTRA_BATCH_REPEAT_STAY' ||
+            key === 'CURATED_MERGED_STAY' ||
+            key === 'CURATED_REPEAT_STAY'
+          ) {
+            outcomeCounts.MERGED_ONLY += c;
+          }
+          if (key === 'INTRA_BATCH_MERGED_STAY' || key === 'INTRA_BATCH_REPEAT_STAY') {
+            outcomeCounts.INTRA_BATCH_ONLY += c;
+          }
+        }
+
+        // 3. Filtered query (outcome + search)
+        const filterWhere = [...baseWhere];
+        const filterBindings = [...baseBindings];
+
+        if (safeOutcome === 'MERGED_ONLY') {
+          filterWhere.push(
+            "import_outcome IN ('INTRA_BATCH_MERGED_STAY', 'INTRA_BATCH_REPEAT_STAY', 'CURATED_MERGED_STAY', 'CURATED_REPEAT_STAY')"
+          );
+        } else if (safeOutcome === 'INTRA_BATCH_ONLY') {
+          filterWhere.push("import_outcome IN ('INTRA_BATCH_MERGED_STAY', 'INTRA_BATCH_REPEAT_STAY')");
+        } else if (safeOutcome === 'LEGACY') {
+          filterWhere.push('import_outcome IS NULL');
+        } else if (safeOutcome !== 'ALL') {
+          filterWhere.push('import_outcome = ?');
+          filterBindings.push(safeOutcome);
+        }
+
+        if (searchParam) {
+          const pattern = `%${searchParam}%`;
+          filterWhere.push(
+            `(LOWER(COALESCE(data_json, '')) LIKE ? OR LOWER(COALESCE(report_json, '')) LIKE ? OR LOWER(COALESCE(match_reason, '')) LIKE ? OR LOWER(COALESCE(target_detainee_id, '')) LIKE ? OR LOWER(COALESCE(target_detention_id, '')) LIKE ?)`
+          );
+          filterBindings.push(pattern, pattern, pattern, pattern, pattern);
+        }
+
+        const whereSql = filterWhere.join(' AND ');
+
+        if (formatParam === 'csv') {
+          const csvRes = await env.DB.prepare(`
+            SELECT id, import_run_id, source_row_index, import_outcome, match_type, match_reason,
+                   target_detainee_id, target_detention_id, report_json, created_at
+            FROM dynamic_records
+            WHERE ${whereSql}
+            ORDER BY CASE WHEN source_row_index IS NULL THEN 1 ELSE 0 END, source_row_index ASC, created_at ASC
+            LIMIT 50000
+          `).bind(...filterBindings).all<any>();
+
+          const csvRows = csvRes.results || [];
+          const headers = [
+            'Import Run',
+            'Row #',
+            'Outcome',
+            'Match Type',
+            'Reason',
+            'Target Detainee ID',
+            'Target Detention ID',
+            'Incoming Name',
+            'Incoming Age',
+            'Incoming Country',
+            'Incoming ICE A#',
+            'Incoming Jacket #',
+            'Incoming Book Date',
+            'Incoming Departure',
+            'Matched/Existing Name',
+            'Matched/Existing Age',
+            'Matched/Existing Country',
+            'Matched/Existing ICE A#',
+            'Matched Same-File Row #',
+            'Field Changes',
+            'Imported At'
+          ];
+          const lines = [
+            headers.map(escapeCsvCell).join(','),
+            ...csvRows.map((r: any) => {
+              let parsedReport: any = null;
+              try {
+                parsedReport = r.report_json ? JSON.parse(r.report_json) : null;
+              } catch {
+                parsedReport = null;
+              }
+              const inc = parsedReport?.incoming || {};
+              const ex = parsedReport?.existing || {};
+              const changes = Array.isArray(parsedReport?.fieldChanges)
+                ? parsedReport.fieldChanges
+                    .map((c: any) => `${c.field}: ${c.before ?? '(empty)'} -> ${c.after ?? '(empty)'}`)
+                    .join(' | ')
+                : '';
+              return [
+                r.import_run_id || 'legacy',
+                r.source_row_index !== null && r.source_row_index !== undefined ? Number(r.source_row_index) + 1 : '',
+                r.import_outcome || 'LEGACY',
+                r.match_type || '',
+                r.match_reason || '',
+                r.target_detainee_id || '',
+                r.target_detention_id || '',
+                inc.name || '',
+                inc.age || '',
+                inc.country || '',
+                inc.ice_case_number || '',
+                inc.jacket_number || '',
+                inc.book_date_gcj || '',
+                inc.departure_date || '',
+                ex.name || '',
+                ex.age || '',
+                ex.country || '',
+                ex.ice_case_number || '',
+                ex.matchedBatchRowIndex !== undefined ? Number(ex.matchedBatchRowIndex) + 1 : '',
+                changes,
+                r.created_at || ''
+              ].map(escapeCsvCell).join(',');
+            })
+          ];
+
+          const safeFileCat = category.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 60);
+          const today = new Date().toISOString().split('T')[0];
+          const filename = `import_report_${safeFileCat}_${safeOutcome.toLowerCase()}_${today}.csv`;
+
+          await recordAuditLog(
+            env.DB,
+            authUser,
+            'IMPORT_REPORT_EXPORTED',
+            null,
+            { category, runId: runIdParam || null, outcome: safeOutcome, rowCount: csvRows.length, filename },
+            request
+          );
+
+          return new Response(
+            JSON.stringify({ success: true, filename, rowCount: csvRows.length, csv: lines.join('\r\n') }),
+            { status: 200, headers: corsHeaders }
+          );
+        }
+
+        const [totalRow, pageRes] = await Promise.all([
+          env.DB.prepare(`SELECT COUNT(*) AS total FROM dynamic_records WHERE ${whereSql}`)
+            .bind(...filterBindings)
+            .first<{ total: number }>(),
+          env.DB.prepare(`
+            SELECT id, import_run_id, source_row_index, import_outcome, match_type, match_reason,
+                   target_detainee_id, target_detention_id, report_json, data_json, created_at
+            FROM dynamic_records
+            WHERE ${whereSql}
+            ORDER BY CASE WHEN source_row_index IS NULL THEN 1 ELSE 0 END, source_row_index ASC, created_at ASC
+            LIMIT ? OFFSET ?
+          `).bind(...filterBindings, limit, offset).all<any>()
+        ]);
+
+        const rows = (pageRes.results || []).map((r: any) => {
+          let report: any = null;
+          let rawRow: Record<string, any> | null = null;
+          try {
+            report = r.report_json ? JSON.parse(r.report_json) : null;
+          } catch {
+            report = null;
+          }
+          try {
+            rawRow = r.data_json ? JSON.parse(r.data_json) : null;
+          } catch {
+            rawRow = null;
+          }
+          return {
+            id: r.id,
+            importRunId: r.import_run_id || null,
+            sourceRowIndex: r.source_row_index !== null && r.source_row_index !== undefined ? Number(r.source_row_index) : null,
+            outcome: r.import_outcome || 'LEGACY',
+            matchType: r.match_type || null,
+            matchReason: r.match_reason || null,
+            targetDetaineeId: r.target_detainee_id || null,
+            targetDetentionId: r.target_detention_id || null,
+            report,
+            rawRow,
+            createdAt: r.created_at || null,
+          };
+        });
+
+        return new Response(
+          JSON.stringify({
+            category,
+            runId: runIdParam || null,
+            outcome: safeOutcome,
+            runs,
+            outcomeCounts,
+            totalFiltered: Number(totalRow?.total || 0),
+            limit,
+            offset,
+            rows
+          }),
+          { status: 200, headers: corsHeaders }
+        );
       }
 
       // 6h. Admin: Get Audit Logs (Admin role strictly required)
@@ -3373,6 +3736,7 @@ export default {
 
         await recordAuditLog(env.DB, authUser, 'CURATED_INGESTION_COMMITTED', null, {
           category,
+          importRunId: result.importRunId,
           insertedDetainees: result.insertedDetainees,
           updatedDetainees: result.updatedDetainees,
           insertedDetentions: result.insertedDetentions,
@@ -3519,22 +3883,44 @@ export default {
         const batchPenpalNameLookup = await buildActivePenpalNameLookup(env.DB);
         let batchAutoLinkedPenpalMatches = 0;
 
+        const batchRunId = `run_${crypto.randomUUID()}`;
+
         for (let idx = 0; idx < normalizedRows.length; idx++) {
           const dynamicId = `rec_${crypto.randomUUID()}`;
           const normalized = normalizedRows[idx];
-
-          // 1. Raw Staging Insert
-          statements.push(
-            env.DB.prepare(
-              'INSERT INTO dynamic_records (id, category, data_json, created_at, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)'
-            ).bind(dynamicId, category, normalized.rawJson)
-          );
 
           // 2. Entity Resolution & Relational Normalization
           const d = normalized.detainee;
           const dt = normalized.detention;
           const detaineeId = `det_${crypto.randomUUID()}`;
           const detentionId = `dtn_${crypto.randomUUID()}`;
+
+          // 1. Raw Staging Insert (with per-row import report metadata)
+          const batchReportJson = JSON.stringify({
+            incoming: {
+              name: d.name || null,
+              age: d.age || null,
+              country: d.country || null,
+              sex: d.sex || null,
+              race: d.race || null,
+              ice_case_number: d.ice_case_number || null,
+              jacket_number: d.jacket_number || null,
+              book_date_gcj: dt.book_date_gcj || null,
+              departure_date: dt.departure_date || null,
+              cell: dt.cell || null
+            },
+            existing: null,
+            fieldChanges: []
+          });
+          statements.push(
+            env.DB.prepare(
+              `INSERT INTO dynamic_records (
+                id, category, data_json, import_run_id, source_row_index,
+                import_outcome, match_type, match_reason, target_detainee_id, target_detention_id, report_json,
+                created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, 'BATCH_INSERTED', 'BATCH', 'Direct batch insert (bypassed pre-flight deduplication).', ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+            ).bind(dynamicId, category, normalized.rawJson, batchRunId, idx, detaineeId, detentionId, batchReportJson)
+          );
 
           // Insert detainee
           statements.push(
