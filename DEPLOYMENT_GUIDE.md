@@ -41,11 +41,11 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
 > **Do NOT set `ALLOW_LOCALHOST_CORS`** in production. Keep `ALLOW_LOCALHOST_CORS=true` strictly inside your local gitignored `.dev.vars` (see `.dev.vars.example`).
 
 ### Step 3: Initialize or Migrate the Remote D1 Database
-- **Fresh D1 database:** Execute the consolidated schema (includes all tables, indexes, triggers, and Better Auth schema through `0018`):
+- **Fresh D1 database:** Execute the consolidated schema (includes all tables, indexes, triggers, and Better Auth schema through `0019`):
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
   ```
-- **Existing D1 database:** Check applied migrations (`npx wrangler d1 execute aildata-db --remote --command="SELECT migration_name FROM schema_migrations ORDER BY migration_name;"`) and run any pending files in `migrations/` (`0002_indexes_and_lifecycle.sql` through `0018_penpal_roles_and_notes.sql`) in numeric order:
+- **Existing D1 database:** Check applied migrations (`npx wrangler d1 execute aildata-db --remote --command="SELECT migration_name FROM schema_migrations ORDER BY migration_name;"`) and run any pending files in `migrations/` (`0002_indexes_and_lifecycle.sql` through `0019_staging_import_report.sql`) in numeric order:
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./migrations/<next_migration>.sql
   ```
@@ -120,7 +120,7 @@ node scripts/bootstrap_admin.mjs admin@example.org --remote
 ### Permanent Self-Registration Lockout, Mandatory MFA, Step-Up Re-Auth & Fragment Invites
 - Public self-registration (email/password or uninvited Google OAuth accounts) is unconditionally blocked at all times — even on an empty database.
 - **Mandatory MFA on All Roles:** Every `penpal`, `viewer`, `penpal_coordinator`, `analyst`, and `admin` must enroll either a Passkey or TOTP 2FA before any data or admin endpoint unlocks (`403 MFA_ENROLLMENT_REQUIRED`).
-- **10-Minute Step-Up Re-Authentication:** High-risk admin actions (DB reset, category delete, creating/inviting/promoting/demoting/suspending an `admin`, terminating an `admin` session, user deletion, and password/credential resets) require a session authenticated within the last 10 minutes (`POST /api/auth/step-up` in-place confirmation or fresh re-sign-in).
+- **10-Minute Step-Up Re-Authentication:** High-risk admin actions (DB reset, import batch/category delete, creating/inviting/promoting/demoting/suspending an `admin`, terminating an `admin` session, user deletion, and password/credential resets) require a session authenticated within the last 10 minutes (in-session Passkey confirmation, `POST /api/auth/step-up` password confirmation for TOTP+password accounts, or fresh re-sign-in).
 - **No Admin-Managed Passwords:** From the **🛡️ Admin** tab, enter a colleague's email and role (`penpal`, `viewer`, `penpal_coordinator`, `analyst`, `admin`) to generate a 7-day activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so tokens are never sent in HTTP requests or logged in server access logs. Only the `SHA-256` hash of the invite token is stored in D1.
 - Invited colleagues can either open the link to set their own friendly display name and password (`>= 8` characters), or immediately click **Sign in with Google** (if Google OAuth is configured) using their invited email address.
 - **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 display name • ROLE`) to update their friendly display name and manage **Passkeys (Face ID / Touch ID / Windows Hello / YubiKey)**, **Authenticator App 2FA (TOTP QR + backup codes)**, and active sessions.

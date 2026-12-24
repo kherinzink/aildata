@@ -2137,17 +2137,56 @@ export default {
           ? validSortColumns[sortBy]
           : 'd.created_at';
 
-        const fromJoins = `
-          FROM detainees d
-          LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
-            SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
-          )
-          LEFT JOIN facilities f_from ON f_from.id = dt.came_from
-          LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
-          LEFT JOIN agencies a ON a.id = dt.delivering_agency
-        `;
+        const canViewPenpalUserIds = canManagePenpals(authUser.role);
 
-        const selectParams: any[] = [today];
+        // Temporal isolation predicate for `penpal` accounts:
+        // Active matches see all stays; former-only matches only see stays booked (or created, when book_date_gcj is blank)
+        // on or before their latest match's ended_at timestamp. Expects 3 bound params: [authUser.id, authUser.id, authUser.id].
+        const penpalStayVisibilitySql = (alias: string) => `(
+          EXISTS (
+            SELECT 1 FROM correspondence cp_va
+            WHERE cp_va.detainee_id = d.id
+              AND cp_va.penpal_user_id = ?
+              AND COALESCE(cp_va.is_active, 1) = 1
+          )
+          OR (
+            CASE
+              WHEN ${alias}.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+              THEN substr(${alias}.book_date_gcj, 1, 10) <= substr(COALESCE((SELECT MAX(cp_ve.ended_at) FROM correspondence cp_ve WHERE cp_ve.detainee_id = d.id AND cp_ve.penpal_user_id = ? AND COALESCE(cp_ve.is_active, 1) = 0), ''), 1, 10)
+              ELSE ${alias}.created_at <= COALESCE((SELECT MAX(cp_ve.ended_at) FROM correspondence cp_ve WHERE cp_ve.detainee_id = d.id AND cp_ve.penpal_user_id = ? AND COALESCE(cp_ve.is_active, 1) = 0), '')
+            END
+          )
+        )`;
+
+        const fromJoins = isPenpalRole
+          ? `
+            FROM detainees d
+            LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
+              SELECT d_lat.id FROM detentions d_lat
+              WHERE d_lat.detainee_id = d.id AND ${penpalStayVisibilitySql('d_lat')}
+              ORDER BY d_lat.book_date_gcj DESC, d_lat.created_at DESC
+              LIMIT 1
+            )
+            LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+            LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+            LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          `
+          : `
+            FROM detainees d
+            LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
+              SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
+            )
+            LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+            LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+            LEFT JOIN agencies a ON a.id = dt.delivering_agency
+          `;
+        const fromParams: any[] = isPenpalRole ? [authUser.id, authUser.id, authUser.id] : [];
+
+        const stayCountSql = isPenpalRole
+          ? `(SELECT COUNT(*) FROM detentions d2 WHERE d2.detainee_id = d.id AND ${penpalStayVisibilitySql('d2')}) as stay_count`
+          : `(SELECT COUNT(*) FROM detentions d2 WHERE d2.detainee_id = d.id) as stay_count`;
+
+        const selectParams: any[] = isPenpalRole ? [authUser.id, authUser.id, authUser.id, today] : [today];
         const penpalSelectExtra = scopeToMyMatches
           ? `,
             EXISTS (SELECT 1 FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? AND COALESCE(cp_me.is_active, 1) = 1) as my_match_active,
@@ -2174,7 +2213,9 @@ export default {
             ) as note_count`
           : `
             (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY cp.id DESC LIMIT 1) as penpal,
-            (SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_user_id,
+            ${canViewPenpalUserIds
+              ? '(SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_user_id'
+              : 'NULL as penpal_user_id'},
             (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
             (SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count`;
         if (isPenpalRole) {
@@ -2190,7 +2231,7 @@ export default {
             dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
             f_from.name as came_from, f_to.name as sent_to, f_to.name as sent_to_note,
             a.name as delivering_agency,
-            (SELECT COUNT(*) FROM detentions d2 WHERE d2.detainee_id = d.id) as stay_count,
+            ${stayCountSql},
             CASE
               WHEN dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
               THEN CAST(
@@ -2257,7 +2298,7 @@ export default {
             whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} AND cp.penpal_user_id IS NULL)`);
           }
 
-          if (penpalUserIdFilter) {
+          if (penpalUserIdFilter && canViewPenpalUserIds) {
             whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
             whereParams.push(penpalUserIdFilter);
           }
@@ -2307,14 +2348,14 @@ export default {
           ? `SELECT COUNT(*) as total ${fromJoins} ${whereSql};`
           : `SELECT COUNT(*) as total FROM detainees d;`;
         const countStmt = whereParts.length > 0
-          ? env.DB.prepare(countQuery).bind(...whereParams)
+          ? env.DB.prepare(countQuery).bind(...fromParams, ...whereParams)
           : env.DB.prepare(countQuery);
         const countRes = await countStmt.first<{ total: number }>();
         const total = countRes?.total || 0;
 
         const secondaryOrder = sortBy === 'departure_date' ? 'days_in_gcj DESC, d.created_at DESC' : 'd.created_at DESC';
         query += `${whereSql} ORDER BY ${sortCol} ${sortOrder}, ${secondaryOrder} LIMIT ? OFFSET ?;`;
-        const stmt = env.DB.prepare(query).bind(...selectParams, ...whereParams, limit, offset);
+        const stmt = env.DB.prepare(query).bind(...selectParams, ...fromParams, ...whereParams, limit, offset);
 
         const { results } = await stmt.all();
         return new Response(JSON.stringify({ results, total }), { status: 200, headers: corsHeaders });
@@ -2449,12 +2490,14 @@ export default {
               LEFT JOIN agencies a ON a.id = dt.delivering_agency
               WHERE dt.detainee_id = ?
                 AND (
-                  dt.book_date_gcj IS NULL
-                  OR dt.book_date_gcj NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-                  OR substr(dt.book_date_gcj, 1, 10) <= substr(?, 1, 10)
+                  CASE
+                    WHEN dt.book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                    THEN substr(dt.book_date_gcj, 1, 10) <= substr(?, 1, 10)
+                    ELSE dt.created_at <= ?
+                  END
                 )
               ORDER BY dt.book_date_gcj DESC
-            `).bind(detaineeId, latestFormerEndedAt)
+            `).bind(detaineeId, latestFormerEndedAt, latestFormerEndedAt)
           : env.DB.prepare(`
               SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
                      dt.days_prior_facility,

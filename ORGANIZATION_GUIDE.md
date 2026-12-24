@@ -38,7 +38,7 @@ Rather than storing everything in one wide table, the database separates data in
    - **Detainee Profile:** Full name, federal **ICE A-Number** (a lifetime 7-to-9-digit identifier), local county jail **Jacket Number**, country of origin, age, sex, and race.
    - **Detention Stays:** Arrival/booking date, departure date, housing cell, prior facility days, transfer origin/destination, and delivering agency. Multiple stays for the same person are tracked separately under one profile.
    - **Charges & Legal Outcomes:** Individual charges, immigration judge orders, decision dates, and habeas notes—with days detained and post-decision wait times calculated automatically.
-   - **Penpals & Correspondence:** Active penpal assignment (linked to a registered volunteer account via searchable volunteer picker or recorded as a free-text name), former/disabled penpal history, chronological outreach check-in notes, and prior-facility notes. Reassigning or clearing a penpal preserves the previous volunteer in history rather than overwriting them, and spreadsheet imports/merges automatically link unambiguous plain-text penpal names to matching active volunteer display names.
+   - **Penpals & Correspondence:** Active penpal assignment (linked to a registered volunteer account via searchable volunteer picker or recorded as a free-text name), former/disabled penpal history, chronological outreach check-in notes, and prior-facility notes. Reassigning or clearing a penpal preserves the previous volunteer in history rather than overwriting them. During spreadsheet imports, penpal cells containing a volunteer's verified account email auto-link automatically (plain volunteer names stay unlinked until bound by a coordinator in the Legacy Linker, preventing display-name spoofing).
 3. **Accounts, Audit Logs & Anonymous Summaries:** Stores team credentials, the permanent activity log, and anonymous daily count snapshots.
 
 ---
@@ -47,9 +47,9 @@ Rather than storing everything in one wide table, the database separates data in
 
 When staff upload an updated spreadsheet, Aildata runs four steps before saving:
 
-1. **Column & Formula Cleanup:** Maps varied header names automatically (e.g., `COO` or `Country of Origin` → Country) and strips broken spreadsheet artifacts (`#REF!`, `#N/A`, `"Unclear: ..."`, and rolling `=TODAY()` dates).
-2. **Person Matching:** Matches people primarily by **ICE A-Number + Full Name**, falling back to **Full Name + Country** when an A-Number is absent. Local jail **Jacket Numbers** are never used alone to merge records, preventing mix-ups when a jail recycles numbers between different people.
-3. **Active-Stay Awareness:** If a person currently has an open stay (no departure date), newer roster uploads update that existing stay instead of creating a duplicate detention.
+1. **Column & Formula Cleanup:** Maps varied header names automatically (e.g., `COO` or `Country of Origin` → Country) and strips broken spreadsheet artifacts (`#REF!`, `#N/A`, `"Unclear: ..."`, and rolling `=TODAY()` / conditional `TODAY()` dates). Every uploaded file is tracked as its own timestamped import batch with a per-row audit report in Admin.
+2. **Person Matching:** Matches people primarily by **ICE A-Number + Full Name**, plus **Active-Custody Jacket Number** when both records are currently in custody (since a jail cannot assign the same active Jacket Number to two people at once), falling back to **Full Name + Country** (with concurrent-custody and time-aware age checks) when an A-Number is absent. Historical departed Jacket Numbers are never used alone to merge records, preventing mix-ups when a jail recycles numbers after release.
+3. **Single-Concurrent-Custody Protection:** One person can never hold two open in-custody stays at once. If a person currently has an open stay (no departure date), newer roster uploads update that existing stay instead of creating a duplicate detention.
 4. **Side-by-Side Human Review:** Potential updates, repeat stays, and A-Number/name conflicts pause for a side-by-side comparison (Current Database vs. Incoming File). Analysts choose whether to keep the existing record, merge updates, create a separate person, or manually edit individual fields—with every manual override permanently logged.
 
 ---

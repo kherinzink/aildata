@@ -24,11 +24,11 @@
   - **Viewer:** Read-only access to **📈 Dashboard** (with point-in-time `asOf` cutoff and `Current (In Custody)` / `All` card toggles) and **📊 Spreadsheet Grid** (normalized detainee profiles & detail modal); cannot participate as a penpal or access **My Penpals**.
   - **Penpal:** Dedicated volunteer role with **✉️ My Penpals** (primary tab, strictly scoped server-side to their active and former matches, with outreach check-in notes on **active matches only**) and read-only aggregate **📈 Dashboard** charts; blocked from Analytics, Spreadsheet Grid, Penpal Coord, and unmatched records.
 - **📊 Deterministic Relational Normalization & Formula Sanitization:**
-  - Client-side header scanner (`xlsx@0.20.3`) detects headers across rows `0..4` and strips `=TODAY()` departure formulas as active custody.
-  - Worker pipeline populates raw staging (`dynamic_records`) alongside normalized relational tables (`detainees`, `facilities`, `agencies`, `habeas`, `detentions`, `charges`, `legal_proceedings`, `correspondence`), sanitizing Excel cross-sheet errors (`#REF!`, `#N/A`, `"Unclear: ..."`, `0`, `FALSE`), facility match suffixes (`A#match w/...`), A-number/prompt placeholders, and computing `days_in_gcj` and `day_wait` (`Departure Date − Decision Date`) dynamically in SQL.
+  - Client-side header scanner (`xlsx@0.20.3`) detects headers across rows `0..4`, strips bare `=TODAY()` and near-today conditional `TODAY()` formulas in rolling date columns, and labels each upload as a distinct timestamped batch (`<fileName> (YYYY-MM-DD HH:MM:SS)`).
+  - Worker pipeline populates raw staging (`dynamic_records`, with per-row import report outcomes and `before -> after` snapshots) alongside normalized relational tables (`detainees`, `facilities`, `agencies`, `habeas`, `detentions`, `charges`, `legal_proceedings`, `correspondence`), sanitizing Excel cross-sheet errors (`#REF!`, `#N/A`, `"Unclear: ..."`, `0`, `FALSE`), facility match suffixes (`A#match w/...`), A-number/prompt placeholders, enforcing active-custody Jacket # matching and a single-concurrent-open-stay invariant, and computing `days_in_gcj` and `day_wait` (`Departure Date − Decision Date`) dynamically in SQL.
 - **🔬 Advanced Analytics & Historical Census:**
   - **UI notes:** The Admin tab's *Normalized Relational Entities* card shows live clickable counts for all 9 relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `correspondence_notes`, `facilities`, `agencies`, `habeas`), opening a server-paginated Admin Entity Inspector modal (`AdminEntityInspectorModal`) to audit grouped counts, repeats (`>1`), and raw rows. Spreadsheet cells open a centered multiline editor modal (Ctrl/Cmd+Enter saves, Esc cancels); derived columns (`Days in GCJ`, `Day Wait`, `Returned?`) are read-only. The Dashboard world heat map uses an 8-step red ramp on a square-root scale with a data-driven legend of count ranges and hover tooltips (country, detainee count, share).
-  - Penpal Coordinator / Analyst / Admin workbench offering cohort filters, allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, facility transfer flows, legal/charge/habeas outcomes, audit-logged server-sortable drill-downs, and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
+  - Penpal Coordinator / Analyst / Admin workbench offering cohort filters, allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, facility transfer flows, legal/charge/habeas outcomes, server-sortable paginated drill-downs, and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
 - **🧹 Automated 3-Year Retention Lifecycle:**
   - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` and purges completed detentions older than 3 years, cascading to orphaned charges, legal proceedings, `habeas` notes, correspondence, correspondence notes, detainees, and raw staging rows.
 
@@ -68,6 +68,7 @@ aildata/
 │   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
+│   ├── theme/                  # Centralized two-tone deep teal / ice aqua theme tokens (colors.ts)
 │   └── views/                  # DashboardView, MyPenpalsView, PenpalCoordinatorView, AnalyticsView,
 │                               # SpreadsheetView, ImportFileView, AddRecordView, AdminView, AuthView
 ├── worker/
@@ -122,7 +123,7 @@ aildata/
 | `POST /api/admin/users/:id/reset-invite` | **Admin** (+ Step-Up) | Issues a fresh hashed activation link and revokes passwords, OAuth accounts, passkeys & sessions (`INVITE_RESET`) |
 | `POST /api/admin/users/:id/password` | **Admin** (+ Step-Up) | Direct password reset (>= 8 chars) and session revocation (`PASSWORD_RESET`) |
 | `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Auto-ends active penpal matches then permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
-| `GET /api/records/categories` | Viewer+ (blocked for `penpal`) | Returns category breakdown with staging and relational counts |
+| `GET /api/records/categories` | Viewer+ (blocked for `penpal`) | Returns newest-first import batch breakdown with staging/relational counts, `latestImportedAt`, `runCount`, and per-run `runs[]` summaries |
 | `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized detainees (`limit` `1..1000`); `penpal` unconditionally scoped to own active/former matches; coordinator/analyst/admin support `?myMatches=true` plus custody & penpal filters |
 | `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile, correspondence history & check-in notes (`404` for `penpal` on unmatched IDs) |
 | `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`) |
@@ -133,15 +134,15 @@ aildata/
 | `POST /api/penpals/link-legacy` | **Coordinator+** | Batch-links legacy free-text penpal names to an active non-viewer user account (`PENPAL_ACCOUNT_LINKED`) |
 | `POST /api/penpals/export` | **Coordinator+** | Audited, formula-safe CSV export of scoped penpal/mailing rosters (`PENPAL_ROSTER_EXPORTED`) |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (up to 50,000 rows / 100 MB) |
-| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, validated `penpal_user_id` & unambiguous plain-text penpal auto-matching (up to 50,000 combined rows / 100 MB) |
-| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables with validated `penpal_user_id` & unambiguous plain-text penpal auto-matching (up to 50,000 rows / 100 MB) |
+| `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, single-open-stay invariant, validated `penpal_user_id` & verified-email penpal auto-linking (up to 50,000 combined rows / 100 MB) |
+| `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables with validated `penpal_user_id` & verified-email penpal auto-linking (up to 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
 | `GET /api/analytics/options` | **Coordinator+** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
 | `POST /api/analytics/summary` | **Coordinator+** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
 | `POST /api/analytics/drilldown` | **Coordinator+** | Deterministically paginated detainee drill-down with allowlisted full-slice sorting (`sortBy`, `sortOrder`) |
 | `POST /api/analytics/timeseries` | **Coordinator+** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
 | `POST /api/analytics/compare` | **Coordinator+** | Side-by-side custom date window comparison with metric deltas |
-| `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped category deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
+| `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped import batch deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`, optional `&runId=<import_run_id\|legacy>`) |
 | `DELETE /api/records` | **Admin** (+ Step-Up) | Scoped database reset (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Triggers 3-year retention rollup and cascading ephemeral purge on demand |
 
