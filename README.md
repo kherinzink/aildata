@@ -70,7 +70,7 @@ aildata/
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
 │   ├── theme/                  # Light/Dark two-tone deep teal / ice aqua theme tokens (colors.ts) and per-user toggle context (ThemeContext.tsx)
-│   └── views/                  # DashboardView, MyPenpalsView, PenpalCoordinatorView, AnalyticsView,
+│   └── views/                  # DashboardView, MyPenpalsView, PenpalCoordinatorView, ChangeReportsView, AnalyticsView,
 │                               # SpreadsheetView, ImportFileView, AddRecordView, AdminView, AuthView
 ├── worker/
 │   ├── index.ts                # Cloudflare Worker API gateway (Auth, RBAC, REST endpoints, Cron Trigger)

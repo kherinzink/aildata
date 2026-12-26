@@ -1,7 +1,7 @@
 # Relational Layer Reference: Current Schema & Ingestion Mapping
 
 ## Objective
-Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0011_correspondence_loc_note.sql`) and spreadsheet normalization rules in the Aildata repository.
+Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0024_drop_detainees_jacket_number.sql`) and spreadsheet normalization rules in the Aildata repository.
 
 ---
 
@@ -11,7 +11,6 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | Column Name | Data Type | Description |
 | :--- | :--- | :--- |
 | `id` | `TEXT PRIMARY KEY` | Unique identifier (e.g. `det_<identifier>_<rand>`) |
-| `jacket_number` | `TEXT` | Jacket/booking number |
 | `name` | `TEXT` | Detainee full name |
 | `age` | `TEXT` | Age |
 | `race` | `TEXT` | Race |
@@ -46,6 +45,7 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | `id` | `TEXT PRIMARY KEY` | Unique identifier (`dtn_<timestamp>_<rand>`) |
 | `detainee_id` | `TEXT` | FK → `detainees(id)` (`ON DELETE CASCADE`) |
 | `category` | `TEXT` | Source import category / sheet name (`manual_entry` or `import_<sheet>`) |
+| `jacket_number` | `TEXT` | Per-stay jacket/booking number (moved from `detainees` in `migrations/0023_add_detentions_jacket_number.sql` / `0024_drop_detainees_jacket_number.sql`) |
 | `book_date_gcj` | `TEXT` | GCJ booking date (`YYYY-MM-DD`) |
 | `departure_date` | `TEXT` | Departure / release date (`YYYY-MM-DD`, or `NULL` if currently in custody) |
 | `cell` | `TEXT` | Housing / cell / pod |
@@ -73,21 +73,61 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | `judge_ordered` | `TEXT` | Normalized EOIR outcome (`Removal`, `VolDep`, `Old EOIR`, `No EOIR`, `Pending`, `Other`) |
 | `decision_date` | `TEXT` | Strict parsed `YYYY-MM-DD` decision date |
 
-### `correspondence` (Active Penpals & Location / Former Penpal Notes)
+### `correspondence` (Active Penpals, Penpal History & Location / Former Penpal Notes)
 | Column Name | Data Type | Description |
 | :--- | :--- | :--- |
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Auto-incrementing ID |
 | `detainee_id` | `TEXT` | FK → `detainees(id)` (`ON DELETE CASCADE`) |
-| `penpal` | `TEXT` | Active GCJ penpal name (counted in `"Current with Penpal"` KPIs) |
+| `penpal` | `TEXT` | Penpal name (free text or the linked account's display name); active rows (`is_active = 1`) count in `"Current with Penpal"` KPIs |
+| `penpal_user_id` | `TEXT` | Optional FK → `user(id)` (`ON DELETE SET NULL`) linking the match to a registered volunteer account (`migrations/0018_penpal_roles_and_notes.sql`) |
 | `loc_note` | `TEXT` | Prior-facility location note / former penpal (`locnote/former penpal`; excluded from active penpal KPIs) |
+| `is_active` | `INTEGER NOT NULL DEFAULT 1` | `1` = current match; `0` = ended/disabled history row (`migrations/0016_correspondence_history.sql`) |
+| `assigned_at` | `DATETIME` | When the match was created |
+| `ended_at` | `DATETIME` | When the match ended (`NULL` while active); bounds what a former penpal may see |
+
+### `correspondence_notes` (Dated Outreach Check-In Notes)
+| Column Name | Data Type | Description |
+| :--- | :--- | :--- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Auto-incrementing ID |
+| `detainee_id` | `TEXT NOT NULL` | FK → `detainees(id)` (`ON DELETE CASCADE`) |
+| `correspondence_id` | `INTEGER` | FK → `correspondence(id)` (`ON DELETE SET NULL`) — the match the note was logged under |
+| `author_user_id` / `author_email` / `author_name` | `TEXT` | Author (`author_user_id` FK → `user(id)`, `ON DELETE SET NULL`) |
+| `note` | `TEXT NOT NULL` | Note text (max 2,000 chars enforced by the API) |
+| `is_hidden` | `INTEGER NOT NULL DEFAULT 0` | `1` = hidden by an administrator; invisible to all non-admin roles (`migrations/0020_correspondence_note_hiding.sql`) |
+| `hidden_at` / `hidden_by_user_id` / `hidden_by_email` / `hidden_reason` | `DATETIME` / `TEXT` | Admin-only moderation metadata |
+| `created_at` | `DATETIME` | Creation timestamp |
+
+### `penpal_change_reports` (Penpal-Submitted Data Corrections)
+| Column Name | Data Type | Description |
+| :--- | :--- | :--- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Auto-incrementing ID |
+| `detainee_id` | `TEXT NOT NULL` | FK → `detainees(id)` (`ON DELETE CASCADE`) |
+| `detention_id` | `TEXT` | Optional FK → `detentions(id)` (`ON DELETE SET NULL`) for stay-level fields |
+| `field_name` | `TEXT NOT NULL` | `ice_case_number` (A#), `country` (Country of Origin), or `judge_ordered` (EOIR Case Status) |
+| `current_value` / `proposed_value` / `reporter_notes` | `TEXT` | Snapshot of the value at submission, the suggested value, and optional reporter notes |
+| `status` | `TEXT NOT NULL DEFAULT 'pending'` | `pending`, `approved`, or `rejected` |
+| `submitted_by_user_id` / `submitted_by_email` / `submitted_by_name`, `submitted_at` | `TEXT` / `DATETIME` | Submitter (FK → `user(id)`, `ON DELETE SET NULL`) and timestamp |
+| `reviewed_by_user_id` / `reviewed_by_email` / `reviewed_by_name`, `reviewed_at`, `review_note`, `applied_value` | `TEXT` / `DATETIME` | Analyst/admin review outcome and the normalized value actually applied (`migrations/0021_penpal_change_reports.sql`) |
+
+### `penpal_support_reports` (Commissary / IC Solutions / Goldpass / Other Support Amounts)
+| Column Name | Data Type | Description |
+| :--- | :--- | :--- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Auto-incrementing ID |
+| `detainee_id` | `TEXT NOT NULL` | FK → `detainees(id)` (`ON DELETE CASCADE`) |
+| `product_type` | `TEXT NOT NULL` | `Commissary`, `IC Solutions`, `Goldpass`, or `Other` |
+| `product_other_detail` | `TEXT` | Free-text description when `product_type = 'Other'` |
+| `amount_cents` | `INTEGER NOT NULL` | Dollar amount stored as integer cents (`1..10,000,000`) |
+| `report_date` | `TEXT NOT NULL` | Calendar date of the support (`YYYY-MM-DD`) |
+| `notes` | `TEXT` | Optional notes |
+| `submitted_by_user_id` / `submitted_by_email` / `submitted_by_name`, `created_at` | `TEXT` / `DATETIME` | Submitter (FK → `user(id)`, `ON DELETE SET NULL`) and timestamp (`migrations/0022_penpal_support_reports.sql`) |
 
 ---
 
 ## 2. Current Normalization & Field Aliases (`worker/src/normalizer.ts`)
 
 The Worker uses `ALIAS_MAP`, lookup resolution (`worker/src/lookupResolver.ts`), and Excel formula sanitizers:
-- **Detainee aliases:** `jacket_number` (excludes `Duplicate Jacket #`), `name`, `age`, `race`, `sex`, `country` (strips `"Unclear: ..."`, `0`, `FALSE`, `#...`), `ice_case_number` (includes `A-num`, strips `#...` / `FALSE`).
-- **Detention aliases:** `book_date_gcj`, `departure_date` (`=TODAY()` stripped client-side as active custody), `cell`, `days_prior_facility`, `came_from` & `sent_to` (strips cross-sheet `A#match w/...` / `FullMatch` / `PartMatch` / `"Unclear: ..."` suffixes and resolves to `facilities.id`), `delivering_agency` (resolves to `agencies.id`).
+- **Detainee aliases:** `name`, `age`, `race`, `sex`, `country` (strips `"Unclear: ..."`, `0`, `FALSE`, `#...`), `ice_case_number` (includes `A-num`, strips `#...` / `FALSE`).
+- **Detention aliases:** `jacket_number` (excludes `Duplicate Jacket #`), `book_date_gcj`, `departure_date` (`=TODAY()` stripped client-side as active custody), `cell`, `days_prior_facility`, `came_from` & `sent_to` (strips cross-sheet `A#match w/...` / `FullMatch` / `PartMatch` / `"Unclear: ..."` suffixes and resolves to `facilities.id`), `delivering_agency` (resolves to `agencies.id`).
 - **Charges:** `charges` (split on `;` and newlines).
 - **Legal & Habeas aliases:** `judge_ordered` (rejects A-numbers, `"Enter dec date:"`, `"Unclear: ..."`, `FALSE`, `#...`), `decision_date` (strict `YYYY-MM-DD` calendar dates only), `habeas_notes` (includes `Habeas/addl info`, strips `#...`/`0`/`FALSE`, stored in `habeas` and linked via `legal_proceedings.habeus_id`).
 - **Correspondence aliases:** `penpal`, `loc_note` (`locnote/former penpal`, `LocNote & Fmr. Penpal`, `Existing Note or former penpal`, strips `"Unclear: ..."`, `0`, `FALSE`, `#...`).

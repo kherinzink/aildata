@@ -134,5 +134,5 @@ node scripts/bootstrap_admin.mjs admin@example.org --remote
 ## Part 5: Automated 3-Year Retention Policy
 
 - **Daily Snapshot:** A Cloudflare Worker Cron Trigger executes daily at 03:00 UTC (`crons = ["0 3 * * *"]`), saving a longitudinal metrics snapshot into `aggregate_rollups`.
-- **3-Year Cascading Purge Window:** Completed detention records where the person left the facility more than 3 years ago are automatically purged, cascading to associated `charges`, `legal_proceedings`, orphaned `habeas` notes, `correspondence_notes`, `correspondence`, orphaned `detainees`, and `dynamic_records` older than 3 years.
+- **3-Year Cascading Purge Window:** Completed detention records where the person left the facility more than 3 years ago are automatically purged, cascading to associated `charges`, `legal_proceedings`, orphaned `habeas` notes, `penpal_support_reports`, `penpal_change_reports`, `correspondence_notes`, `correspondence`, orphaned `detainees`, and `dynamic_records` older than 3 years.
 - **On-Demand Maintenance:** An administrator can also trigger the sweep manually from the **🛡️ Admin** tab (`POST /api/maintenance/purge`).

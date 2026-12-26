@@ -14,8 +14,13 @@ The normalized database separates subjects, bookings, lookup tables (`facilities
      |                        |   |   +---(N:1)---> [ facilities ] (came_from, sent_to)
      |                        |   +-------(N:1)---> [ agencies ]   (delivering_agency)
      |                        +---(1:N)---> [ legal_proceedings ] ---(N:1)---> [ habeas ]
-     +---(1:N)---> [ correspondence ]
+     +---(1:N)---> [ correspondence ] <---(0:N)--- [ correspondence_notes ]
+     +---(1:N)---> [ correspondence_notes ]   (also FK → detainees)
+     +---(1:N)---> [ penpal_change_reports ]  (optional FK → detentions)
+     +---(1:N)---> [ penpal_support_reports ]
 ```
+
+> **Penpal-workflow tables (not populated by spreadsheet import):** `correspondence` also carries `penpal_user_id` (link to a registered volunteer account), `is_active`, `assigned_at`, and `ended_at` (match history). `correspondence_notes` (outreach notes, with admin-only `is_hidden` moderation), `penpal_change_reports` (A#, Country of Origin, EOIR Case Status corrections reviewed by analysts/admins), and `penpal_support_reports` (Commissary / IC Solutions / Goldpass / Other amounts) are written only through the authenticated API. See [relational-layer-redesign.md](../relational-layer-redesign.md) for column definitions.
 
 ---
 
