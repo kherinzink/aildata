@@ -127,6 +127,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const [volunteerSearch, setVolunteerSearch] = useState<string>('');
   const [volunteerSort, setVolunteerSort] = useState<VolunteerSortMode>('name');
   const [volunteerPage, setVolunteerPage] = useState<number>(0);
+  const [showStaffVolunteers, setShowStaffVolunteers] = useState<boolean>(false);
 
   // Export CSV state
   const [exportScope, setExportScope] = useState<ExportScope>('active_matches');
@@ -442,11 +443,26 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const totalPages = Math.max(1, Math.ceil(rosterTotal / PAGE_SIZE));
   const activeVolunteerFilterObj = volunteers.find(v => v.id === filterVolunteerId);
 
+  const staffVolunteerCount = useMemo(
+    () =>
+      volunteers.filter(v => {
+        const r = (v.role || '').toLowerCase();
+        return r === 'admin' || r === 'analyst';
+      }).length,
+    [volunteers]
+  );
+
   const filteredDirectoryVolunteers = useMemo(() => {
+    const basePool = showStaffVolunteers
+      ? volunteers
+      : volunteers.filter(v => {
+          const r = (v.role || '').toLowerCase();
+          return r !== 'admin' && r !== 'analyst';
+        });
     const tokens = volunteerSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const list = tokens.length === 0
-      ? [...volunteers]
-      : volunteers.filter(v => {
+      ? [...basePool]
+      : basePool.filter(v => {
           const hay = `${v.name || ''} ${v.email || ''}`.toLowerCase();
           return tokens.every(t => hay.includes(t));
         });
@@ -464,7 +480,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       return (a.name || a.email).localeCompare(b.name || b.email, undefined, { sensitivity: 'base' });
     });
     return list;
-  }, [volunteers, volunteerSearch, volunteerSort]);
+  }, [volunteers, showStaffVolunteers, volunteerSearch, volunteerSort]);
 
   const volunteerTotalPages = Math.max(1, Math.ceil(filteredDirectoryVolunteers.length / VOLUNTEERS_PAGE_SIZE));
   const safeVolunteerPage = Math.min(volunteerPage, volunteerTotalPages - 1);
@@ -715,9 +731,31 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       {/* SUBTAB 2: VOLUNTEERS DIRECTORY */}
       {subTab === 'volunteers' && (
         <View style={styles.sectionCard}>
-          <Text style={styles.sectionTitle}>Active Penpal Volunteer Accounts</Text>
+          <View style={styles.volunteerHeaderRow}>
+            <Text style={styles.sectionTitle}>Active Penpal Volunteer Accounts</Text>
+            {staffVolunteerCount > 0 && (
+              <TouchableOpacity
+                style={[styles.staffToggleBtn, showStaffVolunteers && styles.staffToggleBtnActive]}
+                onPress={() => {
+                  setShowStaffVolunteers(prev => !prev);
+                  setVolunteerPage(0);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.staffToggleBtnText,
+                    showStaffVolunteers && styles.staffToggleBtnTextActive,
+                  ]}
+                >
+                  {showStaffVolunteers
+                    ? `✓ Showing Admins/Analysts (${staffVolunteerCount})`
+                    : `+ Include Admins/Analysts (${staffVolunteerCount})`}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
           <Text style={styles.sectionHint}>
-            Dedicated penpal volunteers appear first; coordinators, analysts, and admins who also participate sort below them. Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab.
+            Dedicated penpal volunteers appear first; admin and analyst accounts are hidden by default and can be included with the button above. Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab.
           </Text>
 
           {volunteers.length === 0 ? (
@@ -795,7 +833,24 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
               {pagedDirectoryVolunteers.length === 0 ? (
                 <View style={styles.emptyBox}>
-                  <Text style={styles.emptyText}>No volunteers match "{volunteerSearch.trim()}".</Text>
+                  <Text style={styles.emptyText}>
+                    {volunteerSearch.trim()
+                      ? `No volunteers match "${volunteerSearch.trim()}".`
+                      : 'No dedicated penpal volunteer accounts are currently listed.'}
+                  </Text>
+                  {!showStaffVolunteers && staffVolunteerCount > 0 && (
+                    <TouchableOpacity
+                      style={[styles.staffToggleBtn, { alignSelf: 'center', marginTop: 8 }]}
+                      onPress={() => {
+                        setShowStaffVolunteers(true);
+                        setVolunteerPage(0);
+                      }}
+                    >
+                      <Text style={styles.staffToggleBtnText}>
+                        + Include Admins/Analysts ({staffVolunteerCount})
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               ) : (
                 <View style={{ gap: 10 }}>
@@ -1473,6 +1528,33 @@ const baseStyles = StyleSheet.create({
     minWidth: 210,
     maxWidth: 280,
     flexGrow: 0,
+  },
+  volunteerHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  staffToggleBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: '#e6f8fa',
+    borderWidth: 1,
+    borderColor: '#8fdce6',
+  },
+  staffToggleBtnActive: {
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
+  },
+  staffToggleBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1c576d',
+  },
+  staffToggleBtnTextActive: {
+    color: '#ffffff',
   },
   volunteerToolbar: {
     flexDirection: 'row',

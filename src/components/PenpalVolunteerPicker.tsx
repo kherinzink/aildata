@@ -70,6 +70,11 @@ function isDedicatedPenpal(volunteer: PenpalVolunteer): boolean {
   return !volunteer.role || volunteer.role === 'penpal';
 }
 
+function isAdminOrAnalyst(volunteer: PenpalVolunteer): boolean {
+  const role = (volunteer.role || '').toLowerCase();
+  return role === 'admin' || role === 'analyst';
+}
+
 function formatTeamRoleTag(role?: string): string | null {
   if (!role || role === 'penpal') return null;
   if (role === 'penpal_coordinator') return 'COORDINATOR';
@@ -117,6 +122,7 @@ function VolunteerSearchList({
   const styles = useThemedStyles(baseStyles);
   const [query, setQuery] = useState('');
   const [sortMode, setSortMode] = useState<VolunteerSortMode>(defaultSort);
+  const [includeStaffAccounts, setIncludeStaffAccounts] = useState<boolean>(false);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   useEffect(() => {
@@ -142,6 +148,19 @@ function VolunteerSearchList({
     return map;
   }, [volunteers, suggestedMatchText]);
 
+  const staffAccountCount = useMemo(
+    () => volunteers.filter(isAdminOrAnalyst).length,
+    [volunteers]
+  );
+
+  const visiblePool = useMemo(
+    () =>
+      includeStaffAccounts
+        ? volunteers
+        : volunteers.filter(v => !isAdminOrAnalyst(v) || (selectedId !== '' && v.id === selectedId)),
+    [volunteers, includeStaffAccounts, selectedId]
+  );
+
   const filteredVolunteers = useMemo(() => {
     const tokens = query
       .trim()
@@ -150,8 +169,8 @@ function VolunteerSearchList({
       .filter(Boolean);
 
     const matched = tokens.length === 0
-      ? [...volunteers]
-      : volunteers.filter(v => {
+      ? [...visiblePool]
+      : visiblePool.filter(v => {
           const haystack = `${v.name || ''} ${v.email || ''}`.toLowerCase();
           return tokens.every(tok => haystack.includes(tok));
         });
@@ -178,7 +197,7 @@ function VolunteerSearchList({
     });
 
     return matched;
-  }, [volunteers, query, sortMode, suggestedScores]);
+  }, [visiblePool, query, sortMode, suggestedScores]);
 
   const handleKeyPress = (e: any) => {
     if (Platform.OS !== 'web') return;
@@ -236,7 +255,7 @@ function VolunteerSearchList({
         )}
       </View>
 
-      {/* Sort pills & result counter */}
+      {/* Sort pills, admin/analyst toggle & result counter */}
       <View style={styles.controlsRow}>
         <View style={styles.sortPills}>
           {(
@@ -259,11 +278,29 @@ function VolunteerSearchList({
               </TouchableOpacity>
             );
           })}
+          {staffAccountCount > 0 && (
+            <TouchableOpacity
+              style={[styles.staffToggleChip, includeStaffAccounts && styles.staffToggleChipActive]}
+              onPress={() => setIncludeStaffAccounts(prev => !prev)}
+              accessibilityRole="button"
+            >
+              <Text
+                style={[
+                  styles.staffToggleChipText,
+                  includeStaffAccounts && styles.staffToggleChipTextActive,
+                ]}
+              >
+                {includeStaffAccounts
+                  ? `✓ Admins/Analysts (${staffAccountCount})`
+                  : `+ Include Admins/Analysts (${staffAccountCount})`}
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
         <Text style={styles.resultCountText}>
-          {filteredVolunteers.length === volunteers.length
-            ? `${volunteers.length} volunteer${volunteers.length === 1 ? '' : 's'}`
-            : `${filteredVolunteers.length} of ${volunteers.length}`}
+          {filteredVolunteers.length === visiblePool.length
+            ? `${visiblePool.length} volunteer${visiblePool.length === 1 ? '' : 's'}`
+            : `${filteredVolunteers.length} of ${visiblePool.length}`}
         </Text>
       </View>
 
@@ -287,11 +324,27 @@ function VolunteerSearchList({
       {filteredVolunteers.length === 0 ? (
         <View style={styles.stateBox}>
           <Text style={styles.stateText}>
-            No volunteers match "{query.trim()}".
+            {query.trim()
+              ? `No volunteers match "${query.trim()}".`
+              : 'No dedicated penpal volunteers found.'}
           </Text>
-          <TouchableOpacity style={styles.resetSearchBtn} onPress={() => setQuery('')}>
-            <Text style={styles.resetSearchBtnText}>Clear Search</Text>
-          </TouchableOpacity>
+          <View style={styles.emptyActionRow}>
+            {query.trim().length > 0 && (
+              <TouchableOpacity style={styles.resetSearchBtn} onPress={() => setQuery('')}>
+                <Text style={styles.resetSearchBtnText}>Clear Search</Text>
+              </TouchableOpacity>
+            )}
+            {!includeStaffAccounts && staffAccountCount > 0 && (
+              <TouchableOpacity
+                style={styles.staffToggleChip}
+                onPress={() => setIncludeStaffAccounts(true)}
+              >
+                <Text style={styles.staffToggleChipText}>
+                  + Include Admins/Analysts ({staffAccountCount})
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       ) : (
         <FlatList
@@ -697,6 +750,32 @@ const baseStyles = StyleSheet.create({
   },
   sortChipTextActive: {
     color: '#1c576d',
+  },
+  staffToggleChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: '#e6f8fa',
+    borderWidth: 1,
+    borderColor: '#8fdce6',
+  },
+  staffToggleChipActive: {
+    backgroundColor: '#1c576d',
+    borderColor: '#1c576d',
+  },
+  staffToggleChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#1c576d',
+  },
+  staffToggleChipTextActive: {
+    color: '#ffffff',
+  },
+  emptyActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
   },
   resultCountText: {
     fontSize: 11,
