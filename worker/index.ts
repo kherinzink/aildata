@@ -2367,16 +2367,18 @@ export default {
         const whereParts: string[] = [];
         const whereParams: any[] = [];
 
-        // Mandatory server-side row scoping for `penpal` accounts, or opt-in `?myMatches=true` for any role's My Penpals tab
+        // Mandatory server-side row scoping for `penpal` accounts, or opt-in `?myMatches=true` for any role's My Penpals tab.
+        // Uses `d.id IN (SELECT ...)` with `IS NOT NULL` guards so SQLite drives from idx_correspondence_penpal_user
+        // instead of scanning every detainee row and running correlated subqueries across all detentions.
         if (scopeToMyMatches) {
           if (matchStatus === 'active') {
-            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 1)`);
+            whereParts.push(`d.id IN (SELECT cp_scope.detainee_id FROM correspondence cp_scope WHERE cp_scope.detainee_id IS NOT NULL AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 1)`);
             whereParams.push(authUser.id);
           } else if (matchStatus === 'former') {
-            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 0) AND NOT EXISTS (SELECT 1 FROM correspondence cp_scope2 WHERE cp_scope2.detainee_id = d.id AND cp_scope2.penpal_user_id = ? AND COALESCE(cp_scope2.is_active, 1) = 1)`);
+            whereParts.push(`d.id IN (SELECT cp_scope.detainee_id FROM correspondence cp_scope WHERE cp_scope.detainee_id IS NOT NULL AND cp_scope.penpal_user_id = ? AND COALESCE(cp_scope.is_active, 1) = 0) AND d.id NOT IN (SELECT cp_scope2.detainee_id FROM correspondence cp_scope2 WHERE cp_scope2.detainee_id IS NOT NULL AND cp_scope2.penpal_user_id = ? AND COALESCE(cp_scope2.is_active, 1) = 1)`);
             whereParams.push(authUser.id, authUser.id);
           } else {
-            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ?)`);
+            whereParts.push(`d.id IN (SELECT cp_scope.detainee_id FROM correspondence cp_scope WHERE cp_scope.detainee_id IS NOT NULL AND cp_scope.penpal_user_id = ?)`);
             whereParams.push(authUser.id);
           }
         }
@@ -2402,7 +2404,7 @@ export default {
           }
 
           if (penpalUserIdFilter && canViewPenpalUserIds) {
-            whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
+            whereParts.push(`d.id IN (SELECT cp.detainee_id FROM correspondence cp WHERE cp.detainee_id IS NOT NULL AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
             whereParams.push(penpalUserIdFilter);
           }
         }
@@ -2450,15 +2452,24 @@ export default {
         }
 
         const whereSql = whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '';
+        const countNeedsDetentionJoins =
+          custodyFilter === 'active' || custodyFilter === 'released' || Boolean(search);
 
         const countQuery = whereParts.length > 0
-          ? `SELECT COUNT(*) as total ${fromJoins} ${whereSql};`
+          ? countNeedsDetentionJoins
+            ? `SELECT COUNT(*) as total ${fromJoins} ${whereSql};`
+            : `SELECT COUNT(*) as total FROM detainees d ${whereSql};`
           : `SELECT COUNT(*) as total FROM detainees d;`;
         const countStmt = whereParts.length > 0
-          ? env.DB.prepare(countQuery).bind(...fromParams, ...whereParams)
+          ? countNeedsDetentionJoins
+            ? env.DB.prepare(countQuery).bind(...fromParams, ...whereParams)
+            : env.DB.prepare(countQuery).bind(...whereParams)
           : env.DB.prepare(countQuery);
         const countRes = await countStmt.first<{ total: number }>();
         const total = countRes?.total || 0;
+        if (total === 0) {
+          return new Response(JSON.stringify({ results: [], total: 0 }), { status: 200, headers: corsHeaders });
+        }
 
         const secondaryOrder = sortBy === 'departure_date' ? 'days_in_gcj DESC, d.created_at DESC' : 'd.created_at DESC';
         query += `${whereSql} ORDER BY ${sortCol} ${sortOrder}, ${secondaryOrder} LIMIT ? OFFSET ?;`;

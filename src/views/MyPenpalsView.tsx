@@ -132,7 +132,8 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const [listRes, activeMatchesRes, formerCountRes, myReportsRes, mySupportRes] = await Promise.all([
+      const isDefaultActiveQuery = matchStatus === 'active' && custodyFilter === 'all' && !debouncedSearch;
+      const [listRes, extraActiveMatchesRes, formerCountRes, myReportsRes, mySupportRes] = await Promise.all([
         getDetainees({
           myMatches: true,
           matchStatus,
@@ -143,11 +144,14 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
           sortBy: 'name',
           sortOrder: 'asc',
         }),
-        getDetainees({ myMatches: true, matchStatus: 'active', limit: 200, offset: 0, sortBy: 'name', sortOrder: 'asc' }),
+        isDefaultActiveQuery
+          ? Promise.resolve(null)
+          : getDetainees({ myMatches: true, matchStatus: 'active', limit: 200, offset: 0, sortBy: 'name', sortOrder: 'asc' }),
         getDetainees({ myMatches: true, matchStatus: 'former', limit: 1, offset: 0 }),
         getChangeReports({ mineOnly: true, status: 'all', limit: 200, offset: 0 }).catch(() => null),
         getSupportReports({ mineOnly: true, limit: 100, offset: 0 }).catch(() => null),
       ]);
+      const activeMatchesRes = extraActiveMatchesRes ?? listRes;
       setMatches(listRes.results || []);
       const activeList = activeMatchesRes.results || [];
       setActiveMatchOptions(activeList);

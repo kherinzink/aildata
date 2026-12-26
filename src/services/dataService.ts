@@ -1064,7 +1064,13 @@ export async function getDetainees(params?: {
 
   const url = `${API_URL}/api/detainees${query.toString() ? '?' + query.toString() : ''}`;
   const res = await apiFetch(url);
-  if (!res.ok) throw new Error('Failed to fetch normalized detainees');
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null);
+    const detail = errData?.error
+      ? `${errData.error} (HTTP ${res.status})`
+      : `Failed to fetch normalized detainees (HTTP ${res.status})`;
+    throw new Error(detail);
+  }
   const data = await res.json();
   
   if (Array.isArray(data)) {
