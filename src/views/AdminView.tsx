@@ -43,6 +43,7 @@ import {
   verifyStepUp,
   verifyStepUpWithPasskey
 } from '../services/dataService';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 import { isWebAuthnSupported } from '../services/authClient';
 import { AdminEntityInspectorModal } from '../components/AdminEntityInspectorModal';
 import { ImportReportModal } from '../components/ImportReportModal';
@@ -205,6 +206,8 @@ const formatCSTDateTime = (dateStr?: string | null) => {
 };
 
 export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelogin }: AdminViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   // State: User Directory
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loadingUsers, setLoadingUsers] = useState<boolean>(true);
@@ -1091,15 +1094,15 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const getRoleBadgeStyle = (role: string) => {
     switch (role.toLowerCase()) {
       case 'admin':
-        return { bg: '#fef2f2', border: '#fca5a5', text: '#b91c1c' };
+        return { bg: theme.dangerBg, border: theme.dangerBorder, text: theme.dangerText };
       case 'analyst':
-        return { bg: '#e6f8fa', border: '#b4edf4', text: '#1c576d' };
+        return { bg: theme.accentTint, border: theme.accentBorder, text: theme.primaryText };
       case 'penpal_coordinator':
-        return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
+        return { bg: theme.purpleBg, border: theme.purpleBorder, text: theme.purpleText };
       case 'penpal':
-        return { bg: '#f0fdfa', border: '#99f6e4', text: '#0f766e' };
+        return { bg: theme.isDark ? '#0d2c2e' : '#f0fdfa', border: theme.isDark ? '#0f766e' : '#99f6e4', text: theme.isDark ? '#5eead4' : '#0f766e' };
       default:
-        return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
+        return { bg: theme.successBg, border: theme.successBorder, text: theme.successText };
     }
   };
 
@@ -1185,37 +1188,37 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#ef4444' }]}>
           <Text style={styles.metricLabel}>Admins</Text>
-          <Text style={[styles.metricValue, { color: '#b91c1c' }]}>{metrics.admins}</Text>
+          <Text style={[styles.metricValue, { color: theme.dangerText }]}>{metrics.admins}</Text>
           <Text style={styles.metricSub}>Full Security Control</Text>
         </View>
-        <View style={[styles.metricCard, { borderLeftColor: '#236b85' }]}>
+        <View style={[styles.metricCard, { borderLeftColor: theme.isDark ? theme.headerBorder : '#236b85' }]}>
           <Text style={styles.metricLabel}>Analysts</Text>
-          <Text style={[styles.metricValue, { color: '#1c576d' }]}>{metrics.analysts}</Text>
+          <Text style={[styles.metricValue, { color: theme.primaryText }]}>{metrics.analysts}</Text>
           <Text style={styles.metricSub}>Data Ingestion & Edit</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#7c3aed' }]}>
           <Text style={styles.metricLabel}>Coordinators</Text>
-          <Text style={[styles.metricValue, { color: '#6d28d9' }]}>{metrics.coordinators}</Text>
+          <Text style={[styles.metricValue, { color: theme.purpleText }]}>{metrics.coordinators}</Text>
           <Text style={styles.metricSub}>Penpal Coordination</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#22c55e' }]}>
           <Text style={styles.metricLabel}>Viewers</Text>
-          <Text style={[styles.metricValue, { color: '#15803d' }]}>{metrics.viewers}</Text>
+          <Text style={[styles.metricValue, { color: theme.successText }]}>{metrics.viewers}</Text>
           <Text style={styles.metricSub}>Read-Only Access</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#14b8a6' }]}>
           <Text style={styles.metricLabel}>Penpals</Text>
-          <Text style={[styles.metricValue, { color: '#0f766e' }]}>{metrics.penpals}</Text>
+          <Text style={[styles.metricValue, { color: theme.isDark ? '#5eead4' : '#0f766e' }]}>{metrics.penpals}</Text>
           <Text style={styles.metricSub}>Volunteer Matches</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#f59e0b' }]}>
           <Text style={styles.metricLabel}>Pending Invites</Text>
-          <Text style={[styles.metricValue, { color: '#b45309' }]}>{metrics.pending}</Text>
+          <Text style={[styles.metricValue, { color: theme.warningText }]}>{metrics.pending}</Text>
           <Text style={styles.metricSub}>Awaiting Activation</Text>
         </View>
         <View style={[styles.metricCard, { borderLeftColor: '#6b7280' }]}>
           <Text style={styles.metricLabel}>Locked / Inactive</Text>
-          <Text style={[styles.metricValue, { color: '#4b5563' }]}>{metrics.lockedOrSuspended}</Text>
+          <Text style={[styles.metricValue, { color: theme.textSecondary }]}>{metrics.lockedOrSuspended}</Text>
           <Text style={styles.metricSub}>Suspended or Rate-Limited</Text>
         </View>
       </View>
@@ -1244,7 +1247,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               <TextInput
                 style={styles.textInput}
                 placeholder="colleague@organization.org"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={theme.placeholder}
                 value={inviteEmail}
                 onChangeText={setInviteEmail}
                 keyboardType="email-address"
@@ -1257,7 +1260,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
               <TextInput
                 style={styles.textInput}
                 placeholder="e.g., Jane Doe"
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={theme.placeholder}
                 value={inviteName}
                 onChangeText={setInviteName}
               />
@@ -1348,7 +1351,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <TextInput
               style={styles.searchInput}
               placeholder="🔍 Search users by name or email..."
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               value={searchQuery}
               onChangeText={setSearchQuery}
               autoCapitalize="none"
@@ -1396,7 +1399,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         {/* User Table / Directory */}
         {loadingUsers ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#1c576d" />
+            <ActivityIndicator size="large" color={theme.primaryText} />
             <Text style={styles.loadingText}>Loading team accounts...</Text>
           </View>
         ) : filteredUsers.length === 0 ? (
@@ -1438,8 +1441,8 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                       </View>
 
                       {Number(user.active_penpal_matches || 0) > 0 && (
-                        <View style={[styles.badgePill, { backgroundColor: '#f0fdfa', borderColor: '#99f6e4' }]}>
-                          <Text style={[styles.badgePillText, { color: '#0f766e' }]}>
+                        <View style={[styles.badgePill, { backgroundColor: theme.isDark ? '#0d2c2e' : '#f0fdfa', borderColor: theme.isDark ? '#0f766e' : '#99f6e4' }]}>
+                          <Text style={[styles.badgePillText, { color: theme.isDark ? '#5eead4' : '#0f766e' }]}>
                             ✉️ {user.active_penpal_matches} MATCHED
                           </Text>
                         </View>
@@ -1521,7 +1524,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   <View style={styles.actionCol}>
                     {busyAction ? (
                       <View style={styles.busyContainer}>
-                        <ActivityIndicator size="small" color="#1c576d" />
+                        <ActivityIndicator size="small" color={theme.primaryText} />
                         <Text style={styles.busyText}>{busyAction}...</Text>
                       </View>
                     ) : (
@@ -1705,7 +1708,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                 <TextInput
                   style={styles.searchInput}
                   placeholder="🔍 Search sessions by user, email, IP, or browser..."
-                  placeholderTextColor="#94a3b8"
+                  placeholderTextColor={theme.placeholder}
                   value={sessionSearchQuery}
                   onChangeText={setSessionSearchQuery}
                   autoCapitalize="none"
@@ -1775,7 +1778,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
             {loadingSessions ? (
               <View style={styles.loadingContainer}>
-                <ActivityIndicator size="large" color="#1c576d" />
+                <ActivityIndicator size="large" color={theme.primaryText} />
                 <Text style={styles.loadingText}>Loading active sessions...</Text>
               </View>
             ) : filteredSessions.length === 0 ? (
@@ -2002,7 +2005,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         {/* Audit Logs Table / List */}
         {loadingAuditLogs ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#1c576d" />
+            <ActivityIndicator size="large" color={theme.primaryText} />
             <Text style={styles.loadingText}>Loading immutable audit logs...</Text>
           </View>
         ) : auditLogs.length === 0 ? (
@@ -2058,7 +2061,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                             </Text>
                             {Array.isArray(meta.diffs) && meta.diffs.map((d: any, idx: number) => (
                               <Text key={idx} style={styles.auditDiffText} numberOfLines={2}>
-                                {d.field}: <Text style={{ color: '#dc2626' }}>{String(d.before ?? '(empty)')}</Text> ➔ <Text style={{ color: '#16a34a' }}>{String(d.after ?? '(empty)')}</Text>
+                                {d.field}: <Text style={{ color: theme.dangerText }}>{String(d.before ?? '(empty)')}</Text> ➔ <Text style={{ color: theme.successText }}>{String(d.after ?? '(empty)')}</Text>
                               </Text>
                             ))}
                           </View>
@@ -2083,7 +2086,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                           <View style={{ marginTop: 4 }}>
                             {meta.diffs.map((d: any, idx: number) => (
                               <Text key={idx} style={styles.auditDiffText} numberOfLines={1}>
-                                {d.field}: <Text style={{ color: '#dc2626' }}>{String(d.before ?? 'null')}</Text> ➔ <Text style={{ color: '#16a34a' }}>{String(d.after ?? 'null')}</Text>
+                                {d.field}: <Text style={{ color: theme.dangerText }}>{String(d.before ?? 'null')}</Text> ➔ <Text style={{ color: theme.successText }}>{String(d.after ?? 'null')}</Text>
                               </Text>
                             ))}
                           </View>
@@ -2092,21 +2095,21 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                       if (meta.before !== undefined || meta.after !== undefined) {
                         return (
                           <Text style={styles.auditDiffText} numberOfLines={2}>
-                            {meta.field || 'Field'}: <Text style={{ color: '#dc2626' }}>{String(meta.before ?? 'null')}</Text> ➔ <Text style={{ color: '#16a34a' }}>{String(meta.after ?? 'null')}</Text>
+                            {meta.field || 'Field'}: <Text style={{ color: theme.dangerText }}>{String(meta.before ?? 'null')}</Text> ➔ <Text style={{ color: theme.successText }}>{String(meta.after ?? 'null')}</Text>
                           </Text>
                         );
                       }
                       if (meta.previousRole !== undefined && meta.newRole !== undefined) {
                         return (
                           <Text style={styles.auditDiffText} numberOfLines={2}>
-                            Role: <Text style={{ color: '#dc2626' }}>{meta.previousRole}</Text> ➔ <Text style={{ color: '#16a34a' }}>{meta.newRole}</Text>
+                            Role: <Text style={{ color: theme.dangerText }}>{meta.previousRole}</Text> ➔ <Text style={{ color: theme.successText }}>{meta.newRole}</Text>
                           </Text>
                         );
                       }
                       if (meta.previousStatus !== undefined && meta.newStatus !== undefined) {
                         return (
                           <Text style={styles.auditDiffText} numberOfLines={2}>
-                            Status: <Text style={{ color: '#dc2626' }}>{meta.previousStatus}</Text> ➔ <Text style={{ color: '#16a34a' }}>{meta.newStatus}</Text>
+                            Status: <Text style={{ color: theme.dangerText }}>{meta.previousStatus}</Text> ➔ <Text style={{ color: theme.successText }}>{meta.newStatus}</Text>
                           </Text>
                         );
                       }
@@ -2219,7 +2222,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
         {loadingCategories ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#1c576d" />
+            <ActivityIndicator size="large" color={theme.primaryText} />
             <Text style={styles.loadingText}>Loading imported files...</Text>
           </View>
         ) : categories.length === 0 ? (
@@ -2420,7 +2423,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         </View>
         {loadingEntityCounts ? (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="small" color="#1c576d" />
+            <ActivityIndicator size="small" color={theme.primaryText} />
           </View>
         ) : (
           <View style={styles.entityBadgeContainer}>
@@ -2562,7 +2565,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <TextInput
               style={styles.textInput}
               placeholder="user@example.org"
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               value={directEmail}
               onChangeText={setDirectEmail}
               keyboardType="email-address"
@@ -2573,7 +2576,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <TextInput
               style={styles.textInput}
               placeholder="e.g., Jane Doe"
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               value={directName}
               onChangeText={setDirectName}
             />
@@ -2582,7 +2585,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <TextInput
               style={styles.textInput}
               placeholder="••••••••••••"
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               secureTextEntry
               value={directPassword}
               onChangeText={setDirectPassword}
@@ -2635,11 +2638,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <Text style={styles.modalTitle}>🔐 Confirm Your Identity</Text>
             <Text style={styles.modalSubtitle}>
               Your session is older than 10 minutes. Re-confirm your identity to proceed with:{' '}
-              <Text style={{ fontWeight: '700', color: '#0f172a' }}>{pendingStepUp?.label}</Text>
+              <Text style={{ fontWeight: '700', color: theme.textPrimary }}>{pendingStepUp?.label}</Text>
             </Text>
 
             {stepUpError && (
-              <Text style={{ color: '#b91c1c', fontSize: 13, marginBottom: 10, fontWeight: '600' }}>
+              <Text style={{ color: theme.dangerText, fontSize: 13, marginBottom: 10, fontWeight: '600' }}>
                 ⚠️ {stepUpError}
               </Text>
             )}
@@ -2666,7 +2669,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                 <TextInput
                   style={styles.textInput}
                   placeholder="Enter your password"
-                  placeholderTextColor="#94a3b8"
+                  placeholderTextColor={theme.placeholder}
                   secureTextEntry
                   value={stepUpPassword}
                   onChangeText={setStepUpPassword}
@@ -2742,7 +2745,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <TextInput
               style={styles.textInput}
               placeholder="e.g., Jane D."
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               value={editDisplayNameDraft}
               onChangeText={setEditDisplayNameDraft}
               maxLength={80}
@@ -2790,7 +2793,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <TextInput
               style={styles.textInput}
               placeholder="••••••••••••"
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               secureTextEntry
               value={newPassword}
               onChangeText={setNewPassword}
@@ -2880,7 +2883,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   auditRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',

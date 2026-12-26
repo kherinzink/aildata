@@ -4,6 +4,7 @@ import { DynamicRecord, getDetainees, getDetaineeDetail, getPenpalVolunteers, Pe
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface SpreadsheetViewProps {
   records?: DynamicRecord[];
@@ -93,6 +94,8 @@ const PAGE_SIZE = 100;
 const EMPTY_RECORDS: DynamicRecord[] = [];
 
 export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: SpreadsheetViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const authUser = getAuthUser();
   const userRole = (authUser?.role || 'viewer').toLowerCase();
   const isFullEditor = userRole === 'admin' || userRole === 'analyst';
@@ -686,12 +689,12 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         <TextInput
           style={styles.searchInput}
           placeholder="🔍 Search entries..."
-          placeholderTextColor="#888"
+          placeholderTextColor={theme.placeholder}
           value={searchQuery}
           onChangeText={handleSearchChange}
         />
         <View style={styles.toolbarRight}>
-          {normalizedLoading && <ActivityIndicator size="small" color="#1c576d" style={{ marginRight: 8 }} />}
+          {normalizedLoading && <ActivityIndicator size="small" color={theme.primaryText} style={{ marginRight: 8 }} />}
           <TouchableOpacity 
             style={styles.refreshButton} 
             onPress={() => loadNormalizedDetainees()}
@@ -794,7 +797,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                           {val || '—'}
                         </Text>
                         {isSaving ? (
-                          <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 4 }} />
+                          <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 4 }} />
                         ) : (
                           <Text style={styles.editPencil}>{isDateColumn(col) ? '📅' : '✎'}</Text>
                         )}
@@ -950,7 +953,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                       setEditingCell(prev => (prev ? { ...prev, value: text } : null))
                     }
                     placeholder="Enter penpal name (free-text)..."
-                    placeholderTextColor="#94a3b8"
+                    placeholderTextColor={theme.placeholder}
                     autoFocus
                     onKeyPress={(e: any) => {
                       const ne = e?.nativeEvent;
@@ -1000,7 +1003,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                   value={editingCell?.value ?? ''}
                   onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
                   placeholder={editingCell && isDateColumn(editingCell.field) ? 'YYYY-MM-DD' : undefined}
-                  placeholderTextColor="#94a3b8"
+                  placeholderTextColor={theme.placeholder}
                   multiline
                   textAlignVertical="top"
                   autoFocus
@@ -1058,7 +1061,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: '#ffffff',

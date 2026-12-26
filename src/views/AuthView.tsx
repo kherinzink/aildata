@@ -12,12 +12,15 @@ import {
 } from '../services/dataService';
 import { isWebAuthnSupported } from '../services/authClient';
 import { THEME } from '../theme/colors';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface AuthViewProps {
   onLoginSuccess: () => void;
 }
 
 export function AuthView({ onLoginSuccess }: AuthViewProps) {
+  const { theme, isDark, toggleTheme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [googleEnabled, setGoogleEnabled] = useState<boolean>(false);
   const [checkingSetup, setCheckingSetup] = useState<boolean>(true);
 
@@ -218,16 +221,30 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
   if (checkingSetup) {
     return (
       <View style={styles.container}>
-        <ActivityIndicator size="large" color={THEME.primary} />
+        <ActivityIndicator size="large" color={theme.primaryText} />
       </View>
     );
   }
+
+  const renderThemeToggle = () => (
+    <View style={styles.themeToggleRow}>
+      <TouchableOpacity
+        style={styles.themeToggleBtn}
+        onPress={toggleTheme}
+        accessibilityRole="button"
+        accessibilityLabel={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+      >
+        <Text style={styles.themeToggleBtnText}>{isDark ? '☀️ Light Mode' : '🌙 Dark Mode'}</Text>
+      </TouchableOpacity>
+    </View>
+  );
 
   // 1. Invite Error View
   if (inviteToken && inviteError) {
     return (
       <View style={styles.container}>
         <View style={styles.card}>
+          {renderThemeToggle()}
           <Text style={styles.title}>Aildata Security Portal</Text>
           <Text style={styles.subtitle}>Invitation Link Expired or Invalid</Text>
           <Text style={styles.errorText}>{inviteError}</Text>
@@ -253,6 +270,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
     return (
       <ScrollView contentContainerStyle={styles.scrollContainer}>
         <View style={styles.card}>
+          {renderThemeToggle()}
           <Text style={styles.title}>Aildata Account Activation</Text>
           <Text style={styles.subtitle}>
             Welcome! You have been invited to join Aildata. Create a password to activate your account{googleEnabled ? ', or sign in with your invited Google account.' : '.'}
@@ -271,7 +289,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           <TextInput
             style={styles.input}
             placeholder="e.g., Jane D. (shown in rosters & notes)"
-            placeholderTextColor="#888"
+            placeholderTextColor={theme.placeholder}
             value={inviteName}
             onChangeText={setInviteName}
             maxLength={80}
@@ -281,7 +299,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           <TextInput
             style={styles.input}
             placeholder="Minimum 8 characters"
-            placeholderTextColor="#888"
+            placeholderTextColor={theme.placeholder}
             secureTextEntry
             value={password}
             onChangeText={setPassword}
@@ -291,7 +309,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           <TextInput
             style={styles.input}
             placeholder="Repeat your password"
-            placeholderTextColor="#888"
+            placeholderTextColor={theme.placeholder}
             secureTextEntry
             value={confirmPassword}
             onChangeText={setConfirmPassword}
@@ -318,7 +336,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
                 disabled={loading || altLoading !== null}
               >
                 {altLoading === 'google' ? (
-                  <ActivityIndicator color="#0f172a" />
+                  <ActivityIndicator color={theme.primaryText} />
                 ) : (
                   <Text style={styles.secondaryButtonText}>Sign in with Google ({inviteEmail})</Text>
                 )}
@@ -335,6 +353,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
     return (
       <ScrollView contentContainerStyle={styles.scrollContainer}>
         <View style={styles.card}>
+          {renderThemeToggle()}
           <Text style={styles.title}>Two-Factor Verification</Text>
           <Text style={styles.subtitle}>
             {useBackupCode
@@ -348,7 +367,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
           <TextInput
             style={[styles.input, styles.codeInput]}
             placeholder={useBackupCode ? 'xxxxx-xxxxx' : '000000'}
-            placeholderTextColor="#94a3b8"
+            placeholderTextColor={theme.placeholder}
             autoCapitalize="none"
             keyboardType={useBackupCode ? 'default' : 'number-pad'}
             value={twoFactorCode}
@@ -396,6 +415,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
   return (
     <ScrollView contentContainerStyle={styles.scrollContainer}>
       <View style={styles.card}>
+        {renderThemeToggle()}
         <Text style={styles.title}>Aildata Security Portal</Text>
         <Text style={styles.subtitle}>
           Sign in to access your secure workspace
@@ -407,7 +427,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
         <TextInput
           style={styles.input}
           placeholder="e.g. admin@aildata.org"
-          placeholderTextColor="#888"
+          placeholderTextColor={theme.placeholder}
           autoCapitalize="none"
           keyboardType="email-address"
           value={email}
@@ -418,7 +438,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
         <TextInput
           style={styles.input}
           placeholder="••••••••••••"
-          placeholderTextColor="#888"
+          placeholderTextColor={theme.placeholder}
           secureTextEntry
           value={password}
           onChangeText={setPassword}
@@ -452,7 +472,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
                 disabled={loading || altLoading !== null}
               >
                 {altLoading === 'passkey' ? (
-                  <ActivityIndicator color="#0f172a" />
+                  <ActivityIndicator color={theme.primaryText} />
                 ) : (
                   <Text style={styles.secondaryButtonText}>🔑 Sign in with Passkey</Text>
                 )}
@@ -466,7 +486,7 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
                 disabled={loading || altLoading !== null}
               >
                 {altLoading === 'google' ? (
-                  <ActivityIndicator color="#0f172a" />
+                  <ActivityIndicator color={theme.primaryText} />
                 ) : (
                   <Text style={styles.secondaryButtonText}>🌐 Sign in with Google</Text>
                 )}
@@ -479,7 +499,25 @@ export function AuthView({ onLoginSuccess }: AuthViewProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
+  themeToggleRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    marginBottom: 8,
+  },
+  themeToggleBtn: {
+    backgroundColor: THEME.accentTint,
+    borderWidth: 1,
+    borderColor: THEME.accentBorder,
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  themeToggleBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: THEME.primary,
+  },
   container: {
     flex: 1,
     backgroundColor: THEME.canvas,

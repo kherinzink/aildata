@@ -14,6 +14,7 @@ import {
   CorrespondenceNote,
   PenpalVolunteer,
 } from '../services/dataService';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 export interface CorrespondenceHistoryItem {
   id?: number | string;
@@ -166,6 +167,8 @@ interface DetaineeDetailModalProps {
 }
 
 export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpdated, volunteers: propVolunteers }: DetaineeDetailModalProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [localDates, setLocalDates] = useState<{
     book_date_gcj: string;
     departure_date: string;
@@ -694,7 +697,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   </View>
                   <View style={styles.dateValueRow}>
                     <Text style={styles.value}>{localDates.book_date_gcj || 'N/A'}</Text>
-                    {savingField === 'book_date_gcj' && <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 6 }} />}
+                    {savingField === 'book_date_gcj' && <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 6 }} />}
                   </View>
                 </View>
 
@@ -715,7 +718,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     <Text style={styles.value}>
                       {isInCustodyDateValue(localDates.departure_date) ? 'In Custody' : localDates.departure_date}
                     </Text>
-                    {savingField === 'departure_date' && <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 6 }} />}
+                    {savingField === 'departure_date' && <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 6 }} />}
                   </View>
                 </View>
 
@@ -792,7 +795,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   </View>
                   <View style={styles.dateValueRow}>
                     <Text style={styles.value}>{localDates.decision_date || 'N/A'}</Text>
-                    {savingField === 'decision_date' && <ActivityIndicator size="small" color="#1c576d" style={{ marginLeft: 6 }} />}
+                    {savingField === 'decision_date' && <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 6 }} />}
                   </View>
                 </View>
                 <View style={styles.field}>
@@ -865,7 +868,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                           value={penpalDraft}
                           onChangeText={setPenpalDraft}
                           placeholder="Enter penpal name..."
-                          placeholderTextColor="#94a3b8"
+                          placeholderTextColor={theme.placeholder}
                           autoFocus
                         />
                       )}
@@ -985,7 +988,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                         multiline
                         numberOfLines={2}
                         placeholder="Log an outreach update (e.g., letter sent, reply received, mail returned)..."
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={noteDraft}
                         onChangeText={setNoteDraft}
                         maxLength={2000}
@@ -1068,7 +1071,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                             <TextInput
                               style={styles.hideReasonInput}
                               placeholder="Optional moderation reason (visible to admins only)..."
-                              placeholderTextColor="#94a3b8"
+                              placeholderTextColor={theme.placeholder}
                               value={hideReasonDraft}
                               onChangeText={setHideReasonDraft}
                               maxLength={500}
@@ -1197,7 +1200,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                               ? 'Reported Country of Origin'
                               : 'Reported EOIR Case Status'
                         }
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={changeReportValue}
                         onChangeText={setChangeReportValue}
                         maxLength={200}
@@ -1205,7 +1208,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                       <TextInput
                         style={styles.hideReasonInput}
                         placeholder="Optional context/source (e.g., letter date, EOIR hotline)..."
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={changeReportNotes}
                         onChangeText={setChangeReportNotes}
                         maxLength={1000}
@@ -1268,7 +1271,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.65)',

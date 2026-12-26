@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 import { PenpalVolunteer } from '../services/dataService';
+import { ThemeColors } from '../theme/colors';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 export type VolunteerSortMode = 'name' | 'least_active' | 'most_active';
 
@@ -74,14 +76,14 @@ function formatTeamRoleTag(role?: string): string | null {
   return role.toUpperCase();
 }
 
-function getCaseloadColors(activeMatches: number): { bg: string; border: string; text: string } {
+function getCaseloadColors(activeMatches: number, theme: ThemeColors): { bg: string; border: string; text: string } {
   if (activeMatches === 0) {
-    return { bg: '#f0fdf4', border: '#bbf7d0', text: '#15803d' };
+    return { bg: theme.successBg, border: theme.successBorder, text: theme.successText };
   }
   if (activeMatches >= 5) {
-    return { bg: '#fffbeb', border: '#fde68a', text: '#b45309' };
+    return { bg: theme.warningBg, border: theme.warningBorder, text: theme.warningText };
   }
-  return { bg: '#e6f8fa', border: '#b4edf4', text: '#1c576d' };
+  return { bg: theme.accentTint, border: theme.accentBorder, text: theme.primaryText };
 }
 
 interface VolunteerSearchListProps {
@@ -111,6 +113,8 @@ function VolunteerSearchList({
   autoFocusSearch = false,
   onRequestClose,
 }: VolunteerSearchListProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [query, setQuery] = useState('');
   const [sortMode, setSortMode] = useState<VolunteerSortMode>(defaultSort);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -190,7 +194,7 @@ function VolunteerSearchList({
   if (loading) {
     return (
       <View style={styles.stateBox}>
-        <ActivityIndicator size="small" color="#1c576d" />
+        <ActivityIndicator size="small" color={theme.primaryText} />
         <Text style={styles.stateText}>Loading penpal volunteers…</Text>
       </View>
     );
@@ -214,7 +218,7 @@ function VolunteerSearchList({
           ref={inputRef}
           style={styles.searchInput}
           placeholder="Search volunteer by name or email…"
-          placeholderTextColor="#94a3b8"
+          placeholderTextColor={theme.placeholder}
           value={query}
           onChangeText={setQuery}
           onKeyPress={handleKeyPress}
@@ -302,7 +306,7 @@ function VolunteerSearchList({
           windowSize={7}
           renderItem={({ item }) => {
             const isSelected = selectedId === item.id;
-            const caseloadStyle = getCaseloadColors(item.activeMatches);
+            const caseloadStyle = getCaseloadColors(item.activeMatches, theme);
             const isSuggested = query.trim().length === 0 && (suggestedScores.get(item.id) || 0) >= 40;
             const roleTag = formatTeamRoleTag(item.role);
             return (
@@ -374,6 +378,7 @@ export function PenpalVolunteerPicker({
   compact = false,
   inlineMaxHeight = 220,
 }: PenpalVolunteerPickerProps) {
+  const styles = useThemedStyles(baseStyles);
   const [modalOpen, setModalOpen] = useState(false);
   const [inlineExpanded, setInlineExpanded] = useState(defaultExpanded && !selectedId);
 
@@ -545,7 +550,7 @@ export function PenpalVolunteerPicker({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   wrapper: {
     width: '100%',
   },

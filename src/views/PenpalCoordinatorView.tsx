@@ -33,6 +33,7 @@ import {
   DetaineeDetailRecord,
 } from '../components/DetaineeDetailModal';
 import { PenpalVolunteerPicker, VolunteerSortMode } from '../components/PenpalVolunteerPicker';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface PenpalCoordinatorViewProps {
   refreshKey?: number;
@@ -69,6 +70,8 @@ function formatShortDate(val?: string | null): string {
 }
 
 export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoordinatorViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [subTab, setSubTab] = useState<CoordinatorSubTab>('roster');
 
   // Directory & summary state
@@ -497,27 +500,27 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
       {/* Summary KPIs */}
       <View style={styles.kpiRow}>
-        <View style={[styles.kpiCard, { borderColor: '#fca5a5', backgroundColor: '#fef2f2' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.dangerBorder, backgroundColor: theme.dangerBg }]}>
           <Text style={styles.kpiLabel}>Unassigned In Custody</Text>
-          <Text style={[styles.kpiValue, { color: '#b91c1c' }]}>
+          <Text style={[styles.kpiValue, { color: theme.dangerText }]}>
             {dirLoading ? '…' : summary?.inCustodyUnassigned ?? 0}
           </Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.successBorder, backgroundColor: theme.successBg }]}>
           <Text style={styles.kpiLabel}>In Custody w/ Penpal</Text>
-          <Text style={[styles.kpiValue, { color: '#15803d' }]}>
+          <Text style={[styles.kpiValue, { color: theme.successText }]}>
             {dirLoading ? '…' : `${summary?.inCustodyWithPenpal ?? 0} (${coveragePct}%)`}
           </Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#b4edf4', backgroundColor: '#e6f8fa' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.accentBorder, backgroundColor: theme.accentTint }]}>
           <Text style={styles.kpiLabel}>Active Volunteers</Text>
-          <Text style={[styles.kpiValue, { color: '#1c576d' }]}>
+          <Text style={[styles.kpiValue, { color: theme.primaryText }]}>
             {dirLoading ? '…' : summary?.activeVolunteerCount ?? 0}
           </Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#fde68a', backgroundColor: '#fffbeb' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.warningBorder, backgroundColor: theme.warningBg }]}>
           <Text style={styles.kpiLabel}>Unlinked Legacy Matches</Text>
-          <Text style={[styles.kpiValue, { color: '#b45309' }]}>
+          <Text style={[styles.kpiValue, { color: theme.warningText }]}>
             {dirLoading ? '…' : summary?.unlinkedActiveCount ?? 0}
           </Text>
         </View>
@@ -606,7 +609,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             <TextInput
               style={[styles.searchInput, { flex: 1, minWidth: 220 }]}
               placeholder="Search detainees by name, jacket #, country, cell, penpal..."
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               value={searchQuery}
               onChangeText={setSearchQuery}
             />
@@ -655,7 +658,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
           {rosterLoading ? (
             <View style={styles.centered}>
-              <ActivityIndicator size="large" color="#1c576d" />
+              <ActivityIndicator size="large" color={theme.primaryText} />
             </View>
           ) : roster.length === 0 ? (
             <View style={styles.emptyBox}>
@@ -729,7 +732,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 <TextInput
                   style={[styles.searchInput, { flex: 1, minWidth: 200 }]}
                   placeholder="Search volunteers by name or email..."
-                  placeholderTextColor="#94a3b8"
+                  placeholderTextColor={theme.placeholder}
                   value={volunteerSearch}
                   onChangeText={text => {
                     setVolunteerSearch(text);
@@ -802,8 +805,8 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                         <View style={styles.rowTitleLine}>
                           <Text style={styles.detaineeName}>{v.name}</Text>
                           {v.role && v.role !== 'penpal' && (
-                            <View style={[styles.badge, { backgroundColor: '#f1f5f9', borderColor: '#cbd5e1' }]}>
-                              <Text style={[styles.badgeText, { color: '#475569' }]}>
+                            <View style={[styles.badge, { backgroundColor: theme.surfaceElevated, borderColor: theme.borderMuted }]}>
+                              <Text style={[styles.badgeText, { color: theme.textSecondary }]}>
                                 {v.role === 'penpal_coordinator' ? 'COORDINATOR' : v.role.toUpperCase()}
                               </Text>
                             </View>
@@ -871,7 +874,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 <TextInput
                   style={styles.searchInput}
                   placeholder="Filter legacy penpal names..."
-                  placeholderTextColor="#94a3b8"
+                  placeholderTextColor={theme.placeholder}
                   value={legacySearch}
                   onChangeText={setLegacySearch}
                 />
@@ -943,33 +946,33 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           </Text>
 
           <View style={styles.kpiRow}>
-            <View style={[styles.kpiCard, { borderColor: '#8fdce6', backgroundColor: '#e6f8fa' }]}>
+            <View style={[styles.kpiCard, { borderColor: theme.accentBorder, backgroundColor: theme.accentTint }]}>
               <Text style={styles.kpiLabel}>Total Reported</Text>
-              <Text style={[styles.kpiValue, { color: '#1c576d' }]}>
+              <Text style={[styles.kpiValue, { color: theme.primaryText }]}>
                 {formatSupportCents(supportSummary.totalCents)}
               </Text>
             </View>
-            <View style={[styles.kpiCard, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
+            <View style={[styles.kpiCard, { borderColor: theme.successBorder, backgroundColor: theme.successBg }]}>
               <Text style={styles.kpiLabel}>Commissary</Text>
-              <Text style={[styles.kpiValue, { color: '#15803d' }]}>
+              <Text style={[styles.kpiValue, { color: theme.successText }]}>
                 {formatSupportCents(supportSummary.byProductType.Commissary)}
               </Text>
             </View>
-            <View style={[styles.kpiCard, { borderColor: '#ddd6fe', backgroundColor: '#f5f3ff' }]}>
+            <View style={[styles.kpiCard, { borderColor: theme.purpleBorder, backgroundColor: theme.purpleBg }]}>
               <Text style={styles.kpiLabel}>IC Solutions</Text>
-              <Text style={[styles.kpiValue, { color: '#6d28d9' }]}>
+              <Text style={[styles.kpiValue, { color: theme.purpleText }]}>
                 {formatSupportCents(supportSummary.byProductType['IC Solutions'])}
               </Text>
             </View>
-            <View style={[styles.kpiCard, { borderColor: '#fde68a', backgroundColor: '#fffbeb' }]}>
+            <View style={[styles.kpiCard, { borderColor: theme.warningBorder, backgroundColor: theme.warningBg }]}>
               <Text style={styles.kpiLabel}>Goldpass</Text>
-              <Text style={[styles.kpiValue, { color: '#b45309' }]}>
+              <Text style={[styles.kpiValue, { color: theme.warningText }]}>
                 {formatSupportCents(supportSummary.byProductType.Goldpass)}
               </Text>
             </View>
-            <View style={[styles.kpiCard, { borderColor: '#cbd5e1', backgroundColor: '#f8fafc' }]}>
+            <View style={[styles.kpiCard, { borderColor: theme.borderMuted, backgroundColor: theme.surfaceSubtle }]}>
               <Text style={styles.kpiLabel}>Other</Text>
-              <Text style={[styles.kpiValue, { color: '#334155' }]}>
+              <Text style={[styles.kpiValue, { color: theme.textSecondary }]}>
                 {formatSupportCents(supportSummary.byProductType.Other)}
               </Text>
             </View>
@@ -992,7 +995,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           <TextInput
             style={styles.searchInput}
             placeholder="Search by detainee, jacket #, volunteer, or note..."
-            placeholderTextColor="#94a3b8"
+            placeholderTextColor={theme.placeholder}
             value={supportSearch}
             onChangeText={setSupportSearch}
           />
@@ -1003,7 +1006,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
           {supportLoading ? (
             <View style={styles.centered}>
-              <ActivityIndicator size="large" color="#1c576d" />
+              <ActivityIndicator size="large" color={theme.primaryText} />
             </View>
           ) : supportReports.length === 0 ? (
             <View style={styles.emptyBox}>
@@ -1024,8 +1027,8 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                             : ''}
                         </Text>
                       </View>
-                      <View style={[styles.badge, { backgroundColor: '#dcfce7', borderColor: '#86efac' }]}>
-                        <Text style={[styles.badgeText, { color: '#166534' }]}>
+                      <View style={[styles.badge, { backgroundColor: theme.successBgStrong, borderColor: theme.successBorder }]}>
+                        <Text style={[styles.badgeText, { color: theme.successText }]}>
                           {formatSupportCents(rep.amount_cents)}
                         </Text>
                       </View>
@@ -1193,7 +1196,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   <TextInput
                     style={styles.searchInput}
                     placeholder="e.g., Jane D."
-                    placeholderTextColor="#94a3b8"
+                    placeholderTextColor={theme.placeholder}
                     value={freeTextPenpal}
                     onChangeText={setFreeTextPenpal}
                   />
@@ -1206,7 +1209,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   style={[styles.searchInput, { minHeight: 72, textAlignVertical: 'top' }]}
                   multiline
                   placeholder="Optional facility/mailing or prior-penpal note..."
-                  placeholderTextColor="#94a3b8"
+                  placeholderTextColor={theme.placeholder}
                   value={locNoteDraft}
                   onChangeText={setLocNoteDraft}
                 />
@@ -1253,7 +1256,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#f2fafb' },
   content: { padding: 16, maxWidth: 1200, width: '100%', alignSelf: 'center', gap: 14 },
   headerCard: {

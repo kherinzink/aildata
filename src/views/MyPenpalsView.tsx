@@ -30,6 +30,7 @@ import {
   DetaineeDetailRecord,
 } from '../components/DetaineeDetailModal';
 import { DatePickerInput, getTodayISO } from '../components/DatePicker';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface MyPenpalsViewProps {
   currentUser: AuthUser | null;
@@ -78,6 +79,8 @@ function fieldShortLabel(field: ChangeReportField): string {
 }
 
 export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [matchStatus, setMatchStatus] = useState<'active' | 'former' | 'all'>('active');
   const [custodyFilter, setCustodyFilter] = useState<'all' | 'active' | 'released'>('active');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -333,21 +336,21 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
 
       {/* Summary KPI Pills */}
       <View style={styles.kpiRow}>
-        <View style={[styles.kpiCard, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.successBorder, backgroundColor: theme.successBg }]}>
           <Text style={styles.kpiLabel}>Matched</Text>
-          <Text style={[styles.kpiValue, { color: '#15803d' }]}>{counts.active}</Text>
+          <Text style={[styles.kpiValue, { color: theme.successText }]}>{counts.active}</Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#e2e8f0', backgroundColor: '#ffffff' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.border, backgroundColor: theme.surface }]}>
           <Text style={styles.kpiLabel}>Former Matches</Text>
-          <Text style={[styles.kpiValue, { color: '#475569' }]}>{counts.former}</Text>
+          <Text style={[styles.kpiValue, { color: theme.textSecondary }]}>{counts.former}</Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#b4edf4', backgroundColor: '#e6f8fa' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.accentBorder, backgroundColor: theme.accentTint }]}>
           <Text style={styles.kpiLabel}>All History</Text>
-          <Text style={[styles.kpiValue, { color: '#1c576d' }]}>{counts.all}</Text>
+          <Text style={[styles.kpiValue, { color: theme.primaryText }]}>{counts.all}</Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#fcd34d', backgroundColor: '#fffbeb' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.warningBorder, backgroundColor: theme.warningBg }]}>
           <Text style={styles.kpiLabel}>Pending Reports</Text>
-          <Text style={[styles.kpiValue, { color: '#b45309' }]}>{myPendingReportsCount}</Text>
+          <Text style={[styles.kpiValue, { color: theme.warningText }]}>{myPendingReportsCount}</Text>
         </View>
       </View>
 
@@ -403,7 +406,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         <TextInput
           style={styles.searchInput}
           placeholder="Search your matches by name, jacket #, cell, country..."
-          placeholderTextColor="#94a3b8"
+          placeholderTextColor={theme.placeholder}
           value={searchQuery}
           onChangeText={setSearchQuery}
         />
@@ -425,7 +428,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
 
       {loading ? (
         <View style={styles.centered}>
-          <ActivityIndicator size="large" color="#1c576d" />
+          <ActivityIndicator size="large" color={theme.primaryText} />
           <Text style={styles.mutedText}>Loading your matches...</Text>
         </View>
       ) : matches.length === 0 ? (
@@ -571,7 +574,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                       <View key={rep.id} style={styles.supportHistoryRow}>
                         <View style={{ flex: 1, minWidth: 160 }}>
                           <Text style={styles.supportHistoryMain}>
-                            <Text style={{ fontWeight: '800', color: '#0f172a' }}>{rep.product_type}</Text>
+                            <Text style={{ fontWeight: '800', color: theme.textPrimary }}>{rep.product_type}</Text>
                             {rep.product_type === 'Other' && rep.product_other_detail
                               ? ` (${rep.product_other_detail})`
                               : ''}
@@ -700,7 +703,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                         <TextInput
                           style={styles.reportInput}
                           placeholder="Specify other product/service (optional)..."
-                          placeholderTextColor="#94a3b8"
+                          placeholderTextColor={theme.placeholder}
                           value={supportOtherDetail}
                           onChangeText={setSupportOtherDetail}
                           maxLength={120}
@@ -716,7 +719,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                           <TextInput
                             style={styles.amountInput}
                             placeholder="0.00"
-                            placeholderTextColor="#94a3b8"
+                            placeholderTextColor={theme.placeholder}
                             keyboardType="decimal-pad"
                             value={supportAmount}
                             onChangeText={setSupportAmount}
@@ -743,7 +746,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                       <TextInput
                         style={styles.reportInput}
                         placeholder="Optional receipt, confirmation, or context note..."
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={supportNotes}
                         onChangeText={setSupportNotes}
                         maxLength={500}
@@ -831,7 +834,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                         CHANGE_REPORT_FIELDS.find(f => f.key === reportField)?.placeholder ||
                         'Enter reported value...'
                       }
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={reportProposedValue}
                       onChangeText={setReportProposedValue}
                       maxLength={200}
@@ -839,7 +842,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                     <TextInput
                       style={styles.reportInput}
                       placeholder="Optional context or source (e.g., shared in letter, EOIR hotline)..."
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={reportNotes}
                       onChangeText={setReportNotes}
                       maxLength={1000}
@@ -870,7 +873,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                       multiline
                       numberOfLines={3}
                       placeholder="e.g., Sent introductory letter, received reply, mail returned..."
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={noteDraft}
                       onChangeText={setNoteDraft}
                       maxLength={2000}
@@ -903,7 +906,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#f2fafb' },
   content: { padding: 16, maxWidth: 1100, width: '100%', alignSelf: 'center', gap: 14 },
   headerCard: {

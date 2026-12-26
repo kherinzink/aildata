@@ -13,6 +13,7 @@ import {
 import { authClient, isWebAuthnSupported } from '../services/authClient';
 import { AuthUser, updateMyDisplayName } from '../services/dataService';
 import { QrCodeSvg } from './QrCodeSvg';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface AccountSecurityModalProps {
   visible: boolean;
@@ -57,6 +58,8 @@ export function AccountSecurityModal({
   mandatoryEnrollment = false,
   onSignOut,
 }: AccountSecurityModalProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -350,7 +353,7 @@ export function AccountSecurityModal({
             )}
 
             {loading ? (
-              <ActivityIndicator size="large" color="#1c576d" style={{ marginVertical: 24 }} />
+              <ActivityIndicator size="large" color={theme.primaryText} style={{ marginVertical: 24 }} />
             ) : (
               <>
                 {/* 0. Profile & Friendly Display Name (available once MFA is enrolled) */}
@@ -369,7 +372,7 @@ export function AccountSecurityModal({
                       <TextInput
                         style={[styles.input, { flex: 1, marginBottom: 0 }]}
                         placeholder="e.g., Jane D."
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={displayNameDraft}
                         onChangeText={setDisplayNameDraft}
                         maxLength={80}
@@ -434,7 +437,7 @@ export function AccountSecurityModal({
                       <TextInput
                         style={[styles.input, { flex: 1, marginBottom: 0 }]}
                         placeholder="Passkey label (e.g. Laptop Touch ID)"
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={newPasskeyName}
                         onChangeText={setNewPasskeyName}
                       />
@@ -476,7 +479,7 @@ export function AccountSecurityModal({
                       <TextInput
                         style={styles.input}
                         placeholder="Confirm current password"
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         secureTextEntry
                         value={totpPassword}
                         onChangeText={setTotpPassword}
@@ -501,7 +504,7 @@ export function AccountSecurityModal({
                       <Text style={styles.helperText}>
                         Scan this locally-generated QR code with any authenticator app or password manager:
                       </Text>
-                      <View style={styles.qrWrapper}>
+                      <View style={[styles.qrWrapper, { backgroundColor: '#ffffff' }]}>
                         <QrCodeSvg value={setupUri} size={196} />
                       </View>
                       <Text style={[styles.helperText, { marginTop: 8, marginBottom: 4 }]}>
@@ -555,7 +558,7 @@ export function AccountSecurityModal({
                       <TextInput
                         style={styles.input}
                         placeholder="000000"
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         keyboardType="number-pad"
                         value={verifyCode}
                         onChangeText={setVerifyCode}
@@ -582,7 +585,7 @@ export function AccountSecurityModal({
                       <TextInput
                         style={styles.input}
                         placeholder="Confirm current password to disable 2FA"
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         secureTextEntry
                         value={totpPassword}
                         onChangeText={setTotpPassword}
@@ -593,7 +596,7 @@ export function AccountSecurityModal({
                         disabled={totpBusy}
                       >
                         {totpBusy ? (
-                          <ActivityIndicator color="#991b1b" size="small" />
+                          <ActivityIndicator color={theme.dangerText} size="small" />
                         ) : (
                           <Text style={styles.dangerBtnText}>Disable Two-Factor Authentication</Text>
                         )}
@@ -645,7 +648,7 @@ export function AccountSecurityModal({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.55)',

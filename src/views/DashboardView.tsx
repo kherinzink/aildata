@@ -3,6 +3,7 @@ import { StyleSheet, Text, View, ScrollView, TouchableOpacity, TextInput, Activi
 import { DynamicRecord, getDashboardStats, DashboardStats } from '../services/dataService';
 import { BarChart, LineChart, DonutChart, HorizontalBarGauge } from '../components/Charts';
 import { WorldHeatMap } from '../components/WorldHeatMap';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface DashboardViewProps {
   records?: DynamicRecord[];
@@ -31,6 +32,7 @@ function ScopeToggle({
   value: CustodyScope;
   onChange: (next: CustodyScope) => void;
 }) {
+  const styles = useThemedStyles(baseStyles);
   return (
     <View style={styles.toggleGroup}>
       <TouchableOpacity
@@ -56,6 +58,8 @@ function ScopeToggle({
 const EMPTY_RECORDS: DynamicRecord[] = [];
 
 export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storageMode, tables, currentUser, onDataChanged }: DashboardViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const isAdmin = (currentUser?.role || '').toLowerCase() === 'admin';
 
   // Server Stats State
@@ -239,7 +243,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
   const originChartData = useMemo(() => {
     const source = originScope === 'current' ? serverStats?.originDistributionCurrent : serverStats?.originDistribution;
     if (source && source.length > 0) {
-      const colors = ['#1c576d', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#64748b'];
+      const colors = theme.chartPalette;
       return source.map((r, i) => ({
         label: r.country,
         value: r.count,
@@ -248,7 +252,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
       }));
     }
     return [];
-  }, [serverStats, originScope]);
+  }, [serverStats, originScope, theme.chartPalette]);
 
   // Chart data: World Heat Map
   const worldHeatMapData = useMemo(() => {
@@ -270,32 +274,32 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
     <ScrollView contentContainerStyle={styles.container}>
       <View style={styles.titleRow}>
         <Text style={styles.title}>System Overview & Custody Analytics</Text>
-        {statsLoading && <ActivityIndicator size="small" color="#1c576d" />}
+        {statsLoading && <ActivityIndicator size="small" color={theme.primaryText} />}
       </View>
 
       {/* Top Metric Cards */}
       <View style={styles.grid}>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>🟢 Current In Custody</Text>
-          <Text style={[styles.cardValue, { color: '#166534' }]}>{activeCount.toLocaleString()}</Text>
+          <Text style={[styles.cardValue, { color: theme.successText }]}>{activeCount.toLocaleString()}</Text>
         </View>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>🔴 Released / Transferred</Text>
-          <Text style={[styles.cardValue, { color: '#991b1b' }]}>{releasedCount.toLocaleString()}</Text>
+          <Text style={[styles.cardValue, { color: theme.dangerText }]}>{releasedCount.toLocaleString()}</Text>
         </View>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>✉️ Current with Penpals</Text>
-          <Text style={[styles.cardValue, { color: '#1c576d' }]}>{penpalPercent}%</Text>
+          <Text style={[styles.cardValue, { color: theme.primaryText }]}>{penpalPercent}%</Text>
         </View>
-        <View style={[styles.card, { borderLeftColor: '#dc2626', borderLeftWidth: 4 }]}>
+        <View style={[styles.card, { borderLeftColor: theme.dangerSolid, borderLeftWidth: 4 }]}>
           <Text style={styles.cardTitle}>🚪 Removed (Last 6 Mo)</Text>
-          <Text style={[styles.cardValue, { color: '#b91c1c' }]}>
+          <Text style={[styles.cardValue, { color: theme.dangerText }]}>
             {serverStats?.removedLast6Months !== undefined ? serverStats.removedLast6Months.toLocaleString() : '-'}
           </Text>
         </View>
-        <View style={[styles.card, { borderLeftColor: '#236b85', borderLeftWidth: 4 }]}>
+        <View style={[styles.card, { borderLeftColor: theme.isDark ? theme.headerBorder : theme.primaryMid, borderLeftWidth: 4 }]}>
           <Text style={styles.cardTitle}>⚡ New / Day (Intake)</Text>
-          <Text style={[styles.cardValue, { color: '#1c576d' }]}>
+          <Text style={[styles.cardValue, { color: theme.primaryText }]}>
             {serverStats?.intakeVelocity && serverStats.intakeVelocity.length > 0
               ? `${serverStats.intakeVelocity[serverStats.intakeVelocity.length - 1].avgPerDay}/d`
               : '0.0/d'}
@@ -314,8 +318,8 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
         <View style={styles.halfSection}>
           <View style={styles.chartTitleRow}>
             <Text style={styles.sectionTitle}>🚪 Removed in Last 6 Months</Text>
-            <View style={[styles.kpiPill, { backgroundColor: '#fee2e2', borderColor: '#fca5a5' }]}>
-              <Text style={[styles.kpiPillText, { color: '#991b1b' }]}>
+            <View style={[styles.kpiPill, { backgroundColor: theme.dangerBgStrong, borderColor: theme.dangerBorder }]}>
+              <Text style={[styles.kpiPillText, { color: theme.dangerText }]}>
                 {serverStats?.removedLast6Months ?? 0} Left Facility
               </Text>
             </View>
@@ -332,8 +336,8 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
         <View style={styles.halfSection}>
           <View style={styles.chartTitleRow}>
             <Text style={styles.sectionTitle}>📈 Average New Per Day Per Month</Text>
-            <View style={[styles.kpiPill, { backgroundColor: '#d0f3f8', borderColor: '#b4edf4' }]}>
-              <Text style={[styles.kpiPillText, { color: '#1c576d' }]}>
+            <View style={[styles.kpiPill, { backgroundColor: theme.accentSoft, borderColor: theme.accentBorder }]}>
+              <Text style={[styles.kpiPillText, { color: theme.primaryText }]}>
                 {serverStats?.intakeVelocity && serverStats.intakeVelocity.length > 0 
                   ? `${serverStats.intakeVelocity[serverStats.intakeVelocity.length - 1].avgPerDay}/day` 
                   : '0.0/day'}
@@ -343,7 +347,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
           <Text style={styles.chartSubtitle}>Intake velocity rate calculated from normalized book_date_gcj</Text>
           <LineChart 
             data={intakeVelocityChartData} 
-            strokeColor="#236b85" 
+            strokeColor={theme.isDark ? theme.chartPalette[0] : '#236b85'} 
             height={190} 
             valueSuffix="/d"
           />
@@ -446,7 +450,7 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: {
     padding: 24,
     backgroundColor: '#f2fafb',

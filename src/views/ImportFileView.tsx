@@ -10,6 +10,7 @@ import {
   IngestionCommitResult
 } from '../services/dataService';
 import { IngestionReviewModal } from '../components/IngestionReviewModal';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface ImportFileViewProps {
   onImportComplete: () => void;
@@ -87,6 +88,8 @@ interface SheetPreview {
 }
 
 export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   
@@ -397,13 +400,13 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
                     </View>
 
                     <View style={styles.statPills}>
-                      <View style={[styles.statPill, { backgroundColor: '#dcfce7' }]}>
-                        <Text style={[styles.statPillText, { color: '#166534' }]}>
+                      <View style={[styles.statPill, { backgroundColor: theme.successBgStrong }]}>
+                        <Text style={[styles.statPillText, { color: theme.successText }]}>
                           ✓ {preview.validRowsCount} Valid Rows
                         </Text>
                       </View>
-                      <View style={[styles.statPill, { backgroundColor: '#f1f5f9' }]}>
-                        <Text style={[styles.statPillText, { color: '#475569' }]}>
+                      <View style={[styles.statPill, { backgroundColor: theme.surfaceElevated }]}>
+                        <Text style={[styles.statPillText, { color: theme.textSecondary }]}>
                           ⊘ {preview.skippedRowsCount} Blank/Skipped
                         </Text>
                       </View>
@@ -441,7 +444,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
 
         {loading && (
           <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color="#1c576d" />
+            <ActivityIndicator size="large" color={theme.primaryText} />
             <Text style={styles.loadingText}>{statusMessage || 'Processing...'}</Text>
           </View>
         )}
@@ -467,7 +470,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: {
     padding: 24,
     backgroundColor: '#f2fafb',

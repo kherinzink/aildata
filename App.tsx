@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView, ActivityIndicator } from 'react-native';
 import { initializeDatabase, getTableNames, getStorageMode, getCurrentSessionUser, getChangeReports, logoutUser, setUnauthorizedCallback, AuthUser } from './src/services/dataService';
@@ -13,7 +13,8 @@ import { MyPenpalsView } from './src/views/MyPenpalsView';
 import { PenpalCoordinatorView } from './src/views/PenpalCoordinatorView';
 import { ChangeReportsView } from './src/views/ChangeReportsView';
 import { AccountSecurityModal } from './src/components/AccountSecurityModal';
-import { THEME } from './src/theme/colors';
+import { ThemeColors } from './src/theme/colors';
+import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 
 export default function App() {
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
@@ -41,6 +42,57 @@ export default function App() {
     });
     hydrateSession();
   }, []);
+
+  const handleLoginSuccess = async () => {
+    await hydrateSession();
+  };
+
+  const handleLogout = async () => {
+    setShowSecurityModal(false);
+    await logoutUser();
+    setIsAuthenticated(false);
+    setCurrentUser(null);
+  };
+
+  return (
+    <ThemeProvider userId={currentUser?.id ?? null}>
+      <AppWorkspace
+        checkingSession={checkingSession}
+        isAuthenticated={isAuthenticated}
+        currentUser={currentUser}
+        showSecurityModal={showSecurityModal}
+        setShowSecurityModal={setShowSecurityModal}
+        hydrateSession={hydrateSession}
+        onLoginSuccess={handleLoginSuccess}
+        onLogout={handleLogout}
+      />
+    </ThemeProvider>
+  );
+}
+
+interface AppWorkspaceProps {
+  checkingSession: boolean;
+  isAuthenticated: boolean;
+  currentUser: AuthUser | null;
+  showSecurityModal: boolean;
+  setShowSecurityModal: (visible: boolean) => void;
+  hydrateSession: () => Promise<void>;
+  onLoginSuccess: () => Promise<void>;
+  onLogout: () => Promise<void>;
+}
+
+function AppWorkspace({
+  checkingSession,
+  isAuthenticated,
+  currentUser,
+  showSecurityModal,
+  setShowSecurityModal,
+  hydrateSession,
+  onLoginSuccess,
+  onLogout,
+}: AppWorkspaceProps) {
+  const { theme, isDark, toggleTheme } = useTheme();
+  const styles = useMemo(() => createStyles(theme), [theme]);
 
   const [activeTab, setActiveTab] = useState<'my_penpals' | 'dashboard' | 'penpals' | 'change_reports' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
   const [dbStatus, setDbStatus] = useState<string>('Initializing...');
@@ -91,22 +143,11 @@ export default function App() {
     }
   }, [isAuthenticated, mfaEnrolled, currentUser?.role]);
 
-  const handleLoginSuccess = async () => {
-    await hydrateSession();
-  };
-
-  const handleLogout = async () => {
-    setShowSecurityModal(false);
-    await logoutUser();
-    setIsAuthenticated(false);
-    setCurrentUser(null);
-  };
-
   if (checkingSession) {
     return (
       <SafeAreaView style={[styles.container, { justifyContent: 'center', alignItems: 'center' }]}>
-        <StatusBar style="dark" />
-        <ActivityIndicator size="large" color={THEME.primary} />
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <ActivityIndicator size="large" color={theme.primaryText} />
       </SafeAreaView>
     );
   }
@@ -114,8 +155,8 @@ export default function App() {
   if (!isAuthenticated) {
     return (
       <SafeAreaView style={styles.container}>
-        <StatusBar style="dark" />
-        <AuthView onLoginSuccess={handleLoginSuccess} />
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <AuthView onLoginSuccess={onLoginSuccess} />
       </SafeAreaView>
     );
   }
@@ -124,13 +165,13 @@ export default function App() {
   if (currentUser && currentUser.mfaEnrolled === false) {
     return (
       <SafeAreaView style={styles.container}>
-        <StatusBar style="dark" />
+        <StatusBar style={isDark ? 'light' : 'dark'} />
         <AccountSecurityModal
           visible={true}
           user={currentUser}
           mandatoryEnrollment={true}
           onClose={() => {}}
-          onSignOut={handleLogout}
+          onSignOut={onLogout}
           onSecurityChanged={hydrateSession}
         />
       </SafeAreaView>
@@ -152,11 +193,11 @@ export default function App() {
   };
 
   const getRoleBadgeStyle = (userRole: string) => {
-    if (userRole === 'admin') return { bg: '#fef2f2', border: '#fca5a5', text: '#991b1b' };
-    if (userRole === 'analyst') return { bg: THEME.accent, border: THEME.accentBorder, text: THEME.primary };
-    if (userRole === 'penpal_coordinator') return { bg: '#f5f3ff', border: '#c4b5fd', text: '#6d28d9' };
-    if (userRole === 'penpal') return { bg: THEME.accentTint, border: THEME.accent, text: THEME.primary };
-    return { bg: '#f0fdf4', border: '#bbf7d0', text: '#166534' };
+    if (userRole === 'admin') return { bg: theme.dangerBg, border: theme.dangerBorder, text: theme.dangerText };
+    if (userRole === 'analyst') return { bg: isDark ? theme.accentSoft : theme.accent, border: theme.accentBorder, text: theme.primaryText };
+    if (userRole === 'penpal_coordinator') return { bg: theme.purpleBg, border: theme.purpleBorder, text: theme.purpleText };
+    if (userRole === 'penpal') return { bg: theme.accentTint, border: theme.accentBorder, text: theme.primaryText };
+    return { bg: theme.successBg, border: theme.successBorder, text: theme.successText };
   };
 
   const roleStyle = getRoleBadgeStyle(role);
@@ -189,7 +230,15 @@ export default function App() {
               {dbStatus.includes('Connected') ? '● Connected' : dbStatus} | {storageMode || 'D1'}
             </Text>
           </View>
-          <TouchableOpacity style={styles.logoutButton} onPress={handleLogout}>
+          <TouchableOpacity
+            style={styles.themeToggleButton}
+            onPress={toggleTheme}
+            accessibilityRole="button"
+            accessibilityLabel={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          >
+            <Text style={styles.themeToggleText}>{isDark ? '☀️ Light' : '🌙 Dark'}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.logoutButton} onPress={onLogout}>
             <Text style={styles.logoutText}>Sign Out</Text>
           </TouchableOpacity>
         </View>
@@ -357,7 +406,7 @@ export default function App() {
               await hydrateSession();
               await loadData();
             }}
-            onForceRelogin={handleLogout}
+            onForceRelogin={onLogout}
           />
         )}
         {!isPenpal && activeTab === 'insert' && canModify && (
@@ -385,118 +434,132 @@ export default function App() {
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: THEME.canvas,
-    width: '100%',
-    maxWidth: '100%',
-  },
-  header: {
-    paddingHorizontal: 16,
-    paddingVertical: 13,
-    backgroundColor: THEME.primary,
-    borderBottomWidth: 2,
-    borderBottomColor: THEME.accent,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 10,
-    width: '100%',
-    maxWidth: '100%',
-  },
-  titleContainer: {
-    flexShrink: 1,
-    minWidth: 180,
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 8,
-    flexShrink: 1,
-  },
-  title: {
-    fontSize: 20,
-    fontWeight: 'bold',
-    color: THEME.textOnPrimary,
-  },
-  subtitle: {
-    fontSize: 12,
-    color: THEME.textAccentOnPrimary,
-    marginTop: 2,
-  },
-  userBadge: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 16,
-    borderWidth: 1,
-    maxWidth: 220,
-  },
-  userText: {
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  badge: {
-    backgroundColor: 'rgba(180, 237, 244, 0.16)',
-    borderWidth: 1,
-    borderColor: 'rgba(180, 237, 244, 0.45)',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 16,
-  },
-  badgeText: {
-    color: THEME.accent,
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  logoutButton: {
-    backgroundColor: '#fef2f2',
-    borderWidth: 1,
-    borderColor: '#fca5a5',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 16,
-  },
-  logoutText: {
-    color: '#991b1b',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  tabBarContainer: {
-    backgroundColor: THEME.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: THEME.border,
-    width: '100%',
-    maxWidth: '100%',
-  },
-  tabBarScroll: {
-    flexDirection: 'row',
-    paddingHorizontal: 8,
-    alignItems: 'center',
-  },
-  tab: {
-    paddingVertical: 12,
-    paddingHorizontal: 14,
-    marginRight: 4,
-    borderBottomWidth: 3,
-    borderBottomColor: 'transparent',
-  },
-  activeTab: {
-    borderBottomColor: THEME.primary,
-    backgroundColor: THEME.accentTint,
-  },
-  tabText: {
-    fontSize: 14,
-    fontWeight: '500',
-    color: THEME.textMuted,
-  },
-  activeTabText: {
-    color: THEME.primary,
-    fontWeight: '700',
-  },
-  contentContainer: {
-    flex: 1,
-  },
-});
+const createStyles = (theme: ThemeColors) =>
+  StyleSheet.create({
+    container: {
+      flex: 1,
+      backgroundColor: theme.canvas,
+      width: '100%',
+      maxWidth: '100%',
+    },
+    header: {
+      paddingHorizontal: 16,
+      paddingVertical: 13,
+      backgroundColor: theme.headerBg,
+      borderBottomWidth: 2,
+      borderBottomColor: theme.headerBorder,
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 10,
+      width: '100%',
+      maxWidth: '100%',
+    },
+    titleContainer: {
+      flexShrink: 1,
+      minWidth: 180,
+    },
+    headerRight: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 8,
+      flexShrink: 1,
+    },
+    title: {
+      fontSize: 20,
+      fontWeight: 'bold',
+      color: theme.textOnPrimary,
+    },
+    subtitle: {
+      fontSize: 12,
+      color: theme.textAccentOnPrimary,
+      marginTop: 2,
+    },
+    userBadge: {
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 16,
+      borderWidth: 1,
+      maxWidth: 220,
+    },
+    userText: {
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    badge: {
+      backgroundColor: 'rgba(180, 237, 244, 0.16)',
+      borderWidth: 1,
+      borderColor: 'rgba(180, 237, 244, 0.45)',
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 16,
+    },
+    badgeText: {
+      color: theme.accent,
+      fontSize: 11,
+      fontWeight: '600',
+    },
+    themeToggleButton: {
+      backgroundColor: 'rgba(180, 237, 244, 0.18)',
+      borderWidth: 1,
+      borderColor: theme.headerBorder,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 16,
+    },
+    themeToggleText: {
+      color: theme.textOnPrimary,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    logoutButton: {
+      backgroundColor: theme.dangerBg,
+      borderWidth: 1,
+      borderColor: theme.dangerBorder,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 16,
+    },
+    logoutText: {
+      color: theme.dangerText,
+      fontSize: 11,
+      fontWeight: '700',
+    },
+    tabBarContainer: {
+      backgroundColor: theme.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: theme.border,
+      width: '100%',
+      maxWidth: '100%',
+    },
+    tabBarScroll: {
+      flexDirection: 'row',
+      paddingHorizontal: 8,
+      alignItems: 'center',
+    },
+    tab: {
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      marginRight: 4,
+      borderBottomWidth: 3,
+      borderBottomColor: 'transparent',
+    },
+    activeTab: {
+      borderBottomColor: theme.isDark ? theme.headerBorder : theme.primary,
+      backgroundColor: theme.accentTint,
+    },
+    tabText: {
+      fontSize: 14,
+      fontWeight: '500',
+      color: theme.textMuted,
+    },
+    activeTabText: {
+      color: theme.primaryText,
+      fontWeight: '700',
+    },
+    contentContainer: {
+      flex: 1,
+    },
+  });

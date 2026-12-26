@@ -15,6 +15,7 @@ import {
   getAdminEntityInspection,
   setCorrespondenceNoteVisibility,
 } from '../services/dataService';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface AdminEntityInspectorModalProps {
   visible: boolean;
@@ -54,6 +55,8 @@ export function AdminEntityInspectorModal({
   table,
   onClose,
 }: AdminEntityInspectorModalProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [mode, setMode] = useState<'grouped' | 'rows'>('grouped');
   const [groupBy, setGroupBy] = useState<string | undefined>(undefined);
   const [repeatsOnly, setRepeatsOnly] = useState<boolean>(false);
@@ -203,7 +206,7 @@ export function AdminEntityInspectorModal({
                   <>
                     {' • '}Groups matching filter: <Text style={styles.bold}>{data.total}</Text>
                     {' • '}Groups with repeats (&gt;1):{' '}
-                    <Text style={[styles.bold, data.repeatGroupsCount > 0 && { color: '#b45309' }]}>
+                    <Text style={[styles.bold, data.repeatGroupsCount > 0 && { color: theme.warningText }]}>
                       {data.repeatGroupsCount}
                     </Text>
                   </>
@@ -325,7 +328,7 @@ export function AdminEntityInspectorModal({
               <TextInput
                 style={styles.searchInput}
                 placeholder={`Filter ${table}...`}
-                placeholderTextColor="#94a3b8"
+                placeholderTextColor={theme.placeholder}
                 value={searchInput}
                 onChangeText={setSearchInput}
                 autoCapitalize="none"
@@ -359,7 +362,7 @@ export function AdminEntityInspectorModal({
                 <TextInput
                   style={styles.hideReasonInput}
                   placeholder="Optional moderation reason (admin-only)..."
-                  placeholderTextColor="#94a3b8"
+                  placeholderTextColor={theme.placeholder}
                   value={hideReasonDraft}
                   onChangeText={setHideReasonDraft}
                   maxLength={500}
@@ -394,7 +397,7 @@ export function AdminEntityInspectorModal({
               </View>
             ) : loading && !data ? (
               <View style={styles.centered}>
-                <ActivityIndicator size="large" color="#1c576d" />
+                <ActivityIndicator size="large" color={theme.primaryText} />
                 <Text style={styles.mutedText}>Querying {table}...</Text>
               </View>
             ) : rows.length === 0 ? (
@@ -438,7 +441,7 @@ export function AdminEntityInspectorModal({
                   <ScrollView style={styles.tableBody}>
                     {loading && (
                       <View style={styles.inlineLoading}>
-                        <ActivityIndicator size="small" color="#1c576d" />
+                        <ActivityIndicator size="small" color={theme.primaryText} />
                         <Text style={styles.mutedText}>Updating...</Text>
                       </View>
                     )}
@@ -603,7 +606,7 @@ export function AdminEntityInspectorModal({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   backdrop: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.65)',

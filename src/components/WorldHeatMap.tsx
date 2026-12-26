@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Platform } from 'react-native';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 export interface CountryDataPoint {
   country: string;
@@ -72,6 +73,8 @@ function buildLegendBands(max: number): { color: string; label: string }[] {
 }
 
 export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCount }: WorldHeatMapProps) {
+  const { theme, isDark } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const mapRef = useRef<any>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const [selectedCountry, setSelectedCountry] = useState<CountryDataPoint | null>(null);
@@ -157,7 +160,7 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
       setLegendMax(anyMapped ? maxMappedCount : 0);
 
       const getHeatColor = (count: number) => {
-        if (!count || count === 0) return NO_DATA_COLOR; // Light slate land for countries with 0 data
+        if (!count || count === 0) return theme.mapNoData;
         return HEAT_SHADES[heatBandIndex(count, maxMappedCount)];
       };
 
@@ -171,7 +174,7 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
           maxBounds: [[-70, -180], [85, 180]],
           maxBoundsViscosity: 1.0,
         });
-        leafletMap.getContainer().style.background = '#e0f2fe';
+        leafletMap.getContainer().style.background = theme.mapOcean;
 
         mapRef.current = leafletMap;
 
@@ -185,7 +188,7 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
               fillColor,
               weight: 0.8,
               opacity: 1,
-              color: '#cbd5e1',
+              color: theme.mapBorder,
               fillOpacity: count > 0 ? 0.9 : 1,
             };
           },
@@ -210,7 +213,7 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
                 const l = e.target;
                 l.setStyle({
                   weight: 1.5,
-                  color: '#1e293b',
+                  color: theme.mapHoverBorder,
                   fillOpacity: 0.95,
                 });
                 l.bringToFront();
@@ -242,7 +245,7 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
         mapRef.current = null;
       }
     };
-  }, [data, totalCount, scopeLabel]);
+  }, [data, totalCount, scopeLabel, isDark]);
 
   if (Platform.OS !== 'web') {
     return (
@@ -268,13 +271,13 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
           <Text style={styles.legendTitle}>Custody Density (detainees per country):</Text>
           <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px 10px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span style={{ width: '14px', height: '12px', backgroundColor: NO_DATA_COLOR, border: '1px solid #cbd5e1', borderRadius: '2px', display: 'inline-block' }}></span>
-              <span style={{ fontSize: '11px', color: '#64748b' }}>0</span>
+              <span style={{ width: '14px', height: '12px', backgroundColor: theme.mapNoData, border: `1px solid ${theme.borderMuted}`, borderRadius: '2px', display: 'inline-block' }}></span>
+              <span style={{ fontSize: '11px', color: theme.textMuted }}>0</span>
             </div>
             {buildLegendBands(legendMax).map(b => (
               <div key={b.color} style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <span style={{ width: '14px', height: '12px', backgroundColor: b.color, borderRadius: '2px', display: 'inline-block' }}></span>
-                <span style={{ fontSize: '11px', color: '#64748b' }}>{b.label}</span>
+                <span style={{ fontSize: '11px', color: theme.textMuted }}>{b.label}</span>
               </div>
             ))}
           </div>
@@ -295,7 +298,7 @@ export function WorldHeatMap({ data, height = 350, scopeLabel = 'total', totalCo
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: {
     width: '100%',
     marginVertical: 4,
@@ -311,7 +314,8 @@ const styles = StyleSheet.create({
   },
   loadingOverlay: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(248, 250, 252, 0.85)',
+    backgroundColor: '#f8fafc',
+    opacity: 0.9,
     justifyContent: 'center',
     alignItems: 'center',
     zIndex: 10,

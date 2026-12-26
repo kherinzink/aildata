@@ -11,6 +11,7 @@ import {
   ViewStyle,
   TextStyle
 } from 'react-native';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -70,6 +71,7 @@ export function DatePickerModal({
   allowClear = true,
   onClear
 }: DatePickerModalProps) {
+  const styles = useThemedStyles(baseStyles);
   const initialDate = useMemo(() => parseISODate(value) || new Date(), [value]);
   
   const [viewYear, setViewYear] = useState<number>(initialDate.getFullYear());
@@ -326,6 +328,8 @@ export function DatePickerInput({
   inputStyle,
   compact = false
 }: DatePickerInputProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [modalVisible, setModalVisible] = useState(false);
   const [textValue, setTextValue] = useState(value || '');
 
@@ -366,7 +370,7 @@ export function DatePickerInput({
           onChangeText={handleTextChange}
           onBlur={handleBlur}
           placeholder={placeholder}
-          placeholderTextColor="#94a3b8"
+          placeholderTextColor={theme.placeholder}
           editable={!disabled}
           maxLength={10}
         />
@@ -424,6 +428,8 @@ export function CellDatePicker({
   placeholder = 'YYYY-MM-DD',
   autoFocus = true
 }: CellDatePickerProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [modalVisible, setModalVisible] = useState(false);
 
   const handleSelect = (dateStr: string) => {
@@ -438,7 +444,7 @@ export function CellDatePicker({
         onChangeText={onChange}
         onSubmitEditing={onSave}
         placeholder={placeholder}
-        placeholderTextColor="#94a3b8"
+        placeholderTextColor={theme.placeholder}
         autoFocus={autoFocus}
         selectTextOnFocus
       />
@@ -463,7 +469,7 @@ export function CellDatePicker({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   // Input Component Styles
   inputWrapper: {
     width: '100%',

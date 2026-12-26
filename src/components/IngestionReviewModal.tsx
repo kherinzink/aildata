@@ -18,6 +18,7 @@ import {
   IngestionCommitResult,
   commitCuratedBatch,
 } from '../services/dataService';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface IngestionReviewModalProps {
   visible: boolean;
@@ -65,6 +66,8 @@ export function IngestionReviewModal({
   onClose,
   onCommitSuccess,
 }: IngestionReviewModalProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const { width } = useWindowDimensions();
   const isCompact = width < 760;
 
@@ -304,17 +307,17 @@ export function IngestionReviewModal({
   const getBadgeStyle = (matchType: string) => {
     switch (matchType) {
       case 'EXACT_DUPLICATE':
-        return { bg: '#d0f3f8', text: '#1c576d', label: '🔵 Exact Duplicate Stay' };
+        return { bg: theme.accentSoft, text: theme.primaryText, label: '🔵 Exact Duplicate Stay' };
       case 'STAY_UPDATE':
-        return { bg: '#fef3c7', text: '#92400e', label: '🟡 Stay Update / Enriched Data' };
+        return { bg: theme.warningBg, text: theme.warningText, label: '🟡 Stay Update / Enriched Data' };
       case 'REPEAT_BOOKING':
-        return { bg: '#ede9fe', text: '#5b21b6', label: '🟣 Repeat Booking (New Stay)' };
+        return { bg: theme.purpleBg, text: theme.purpleText, label: '🟣 Repeat Booking (New Stay)' };
       case 'AMBIGUOUS_MATCH':
-        return { bg: '#ffedd5', text: '#9a3412', label: '🟠 Name & Country Match (Ambiguous)' };
+        return { bg: theme.warningBgStrong, text: theme.warningText, label: '🟠 Name & Country Match (Ambiguous)' };
       case 'KEY_CONFLICT':
-        return { bg: '#fee2e2', text: '#991b1b', label: '🔴 High Conflict (Identity / Age Mismatch)' };
+        return { bg: theme.dangerBgStrong, text: theme.dangerText, label: '🔴 High Conflict (Identity / Age Mismatch)' };
       default:
-        return { bg: '#f1f5f9', text: '#334155', label: matchType };
+        return { bg: theme.surfaceElevated, text: theme.textSecondary, label: matchType };
     }
   };
 
@@ -415,7 +418,7 @@ export function IngestionReviewModal({
                 >
                   <View style={styles.cardHeader}>
                     <Text style={styles.choiceIcon}>🗄️</Text>
-                    <Text style={[styles.choiceCardTitle, { color: '#1c576d' }]}>KEEP DATABASE</Text>
+                    <Text style={[styles.choiceCardTitle, { color: theme.primaryText }]}>KEEP DATABASE</Text>
                   </View>
                   <Text style={styles.choiceCardSubtitle}>(Discard Incoming Spreadsheet Row)</Text>
                   <Text style={styles.choiceCardDesc}>
@@ -444,7 +447,7 @@ export function IngestionReviewModal({
                 >
                   <View style={styles.cardHeader}>
                     <Text style={styles.choiceIcon}>📊</Text>
-                    <Text style={[styles.choiceCardTitle, { color: '#065f46' }]}>
+                    <Text style={[styles.choiceCardTitle, { color: theme.successText }]}>
                       {isRepeatBooking ? 'ADD REPEAT STAY' : 'UPDATE FROM SPREADSHEET'}
                     </Text>
                   </View>
@@ -485,7 +488,7 @@ export function IngestionReviewModal({
                 >
                   <View style={styles.cardHeader}>
                     <Text style={styles.choiceIcon}>👤➕</Text>
-                    <Text style={[styles.choiceCardTitle, { color: '#5b21b6' }]}>
+                    <Text style={[styles.choiceCardTitle, { color: theme.purpleText }]}>
                       CREATE AS SEPARATE PERSON
                     </Text>
                   </View>
@@ -709,7 +712,7 @@ export function IngestionReviewModal({
                                     ? 'Separate multiple with ;'
                                     : 'Enter override value (blank to clear)...'
                               }
-                              placeholderTextColor="#94a3b8"
+                              placeholderTextColor={theme.placeholder}
                               autoFocus
                             />
                             <View style={styles.overrideEditorBtns}>
@@ -876,13 +879,13 @@ export function IngestionReviewModal({
               <View style={[styles.tallyBox, isCompact && styles.tallyBoxCompact]}>
                 <Text style={styles.tallyText}>
                   Decisions:{' '}
-                  <Text style={{ color: '#059669', fontWeight: 'bold' }}>{tally.merge} Update/Merge</Text> •{' '}
-                  <Text style={{ color: '#1c576d', fontWeight: 'bold' }}>{tally.skip} Keep DB</Text> •{' '}
-                  <Text style={{ color: '#7c3aed', fontWeight: 'bold' }}>{tally.create_new} Split New</Text>
+                  <Text style={{ color: theme.successText, fontWeight: 'bold' }}>{tally.merge} Update/Merge</Text> •{' '}
+                  <Text style={{ color: theme.primaryText, fontWeight: 'bold' }}>{tally.skip} Keep DB</Text> •{' '}
+                  <Text style={{ color: theme.purpleText, fontWeight: 'bold' }}>{tally.create_new} Split New</Text>
                   {tally.overriddenFields > 0 && (
                     <>
                       {' '}•{' '}
-                      <Text style={{ color: '#b45309', fontWeight: 'bold' }}>
+                      <Text style={{ color: theme.warningText, fontWeight: 'bold' }}>
                         ✏️ {tally.overriddenFields} Manual Override{tally.overriddenFields === 1 ? '' : 's'} ({tally.overriddenRecords} rec)
                       </Text>
                     </>
@@ -914,7 +917,7 @@ export function IngestionReviewModal({
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
     backgroundColor: '#0f172a',

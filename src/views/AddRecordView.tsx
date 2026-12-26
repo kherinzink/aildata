@@ -25,6 +25,7 @@ import {
 } from '../services/dataService';
 import { DatePickerInput, getTodayISO, parseISODate } from '../components/DatePicker';
 import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface AddRecordViewProps {
   onRecordSaved: (navigateToGrid: boolean) => void;
@@ -67,6 +68,8 @@ function SuggestionField({
   helperText?: string;
   error?: string;
 }) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [focused, setFocused] = useState(false);
 
   const filtered = useMemo(() => {
@@ -84,7 +87,7 @@ function SuggestionField({
       <TextInput
         style={[styles.input, error ? styles.inputError : null]}
         placeholder={placeholder}
-        placeholderTextColor="#94a3b8"
+        placeholderTextColor={theme.placeholder}
         value={value}
         onChangeText={onChangeText}
         onFocus={() => setFocused(true)}
@@ -116,6 +119,8 @@ function SuggestionField({
 }
 
 export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const { width } = useWindowDimensions();
   const isDesktop = width >= 900;
   const isCompactPhone = width < 600;
@@ -588,7 +593,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                   <TextInput
                     style={[styles.input, fieldErrors.name ? styles.inputError : null]}
                     placeholder="e.g. DOE, JOHN or JOHN DOE"
-                    placeholderTextColor="#94a3b8"
+                    placeholderTextColor={theme.placeholder}
                     value={name}
                     onChangeText={t => {
                       setName(t);
@@ -605,7 +610,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                     <TextInput
                       style={styles.input}
                       placeholder="e.g. 123456"
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={jacketNumber}
                       onChangeText={setJacketNumber}
                     />
@@ -615,7 +620,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                     <TextInput
                       style={styles.input}
                       placeholder="e.g. 262189018"
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={iceCaseNumber}
                       onChangeText={setIceCaseNumber}
                       keyboardType="numbers-and-punctuation"
@@ -637,7 +642,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                     <TextInput
                       style={[styles.input, fieldErrors.age ? styles.inputError : null]}
                       placeholder="e.g. 32"
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={age}
                       onChangeText={t => {
                         setAge(t.replace(/[^\d]/g, ''));
@@ -675,7 +680,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                   <TextInput
                     style={styles.input}
                     placeholder="e.g. Hispanic, Black, White"
-                    placeholderTextColor="#94a3b8"
+                    placeholderTextColor={theme.placeholder}
                     value={race}
                     onChangeText={setRace}
                   />
@@ -775,7 +780,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                           <TextInput
                             style={styles.input}
                             placeholder="Active penpal name (counts toward active penpal stats)"
-                            placeholderTextColor="#94a3b8"
+                            placeholderTextColor={theme.placeholder}
                             value={penpal}
                             onChangeText={setPenpal}
                           />
@@ -790,7 +795,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                       <TextInput
                         style={styles.input}
                         placeholder="Prior facility note or former penpal (separate from active stats)"
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={locNote}
                         onChangeText={setLocNote}
                       />
@@ -888,7 +893,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                     <TextInput
                       style={styles.input}
                       placeholder="e.g. Pod B-12"
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={cell}
                       onChangeText={setCell}
                     />
@@ -898,7 +903,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                     <TextInput
                       style={[styles.input, fieldErrors.daysPrior ? styles.inputError : null]}
                       placeholder="e.g. 14"
-                      placeholderTextColor="#94a3b8"
+                      placeholderTextColor={theme.placeholder}
                       value={daysPrior}
                       onChangeText={t => {
                         setDaysPrior(t.replace(/[^\d]/g, ''));
@@ -969,7 +974,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                         <TextInput
                           style={[styles.input, styles.chargeTextInput]}
                           placeholder="Type a charge and tap Add (or separate with ;)"
-                          placeholderTextColor="#94a3b8"
+                          placeholderTextColor={theme.placeholder}
                           value={chargeInput}
                           onChangeText={setChargeInput}
                           onSubmitEditing={addChargesFromInput}
@@ -1043,7 +1048,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                       <TextInput
                         style={[styles.input, styles.multilineInput]}
                         placeholder="Habeas petition notes, ongoing legal remarks, or filing URL..."
-                        placeholderTextColor="#94a3b8"
+                        placeholderTextColor={theme.placeholder}
                         value={habeasNotes}
                         onChangeText={setHabeasNotes}
                         multiline
@@ -1092,7 +1097,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                   disabled={submitting}
                 >
                   {submitting ? (
-                    <ActivityIndicator size="small" color="#1c576d" />
+                    <ActivityIndicator size="small" color={theme.primaryText} />
                   ) : (
                     <Text style={styles.secondarySaveBtnText}>Save & Add Another</Text>
                   )}
@@ -1224,7 +1229,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: '#f2fafb',

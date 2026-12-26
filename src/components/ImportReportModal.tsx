@@ -19,6 +19,8 @@ import {
   getAdminImportReport,
   exportAdminImportReportCsv,
 } from '../services/dataService';
+import { ThemeColors } from '../theme/colors';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface ImportReportModalProps {
   visible: boolean;
@@ -29,26 +31,26 @@ interface ImportReportModalProps {
 
 const PAGE_SIZE = 50;
 
-function getOutcomeBadge(outcome: string): { bg: string; text: string; border: string; label: string } {
+function getOutcomeBadge(outcome: string, theme: ThemeColors): { bg: string; text: string; border: string; label: string } {
   switch (outcome) {
     case 'INTRA_BATCH_MERGED_STAY':
-      return { bg: '#fee2e2', text: '#991b1b', border: '#fca5a5', label: 'Same-File Merged Stay' };
+      return { bg: theme.dangerBgStrong, text: theme.dangerText, border: theme.dangerBorder, label: 'Same-File Merged Stay' };
     case 'INTRA_BATCH_REPEAT_STAY':
-      return { bg: '#ffedd5', text: '#9a3412', border: '#fdba74', label: 'Same-File Repeat Stay' };
+      return { bg: theme.warningBgStrong, text: theme.warningText, border: theme.warningBorder, label: 'Same-File Repeat Stay' };
     case 'CURATED_MERGED_STAY':
-      return { bg: '#fef3c7', text: '#92400e', border: '#fcd34d', label: 'DB Merged Stay' };
+      return { bg: theme.warningBg, text: theme.warningText, border: theme.warningBorder, label: 'DB Merged Stay' };
     case 'CURATED_REPEAT_STAY':
-      return { bg: '#ede9fe', text: '#5b21b6', border: '#c4b5fd', label: 'DB Repeat Stay' };
+      return { bg: theme.purpleBg, text: theme.purpleText, border: theme.purpleBorder, label: 'DB Repeat Stay' };
     case 'CURATED_CREATED_NEW':
-      return { bg: '#d0f3f8', text: '#1c576d', border: '#b4edf4', label: 'Split / Created New' };
+      return { bg: theme.accentSoft, text: theme.primaryText, border: theme.accentBorder, label: 'Split / Created New' };
     case 'CLEAN_INSERTED':
-      return { bg: '#dcfce7', text: '#166534', border: '#86efac', label: 'Clean Inserted' };
+      return { bg: theme.successBgStrong, text: theme.successText, border: theme.successBorder, label: 'Clean Inserted' };
     case 'SKIPPED':
-      return { bg: '#f1f5f9', text: '#475569', border: '#cbd5e1', label: 'Skipped' };
+      return { bg: theme.surfaceElevated, text: theme.textSecondary, border: theme.borderMuted, label: 'Skipped' };
     case 'BATCH_INSERTED':
-      return { bg: '#e6f8fa', text: '#1c576d', border: '#b4edf4', label: 'Batch Inserted' };
+      return { bg: theme.accentTint, text: theme.primaryText, border: theme.accentBorder, label: 'Batch Inserted' };
     default:
-      return { bg: '#f2fafb', text: '#64748b', border: '#cbd5e1', label: 'Legacy (No Report)' };
+      return { bg: theme.canvas, text: theme.textMuted, border: theme.borderMuted, label: 'Legacy (No Report)' };
   }
 }
 
@@ -73,6 +75,8 @@ function formatSnapshotSummary(snap?: ImportReportSnapshot | null): string {
 }
 
 export function ImportReportModal({ visible, category, initialRunId, onClose }: ImportReportModalProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [data, setData] = useState<ImportReportResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -303,7 +307,7 @@ export function ImportReportModal({ visible, category, initialRunId, onClose }: 
             <TextInput
               style={styles.searchInput}
               placeholder="Search name, ICE A#, jacket #, detainee ID, or match reason..."
-              placeholderTextColor="#94a3b8"
+              placeholderTextColor={theme.placeholder}
               value={searchDraft}
               onChangeText={setSearchDraft}
               onSubmitEditing={handleApplySearch}
@@ -328,7 +332,7 @@ export function ImportReportModal({ visible, category, initialRunId, onClose }: 
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
             {loading && !data ? (
               <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#1c576d" />
+                <ActivityIndicator size="large" color={theme.primaryText} />
                 <Text style={styles.centerText}>Loading import report...</Text>
               </View>
             ) : !data || data.rows.length === 0 ? (
@@ -338,7 +342,7 @@ export function ImportReportModal({ visible, category, initialRunId, onClose }: 
               </View>
             ) : (
               data.rows.map((row: ImportReportRow) => {
-                const badge = getOutcomeBadge(row.outcome);
+                const badge = getOutcomeBadge(row.outcome, theme);
                 const inc = row.report?.incoming || null;
                 const ex = row.report?.existing || null;
                 const changes = row.report?.fieldChanges || [];
@@ -359,8 +363,8 @@ export function ImportReportModal({ visible, category, initialRunId, onClose }: 
                           </View>
                         )}
                         {row.report?.decision?.hadManualOverrides && (
-                          <View style={[styles.metaChip, { backgroundColor: '#fef3c7', borderColor: '#fcd34d' }]}>
-                            <Text style={[styles.metaChipText, { color: '#92400e' }]}>Manual Override</Text>
+                          <View style={[styles.metaChip, { backgroundColor: theme.warningBg, borderColor: theme.warningBorder }]}>
+                            <Text style={[styles.metaChipText, { color: theme.warningText }]}>Manual Override</Text>
                           </View>
                         )}
                       </View>
@@ -419,9 +423,9 @@ export function ImportReportModal({ visible, category, initialRunId, onClose }: 
                         {changes.map((c, cIdx) => (
                           <Text key={`${row.id}_chg_${cIdx}`} style={styles.changeItem}>
                             • <Text style={{ fontWeight: '700' }}>{c.field}</Text>:{' '}
-                            <Text style={{ color: '#64748b' }}>{c.before ?? '(empty)'}</Text>
+                            <Text style={{ color: theme.textMuted }}>{c.before ?? '(empty)'}</Text>
                             {' → '}
-                            <Text style={{ color: '#0f172a', fontWeight: '600' }}>{c.after ?? '(empty)'}</Text>
+                            <Text style={{ color: theme.textPrimary, fontWeight: '600' }}>{c.after ?? '(empty)'}</Text>
                           </Text>
                         ))}
                       </View>
@@ -470,7 +474,7 @@ export function ImportReportModal({ visible, category, initialRunId, onClose }: 
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   overlay: {
     flex: 1,
     backgroundColor: 'rgba(15, 23, 42, 0.6)',

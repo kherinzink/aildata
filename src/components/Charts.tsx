@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, StyleSheet, Dimensions, Platform } from 'react-native';
 import Svg, { Rect, Line, Circle, Path, Text as SvgText, G, Defs, LinearGradient, Stop } from 'react-native-svg';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 // ============================================================================
 // 1. Bar Chart (Vertical)
@@ -18,7 +19,12 @@ interface BarChartProps {
   valueSuffix?: string;
 }
 
-export function BarChart({ data, height = 180, barColor = '#1c576d', valueSuffix = '' }: BarChartProps) {
+export function BarChart({ data, height = 180, barColor, valueSuffix = '' }: BarChartProps) {
+  const { theme, isDark } = useTheme();
+  const styles = useThemedStyles(baseStyles);
+  const resolvedBarColor =
+    barColor && !(isDark && barColor.toLowerCase() === '#1c576d') ? barColor : theme.chartPalette[0];
+
   if (!data || data.length === 0) {
     return (
       <View style={[styles.emptyContainer, { height }]}>
@@ -36,13 +42,16 @@ export function BarChart({ data, height = 180, barColor = '#1c576d', valueSuffix
     <View style={styles.chartWrapper}>
       <Svg width="100%" height={height} viewBox={`0 0 ${svgWidth} ${height}`}>
         {/* Baseline grid */}
-        <Line x1="10" y1={chartHeight} x2={svgWidth - 10} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
+        <Line x1="10" y1={chartHeight} x2={svgWidth - 10} y2={chartHeight} stroke={theme.chartAxis} strokeWidth="1" />
         
         {data.map((item, index) => {
           const x = 20 + index * ((svgWidth - 40) / data.length);
           const barH = (item.value / maxValue) * (chartHeight - 30);
           const y = chartHeight - barH;
-          const color = item.color || barColor;
+          const color =
+            item.color && !(isDark && item.color.toLowerCase() === '#1c576d')
+              ? item.color
+              : resolvedBarColor;
 
           return (
             <G key={`bar-${index}`}>
@@ -50,7 +59,7 @@ export function BarChart({ data, height = 180, barColor = '#1c576d', valueSuffix
               <SvgText
                 x={x + barWidth / 2}
                 y={Math.max(14, y - 6)}
-                fill="#475569"
+                fill={theme.chartValue}
                 fontSize="11"
                 fontWeight="700"
                 textAnchor="middle"
@@ -72,7 +81,7 @@ export function BarChart({ data, height = 180, barColor = '#1c576d', valueSuffix
               <SvgText
                 x={x + barWidth / 2}
                 y={height - 10}
-                fill="#64748b"
+                fill={theme.chartLabel}
                 fontSize="11"
                 fontWeight="600"
                 textAnchor="middle"
@@ -106,10 +115,15 @@ interface LineChartProps {
 export function LineChart({
   data,
   height = 190,
-  strokeColor = '#1c576d',
+  strokeColor,
   valuePrefix = '',
   valueSuffix = '/day'
 }: LineChartProps) {
+  const { theme, isDark } = useTheme();
+  const styles = useThemedStyles(baseStyles);
+  const resolvedStroke =
+    strokeColor && !(isDark && strokeColor.toLowerCase() === '#1c576d') ? strokeColor : theme.chartPalette[0];
+
   if (!data || data.length === 0) {
     return (
       <View style={[styles.emptyContainer, { height }]}>
@@ -139,31 +153,31 @@ export function LineChart({
       <Svg width="100%" height={height} viewBox={`0 0 ${svgWidth} ${height}`}>
         <Defs>
           <LinearGradient id="lineGrad" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0%" stopColor="#b4edf4" stopOpacity="0.65" />
-            <Stop offset="100%" stopColor="#b4edf4" stopOpacity="0.05" />
+            <Stop offset="0%" stopColor={isDark ? '#52c4d6' : '#b4edf4'} stopOpacity={isDark ? '0.35' : '0.65'} />
+            <Stop offset="100%" stopColor={isDark ? '#52c4d6' : '#b4edf4'} stopOpacity="0.03" />
           </LinearGradient>
         </Defs>
 
         {/* Horizontal gridlines */}
-        <Line x1={paddingX} y1={chartHeight} x2={svgWidth - paddingX} y2={chartHeight} stroke="#cbd5e1" strokeWidth="1" />
-        <Line x1={paddingX} y1={chartHeight / 2} x2={svgWidth - paddingX} y2={chartHeight / 2} stroke="#f1f5f9" strokeDasharray="4,4" strokeWidth="1" />
+        <Line x1={paddingX} y1={chartHeight} x2={svgWidth - paddingX} y2={chartHeight} stroke={theme.chartAxis} strokeWidth="1" />
+        <Line x1={paddingX} y1={chartHeight / 2} x2={svgWidth - paddingX} y2={chartHeight / 2} stroke={theme.chartGrid} strokeDasharray="4,4" strokeWidth="1" />
 
         {/* Shaded Area Under Line */}
         <Path d={areaD} fill="url(#lineGrad)" />
 
         {/* Trend Line */}
-        <Path d={pathD} fill="none" stroke={strokeColor} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        <Path d={pathD} fill="none" stroke={resolvedStroke} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
 
         {/* Data points & labels */}
         {points.map((p, i) => (
           <G key={`point-${i}`}>
-            <Circle cx={p.x} cy={p.y} r="5" fill="#ffffff" stroke={strokeColor} strokeWidth="2.5" />
+            <Circle cx={p.x} cy={p.y} r="5" fill={theme.surface} stroke={resolvedStroke} strokeWidth="2.5" />
             
             {/* Value Callout on top */}
             <SvgText
               x={p.x}
               y={Math.max(12, p.y - 10)}
-              fill="#0f172a"
+              fill={theme.chartValue}
               fontSize="10"
               fontWeight="700"
               textAnchor="middle"
@@ -175,7 +189,7 @@ export function LineChart({
             <SvgText
               x={p.x}
               y={height - 8}
-              fill="#64748b"
+              fill={theme.chartLabel}
               fontSize="10"
               fontWeight="600"
               textAnchor="middle"
@@ -214,6 +228,9 @@ export function DonutChart({
   centerTitle,
   centerSubtitle = 'TOTAL'
 }: DonutChartProps) {
+  const { theme, isDark } = useTheme();
+  const styles = useThemedStyles(baseStyles);
+
   if (!data || data.length === 0) {
     return (
       <View style={[styles.emptyContainer, { height: size }]}>
@@ -235,7 +252,9 @@ export function DonutChart({
     const strokeDasharray = `${circumference * percent} ${circumference * (1 - percent)}`;
     const strokeDashoffset = -circumference * accumulatedPercent;
     accumulatedPercent += percent;
-    const color = item.color || DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length];
+    const paletteColor = theme.chartPalette[idx % theme.chartPalette.length];
+    const color =
+      item.color && !(isDark && item.color.toLowerCase() === '#1c576d') ? item.color : paletteColor;
 
     return {
       ...item,
@@ -300,6 +319,9 @@ interface HorizontalGaugeProps {
 }
 
 export function HorizontalBarGauge({ data }: HorizontalGaugeProps) {
+  const { theme, isDark } = useTheme();
+  const styles = useThemedStyles(baseStyles);
+
   if (!data || data.length === 0) {
     return <Text style={styles.emptyText}>No distribution data</Text>;
   }
@@ -309,7 +331,9 @@ export function HorizontalBarGauge({ data }: HorizontalGaugeProps) {
   return (
     <View style={styles.gaugeContainer}>
       {data.map((item, idx) => {
-        const color = item.color || DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length];
+        const paletteColor = theme.chartPalette[idx % theme.chartPalette.length];
+        const color =
+          item.color && !(isDark && item.color.toLowerCase() === '#1c576d') ? item.color : paletteColor;
         const barWidthPercent = `${Math.max(5, (item.count / maxCount) * 100)}%`;
 
         return (
@@ -331,7 +355,7 @@ export function HorizontalBarGauge({ data }: HorizontalGaugeProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   chartWrapper: {
     width: '100%',
     alignItems: 'center',

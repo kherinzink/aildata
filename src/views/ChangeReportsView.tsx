@@ -23,6 +23,7 @@ import {
   DetaineeDetailRecord,
 } from '../components/DetaineeDetailModal';
 import { THEME } from '../theme/colors';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface ChangeReportsViewProps {
   refreshKey?: number;
@@ -78,6 +79,8 @@ function formatDateTime(val?: string | null): string {
 }
 
 export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeReportsViewProps) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [statusFilter, setStatusFilter] = useState<ChangeReportStatus | 'all'>('pending');
   const [fieldFilter, setFieldFilter] = useState<ChangeReportField | 'all'>('all');
   const [searchInput, setSearchInput] = useState<string>('');
@@ -252,21 +255,21 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
 
       {/* KPI Row */}
       <View style={styles.kpiRow}>
-        <View style={[styles.kpiCard, { borderColor: '#fcd34d', backgroundColor: '#fffbeb' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.warningBorder, backgroundColor: theme.warningBg }]}>
           <Text style={styles.kpiLabel}>Pending Review</Text>
-          <Text style={[styles.kpiValue, { color: '#b45309' }]}>{counts.pending}</Text>
+          <Text style={[styles.kpiValue, { color: theme.warningText }]}>{counts.pending}</Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.successBorder, backgroundColor: theme.successBg }]}>
           <Text style={styles.kpiLabel}>Approved &amp; Applied</Text>
-          <Text style={[styles.kpiValue, { color: '#15803d' }]}>{counts.approved}</Text>
+          <Text style={[styles.kpiValue, { color: theme.successText }]}>{counts.approved}</Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: '#fecaca', backgroundColor: '#fef2f2' }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.dangerBorder, backgroundColor: theme.dangerBg }]}>
           <Text style={styles.kpiLabel}>Rejected</Text>
-          <Text style={[styles.kpiValue, { color: '#b91c1c' }]}>{counts.rejected}</Text>
+          <Text style={[styles.kpiValue, { color: theme.dangerText }]}>{counts.rejected}</Text>
         </View>
-        <View style={[styles.kpiCard, { borderColor: THEME.accentBorder, backgroundColor: THEME.accentTint }]}>
+        <View style={[styles.kpiCard, { borderColor: theme.accentBorder, backgroundColor: theme.accentTint }]}>
           <Text style={styles.kpiLabel}>Total Reports</Text>
-          <Text style={[styles.kpiValue, { color: THEME.primary }]}>{counts.total}</Text>
+          <Text style={[styles.kpiValue, { color: theme.primaryText }]}>{counts.total}</Text>
         </View>
       </View>
 
@@ -325,7 +328,7 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
         <TextInput
           style={styles.searchInput}
           placeholder="Search by detainee name, jacket #, reported value, or submitter..."
-          placeholderTextColor="#94a3b8"
+          placeholderTextColor={theme.placeholder}
           value={searchInput}
           onChangeText={setSearchInput}
         />
@@ -348,7 +351,7 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
 
       {loading ? (
         <View style={styles.centered}>
-          <ActivityIndicator size="large" color={THEME.primary} />
+          <ActivityIndicator size="large" color={theme.primaryText} />
           <Text style={styles.mutedText}>Loading change reports...</Text>
         </View>
       ) : reports.length === 0 ? (
@@ -508,7 +511,7 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
                             setAppliedDrafts(prev => ({ ...prev, [report.id]: val }))
                           }
                           placeholder={meta.placeholder}
-                          placeholderTextColor="#94a3b8"
+                          placeholderTextColor={theme.placeholder}
                           maxLength={200}
                         />
                       </View>
@@ -521,7 +524,7 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
                             setReviewNoteDrafts(prev => ({ ...prev, [report.id]: val }))
                           }
                           placeholder="e.g., Verified via EOIR hotline / Already updated..."
-                          placeholderTextColor="#94a3b8"
+                          placeholderTextColor={theme.placeholder}
                           maxLength={1000}
                         />
                       </View>
@@ -605,7 +608,7 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: { flex: 1, backgroundColor: THEME.canvas },
   content: { padding: 16, maxWidth: 1120, width: '100%', alignSelf: 'center', gap: 14 },
   headerCard: {

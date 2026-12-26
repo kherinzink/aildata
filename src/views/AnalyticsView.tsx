@@ -28,6 +28,7 @@ import {
   queryAnalyticsCompare,
   getDetaineeDetail
 } from '../services/dataService';
+import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 import { DatePickerInput } from '../components/DatePicker';
 import { LineChart } from '../components/Charts';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
@@ -93,6 +94,8 @@ function SelectDropdown({
   onChange: (val: string) => void;
   placeholder?: string;
 }) {
+  const { theme } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   if (Platform.OS === 'web') {
     return (
       <View style={styles.filterField}>
@@ -103,12 +106,12 @@ function SelectDropdown({
           style={{
             height: 34,
             borderRadius: 6,
-            border: '1px solid #cbd5e1',
-            backgroundColor: '#ffffff',
+            border: `1px solid ${theme.borderMuted}`,
+            backgroundColor: theme.inputBg,
             paddingLeft: 8,
             paddingRight: 8,
             fontSize: 12,
-            color: '#1e293b',
+            color: theme.textPrimary,
             outline: 'none',
             width: '100%'
           }}
@@ -144,6 +147,8 @@ function SelectDropdown({
 }
 
 export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
+  const { theme, isDark } = useTheme();
+  const styles = useThemedStyles(baseStyles);
   const [options, setOptions] = useState<AnalyticsOptions | null>(null);
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -462,7 +467,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
             Filter and slice detention records by cross-tabulations, stay durations, transfer flows, and legal outcomes. Click any metric to drill down.
           </Text>
         </View>
-        {loading && <ActivityIndicator size="small" color="#1c576d" />}
+        {loading && <ActivityIndicator size="small" color={theme.primaryText} />}
       </View>
 
       {/* Global Cohort Filter Bar */}
@@ -644,7 +649,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
           </TouchableOpacity>
           <View style={styles.kpiCard}>
             <Text style={styles.kpiLabel}>Median Stay (GCJ)</Text>
-            <Text style={[styles.kpiValue, { color: '#1c576d' }]}>
+            <Text style={[styles.kpiValue, { color: theme.primaryText }]}>
               {summary.lengthOfStay.daysInGcj.count > 0 ? `${summary.lengthOfStay.daysInGcj.median}d` : '—'}
             </Text>
             <Text style={styles.kpiSub}>Mean {summary.lengthOfStay.daysInGcj.mean}d • P90 {summary.lengthOfStay.daysInGcj.p90}d</Text>
@@ -654,7 +659,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
             onPress={() => openDrilldown('Uncharged Detainees', { chargedStatus: 'uncharged' })}
           >
             <Text style={styles.kpiLabel}>Uncharged Share</Text>
-            <Text style={[styles.kpiValue, { color: '#b45309' }]}>
+            <Text style={[styles.kpiValue, { color: theme.warningText }]}>
               {summary.legalAndCharges.chargedSplit.unchargedPct}%
             </Text>
             <Text style={styles.kpiSub}>
@@ -666,7 +671,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
             onPress={() => openDrilldown('Cases with Habeas Notes', { habeasStatus: 'yes' })}
           >
             <Text style={styles.kpiLabel}>With Habeas Notes</Text>
-            <Text style={[styles.kpiValue, { color: '#7c3aed' }]}>
+            <Text style={[styles.kpiValue, { color: theme.purpleText }]}>
               {summary.cohort.habeasCount.toLocaleString()}
             </Text>
             <Text style={styles.kpiSub}>
@@ -700,7 +705,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
 
       {!summary && loading ? (
         <View style={styles.loadingCard}>
-          <ActivityIndicator size="large" color="#1c576d" />
+          <ActivityIndicator size="large" color={theme.primaryText} />
           <Text style={styles.loadingText}>Computing relational analytics...</Text>
         </View>
       ) : summary && (
@@ -817,8 +822,8 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                             const val = summary.pivot.cells[rLabel]?.[cLabel] || 0;
                             const pct = rTotal > 0 ? ((val / rTotal) * 100).toFixed(1) : '0.0';
                             const intensity = val > 0 ? Math.min(0.85, 0.1 + (val / maxPivotCell) * 0.75) : 0;
-                            const bg = val > 0 ? `rgba(220, 38, 38, ${intensity.toFixed(2)})` : '#ffffff';
-                            const textColor = intensity > 0.45 ? '#ffffff' : (val > 0 ? '#7f1d1d' : '#94a3b8');
+                            const bg = val > 0 ? `rgba(220, 38, 38, ${intensity.toFixed(2)})` : theme.surface;
+                            const textColor = intensity > 0.45 ? '#ffffff' : (val > 0 ? (isDark ? '#fecaca' : '#7f1d1d') : theme.textSubtle);
                             return (
                               <TouchableOpacity
                                 key={cLabel}
@@ -889,7 +894,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 {[
                   { title: 'Days in GCJ', stats: summary.lengthOfStay.daysInGcj, accent: '#dc2626' },
                   { title: 'Days Prior Facility', stats: summary.lengthOfStay.daysPriorFacility, accent: '#d97706' },
-                  { title: 'Total Combined Stay', stats: summary.lengthOfStay.totalCombinedDays, accent: '#1c576d' },
+                  { title: 'Total Combined Stay', stats: summary.lengthOfStay.totalCombinedDays, accent: theme.chartPalette[0] },
                   { title: 'Post-Decision Wait (to Depart)', stats: summary.lengthOfStay.decisionWaitDays, accent: '#7c3aed' }
                 ].map(item => (
                   <View key={item.title} style={[styles.percentileCard, { borderTopColor: item.accent }]}>
@@ -936,7 +941,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                               styles.barFill,
                               {
                                 width: `${barWidthPct}%` as any,
-                                backgroundColor: b.label === '180d+' ? '#991b1b' : b.label === '91–180d' ? '#dc2626' : '#1c576d'
+                                backgroundColor: b.label === '180d+' ? '#991b1b' : b.label === '91–180d' ? '#dc2626' : theme.chartPalette[0]
                               }
                             ]}
                           />
@@ -959,7 +964,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     <TouchableOpacity
                       key={`chg_${row.label}`}
                       disabled={row.count === 0}
-                      style={[styles.miniTableRow, { backgroundColor: '#f2fafb' }]}
+                      style={[styles.miniTableRow, { backgroundColor: theme.surfaceSubtle }]}
                       onPress={() =>
                         openDrilldown(`Length of Stay: ${row.label}`, {
                           chargedStatus: row.label === 'Charged' ? 'charged' : 'uncharged'
@@ -1065,7 +1070,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                         }
                       >
                         <Text style={[styles.listRowTitle, { flex: 1, paddingRight: 8 }]} numberOfLines={2}>
-                          {pair.from} <Text style={{ color: '#1c576d' }}>→</Text> {pair.to}
+                          {pair.from} <Text style={{ color: theme.primaryText }}>→</Text> {pair.to}
                         </Text>
                         <Text style={styles.listRowBadge}>{pair.count.toLocaleString()}</Text>
                       </TouchableOpacity>
@@ -1165,10 +1170,10 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   <Text style={[styles.subCardTitle, { marginTop: 6 }]}>📜 Habeas Notes Comparison</Text>
                   <View style={styles.habeasCompareRow}>
                     <TouchableOpacity
-                      style={[styles.habeasBox, { borderColor: '#c4b5fd', backgroundColor: '#f5f3ff' }]}
+                      style={[styles.habeasBox, { borderColor: theme.purpleBorder, backgroundColor: theme.purpleBg }]}
                       onPress={() => openDrilldown('With Habeas Notes', { habeasStatus: 'yes' })}
                     >
-                      <Text style={[styles.habeasBoxTitle, { color: '#6d28d9' }]}>With Habeas Notes</Text>
+                      <Text style={[styles.habeasBoxTitle, { color: theme.purpleText }]}>With Habeas Notes</Text>
                       <Text style={styles.habeasBoxBig}>
                         {summary.legalAndCharges.habeasImpact.withHabeas.count.toLocaleString()}
                         <Text style={styles.habeasBoxPct}> ({summary.legalAndCharges.habeasImpact.withHabeas.percentage}%)</Text>
@@ -1182,10 +1187,10 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     </TouchableOpacity>
 
                     <TouchableOpacity
-                      style={[styles.habeasBox, { borderColor: '#cbd5e1', backgroundColor: '#f2fafb' }]}
+                      style={[styles.habeasBox, { borderColor: theme.borderMuted, backgroundColor: theme.surfaceSubtle }]}
                       onPress={() => openDrilldown('Without Habeas Notes', { habeasStatus: 'no' })}
                     >
-                      <Text style={[styles.habeasBoxTitle, { color: '#334155' }]}>Without Habeas Notes</Text>
+                      <Text style={[styles.habeasBoxTitle, { color: theme.textSecondary }]}>Without Habeas Notes</Text>
                       <Text style={styles.habeasBoxBig}>
                         {summary.legalAndCharges.habeasImpact.withoutHabeas.count.toLocaleString()}
                         <Text style={styles.habeasBoxPct}> ({summary.legalAndCharges.habeasImpact.withoutHabeas.percentage}%)</Text>
@@ -1236,7 +1241,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     Active custody headcount over time (stitched with aggregate_rollups for purged historical windows), bookings vs. departures net flow, repeat bookings, and period comparisons.
                   </Text>
                 </View>
-                {tsLoading && <ActivityIndicator size="small" color="#1c576d" />}
+                {tsLoading && <ActivityIndicator size="small" color={theme.primaryText} />}
               </View>
 
               {/* Time-Series Controls */}
@@ -1312,7 +1317,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                       <Text style={styles.percentileMain}>{timeSeries.summary.peakCensus.toLocaleString()}</Text>
                       <Text style={styles.percentileCount}>Peak in {timeSeries.summary.peakBucketLabel} • Avg {timeSeries.summary.avgCensus}</Text>
                     </View>
-                    <View style={[styles.percentileCard, { borderTopColor: '#1c576d' }]}>
+                    <View style={[styles.percentileCard, { borderTopColor: theme.chartPalette[0] }]}>
                       <Text style={styles.percentileTitle}>Total Bookings (+In)</Text>
                       <Text style={styles.percentileMain}>{timeSeries.summary.totalBookings.toLocaleString()}</Text>
                       <Text style={styles.percentileCount}>{timeSeries.startDate} → {timeSeries.endDate}</Text>
@@ -1368,7 +1373,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                       <Text style={styles.subCardTitle}>🔄 Bookings vs. Departures (Net Flow by {tsGranularity})</Text>
                       <View style={styles.splitLegendRow}>
                         <View style={styles.legendDotRow}>
-                          <View style={[styles.legendDot, { backgroundColor: '#1c576d' }]} />
+                          <View style={[styles.legendDot, { backgroundColor: theme.chartPalette[0] }]} />
                           <Text style={styles.legendLabel}>Bookings (+In)</Text>
                         </View>
                         <View style={styles.legendDotRow}>
@@ -1397,7 +1402,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                                 style={{
                                   width: `${Math.max(pt.bookings > 0 ? 3 : 0, (pt.bookings / maxFlowBar) * 100)}%` as any,
                                   height: 6,
-                                  backgroundColor: '#1c576d',
+                                  backgroundColor: theme.chartPalette[0],
                                   borderRadius: 3
                                 }}
                               />
@@ -1448,7 +1453,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                           <Text
                             style={[
                               styles.tsColNum,
-                              { color: pt.netFlow > 0 ? '#b91c1c' : pt.netFlow < 0 ? '#15803d' : '#64748b' }
+                              { color: pt.netFlow > 0 ? theme.dangerText : pt.netFlow < 0 ? theme.successText : theme.textMuted }
                             ]}
                           >
                             {pt.netFlow > 0 ? `+${pt.netFlow}` : pt.netFlow}
@@ -1482,15 +1487,15 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     <Text style={styles.periodBoxTitle}>Period A (Baseline)</Text>
                     <View style={styles.dateRow}>
                       <DatePickerInput value={periodAStart} onChange={v => v && setPeriodAStart(v)} compact title="Period A Start" style={{ width: 130 }} />
-                      <Text style={{ alignSelf: 'center', color: '#64748b' }}>→</Text>
+                      <Text style={{ alignSelf: 'center', color: theme.textMuted }}>→</Text>
                       <DatePickerInput value={periodAEnd} onChange={v => v && setPeriodAEnd(v)} compact title="Period A End" style={{ width: 130 }} />
                     </View>
                   </View>
                   <View style={styles.periodBox}>
-                    <Text style={[styles.periodBoxTitle, { color: '#1c576d' }]}>Period B (Comparison)</Text>
+                    <Text style={[styles.periodBoxTitle, { color: theme.primaryText }]}>Period B (Comparison)</Text>
                     <View style={styles.dateRow}>
                       <DatePickerInput value={periodBStart} onChange={v => v && setPeriodBStart(v)} compact title="Period B Start" style={{ width: 130 }} />
-                      <Text style={{ alignSelf: 'center', color: '#64748b' }}>→</Text>
+                      <Text style={{ alignSelf: 'center', color: theme.textMuted }}>→</Text>
                       <DatePickerInput value={periodBEnd} onChange={v => v && setPeriodBEnd(v)} compact title="Period B End" style={{ width: 130 }} />
                     </View>
                   </View>
@@ -1576,7 +1581,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                         <Text
                           style={[
                             styles.miniColNum,
-                            { color: row.raw > 0 ? '#b91c1c' : row.raw < 0 ? '#15803d' : '#64748b' }
+                            { color: row.raw > 0 ? theme.dangerText : row.raw < 0 ? theme.successText : theme.textMuted }
                           ]}
                           numberOfLines={1}
                         >
@@ -1638,7 +1643,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
 
             {drilldownLoading ? (
               <View style={styles.modalLoading}>
-                <ActivityIndicator size="large" color="#1c576d" />
+                <ActivityIndicator size="large" color={theme.primaryText} />
               </View>
             ) : drilldownRows.length === 0 ? (
               <View style={styles.modalLoading}>
@@ -1743,7 +1748,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const baseStyles = StyleSheet.create({
   container: {
     padding: 20,
     backgroundColor: '#f2fafb',
