@@ -79,7 +79,7 @@ function fieldShortLabel(field: ChangeReportField): string {
 
 export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const [matchStatus, setMatchStatus] = useState<'active' | 'former' | 'all'>('active');
-  const [custodyFilter, setCustodyFilter] = useState<'all' | 'active' | 'released'>('all');
+  const [custodyFilter, setCustodyFilter] = useState<'all' | 'active' | 'released'>('active');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [matches, setMatches] = useState<DetaineeSummary[]>([]);
@@ -590,9 +590,9 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
           <View style={styles.pillRow}>
             {(
               [
-                { key: 'all', label: 'All Custody' },
                 { key: 'active', label: 'In Custody' },
                 { key: 'released', label: 'Left Facility' },
+                { key: 'all', label: 'All Custody' },
               ] as const
             ).map(opt => (
               <TouchableOpacity
@@ -645,9 +645,11 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         <View style={styles.emptyCard}>
           <Text style={styles.emptyTitle}>No matching detainees found</Text>
           <Text style={styles.emptySubtitle}>
-            {matchStatus === 'active' && custodyFilter === 'all'
+            {matchStatus === 'active' && counts.active === 0 && !debouncedSearch
               ? 'You do not currently have any penpal matches assigned. If you participate in penpal outreach, a Penpal Coordinator can assign matches to your account.'
-              : 'No detainees match the current filters.'}
+              : matchStatus === 'active' && custodyFilter === 'active' && counts.active > 0 && !debouncedSearch
+                ? 'None of your currently matched detainees are in custody. Switch to Left Facility or All Custody to view them.'
+                : 'No detainees match the current filters.'}
           </Text>
         </View>
       ) : (
