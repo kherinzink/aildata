@@ -33,7 +33,7 @@
   - Raw imports are stored as category snapshots in `dynamic_records`.
   - Normalized records belong to `detainees` -> `detentions` (FKs to `facilities`, `agencies`) -> `charges`, `legal_proceedings` (FK to `habeas`), `correspondence` (`penpal`, `penpal_user_id`, `loc_note`), `correspondence_notes`.
 - **Key Test & Utility Scripts (`scripts/`):**
-  - Test suites: `test_admin_entity_inspector.mjs`, `test_admin_suite.js`, `test_audit_pagination.js`, `test_datepicker_suite.js`, `test_deduplication_suite.js`, `test_inline_edit.js`, `test_penpal_roles.mjs`, `test_separated_deletions.js`, `test_stats_metrics.js`.
+  - Test suites: `test_admin_entity_inspector.mjs`, `test_admin_suite.js`, `test_audit_pagination.js`, `test_datepicker_suite.js`, `test_deduplication_suite.js`, `test_inline_edit.js`, `test_penpal_roles.mjs` (penpal RBAC plus change reports, support reports, note hiding, and `jacket_number` on `detentions`), `test_separated_deletions.js`, `test_stats_metrics.js`.
   - Data generators & parsers: `generate_10k_xlsx.js`, `generate_comparison_xlsx.js`, `generate_mini_duplicates_xlsx.js`, `parse_test1_ods.py`, `inspect_ods.py`, `migrate_to_relational.py`, `import_test1_to_sqlite.py`.
 
 ## 4. API Routing & RBAC Summary
