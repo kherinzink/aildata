@@ -108,7 +108,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
 
   // Commissary / IC Solutions / Goldpass / Other support reporting state
   const [activeMatchOptions, setActiveMatchOptions] = useState<DetaineeSummary[]>([]);
-  const [supportCardExpanded, setSupportCardExpanded] = useState<boolean>(true);
+  const [supportCardExpanded, setSupportCardExpanded] = useState<boolean>(false);
   const [supportDetaineeId, setSupportDetaineeId] = useState<string>('');
   const [supportProductType, setSupportProductType] = useState<SupportProductType>('Commissary');
   const [supportOtherDetail, setSupportOtherDetail] = useState<string>('');
