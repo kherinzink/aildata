@@ -10,8 +10,10 @@ import {
   setCorrespondenceNoteVisibility,
   submitChangeReport,
   getPenpalVolunteers,
+  getSupportReports,
   ChangeReportField,
   CorrespondenceNote,
+  PenpalSupportReport,
   PenpalVolunteer,
 } from '../services/dataService';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
@@ -214,8 +216,14 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [volunteersLoaded, setVolunteersLoaded] = useState<boolean>(false);
   const [loadingVolunteers, setLoadingVolunteers] = useState<boolean>(false);
 
+  // Logged Commissary / Support Amounts state
+  const [supportReports, setSupportReports] = useState<PenpalSupportReport[]>([]);
+  const [supportTotalCents, setSupportTotalCents] = useState<number>(0);
+  const [loadingSupportReports, setLoadingSupportReports] = useState<boolean>(false);
+
   const authUser = getAuthUser();
   const isAdmin = authUser?.role === 'admin';
+  const canViewSupportReports = Boolean(authUser?.role && authUser.role !== 'viewer');
   const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
   const canEditCorrespondence =
     authUser?.role === 'admin' || authUser?.role === 'analyst' || authUser?.role === 'penpal_coordinator';
@@ -266,6 +274,40 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setToastMessage(null);
     }
   }, [detainee?.id]);
+
+  // Fetch logged commissary / support amounts for this detainee when profile opens
+  useEffect(() => {
+    if (!visible || !detainee?.id || !canViewSupportReports) {
+      setSupportReports([]);
+      setSupportTotalCents(0);
+      return;
+    }
+    let cancelled = false;
+    setLoadingSupportReports(true);
+    getSupportReports({ detaineeId: detainee.id, limit: 100, offset: 0 })
+      .then(res => {
+        if (cancelled) return;
+        setSupportReports(res.reports || []);
+        setSupportTotalCents(res.summary?.totalCents || 0);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSupportReports([]);
+        setSupportTotalCents(0);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSupportReports(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, detainee?.id, canViewSupportReports]);
+
+  const formatSupportCents = (cents: number) =>
+    `$${(Number(cents || 0) / 100).toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
 
   // Sync hydrated stays & correspondence when async getDetaineeDetail resolves for the same detainee
   useEffect(() => {
@@ -1233,6 +1275,65 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
               )}
             </View>
 
+            {/* Logged Commissary / Support Amounts */}
+            {canViewSupportReports && (
+              <View style={styles.section}>
+                <View style={styles.supportSectionHeader}>
+                  <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+                    {authUser?.role === 'penpal'
+                      ? `💳 Your Logged Amounts (${supportReports.length})`
+                      : `💳 Logged Support / Commissary Amounts (${supportReports.length})`}
+                  </Text>
+                  {supportReports.length > 0 && (
+                    <View style={styles.supportTotalPill}>
+                      <Text style={styles.supportTotalPillText}>
+                        Total: {formatSupportCents(supportTotalCents)}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {loadingSupportReports ? (
+                  <View style={styles.supportLoadingRow}>
+                    <ActivityIndicator size="small" color={theme.primaryText} />
+                    <Text style={styles.supportEmptyText}>Loading logged amounts…</Text>
+                  </View>
+                ) : supportReports.length === 0 ? (
+                  <Text style={styles.supportEmptyText}>
+                    No commissary or support amounts logged for this detainee yet.
+                  </Text>
+                ) : (
+                  <View style={styles.supportList}>
+                    {supportReports.map(rep => (
+                      <View key={rep.id} style={styles.supportRow}>
+                        <View style={{ flex: 1, minWidth: 160 }}>
+                          <Text style={styles.supportRowTitle}>
+                            {rep.product_type}
+                            {rep.product_type === 'Other' && rep.product_other_detail
+                              ? ` (${rep.product_other_detail})`
+                              : ''}
+                            {' • '}
+                            {rep.report_date}
+                          </Text>
+                          {authUser?.role !== 'penpal' && (rep.submitted_by_name || rep.submitted_by_email) && (
+                            <Text style={styles.supportRowMeta}>
+                              Logged by {rep.submitted_by_name || rep.submitted_by_email}
+                            </Text>
+                          )}
+                          {rep.notes ? <Text style={styles.supportRowNote}>{rep.notes}</Text> : null}
+                        </View>
+                        <View style={styles.supportAmountBadge}>
+                          <Text style={styles.supportAmountBadgeText}>
+                            {formatSupportCents(rep.amount_cents)}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                )}
+              </View>
+            )}
+
             {/* Raw attributes preview if present */}
             {detainee.rawAttributes && Object.keys(detainee.rawAttributes).length > 0 && (
               <View style={styles.section}>
@@ -1945,5 +2046,80 @@ const baseStyles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,
+  },
+  supportSectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 10,
+  },
+  supportTotalPill: {
+    backgroundColor: '#dcfce7',
+    borderWidth: 1,
+    borderColor: '#86efac',
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 12,
+  },
+  supportTotalPillText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#166534',
+  },
+  supportLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 6,
+  },
+  supportEmptyText: {
+    fontSize: 12,
+    color: '#64748b',
+    fontStyle: 'italic',
+  },
+  supportList: {
+    gap: 8,
+  },
+  supportRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  supportRowTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  supportRowMeta: {
+    fontSize: 11,
+    color: '#64748b',
+    marginTop: 2,
+  },
+  supportRowNote: {
+    fontSize: 12,
+    color: '#334155',
+    marginTop: 3,
+  },
+  supportAmountBadge: {
+    backgroundColor: '#dcfce7',
+    borderWidth: 1,
+    borderColor: '#86efac',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  supportAmountBadgeText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#166534',
   },
 });

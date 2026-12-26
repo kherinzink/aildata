@@ -16,9 +16,7 @@ import {
   getChangeReports,
   getDetaineeDetail,
   getDetainees,
-  getSupportReports,
   PenpalChangeReport,
-  PenpalSupportReport,
   submitChangeReport,
   submitSupportReport,
   SupportProductType,
@@ -65,13 +63,6 @@ const CHANGE_REPORT_FIELDS: { key: ChangeReportField; label: string; placeholder
 const EOIR_PRESETS = ['Removal', 'VolDep', 'Pending', 'No EOIR', 'Old EOIR', 'Other'] as const;
 const SUPPORT_PRODUCT_OPTIONS: SupportProductType[] = ['Commissary', 'IC Solutions', 'Goldpass', 'Other'];
 
-function formatCurrencyFromCents(cents: number): string {
-  return `$${(Number(cents || 0) / 100).toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
 function fieldShortLabel(field: ChangeReportField): string {
   if (field === 'ice_case_number') return 'A#';
   if (field === 'country') return 'Country of Origin';
@@ -117,7 +108,6 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const [supportDate, setSupportDate] = useState<string>(getTodayISO());
   const [supportNotes, setSupportNotes] = useState<string>('');
   const [submittingSupport, setSubmittingSupport] = useState<boolean>(false);
-  const [supportReports, setSupportReports] = useState<PenpalSupportReport[]>([]);
 
   // Detail modal state
   const [selectedRecord, setSelectedRecord] = useState<DetaineeDetailRecord | null>(null);
@@ -133,7 +123,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
     setError(null);
     try {
       const isDefaultActiveQuery = matchStatus === 'active' && custodyFilter === 'all' && !debouncedSearch;
-      const [listRes, extraActiveCountRes, formerCountRes, myReportsRes, mySupportRes] = await Promise.all([
+      const [listRes, extraActiveCountRes, formerCountRes, myReportsRes] = await Promise.all([
         getDetainees({
           myMatches: true,
           matchStatus,
@@ -149,7 +139,6 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
           : getDetainees({ myMatches: true, matchStatus: 'active', limit: 1, offset: 0 }),
         getDetainees({ myMatches: true, matchStatus: 'former', limit: 1, offset: 0 }),
         getChangeReports({ mineOnly: true, status: 'all', limit: 200, offset: 0 }).catch(() => null),
-        getSupportReports({ mineOnly: true, limit: 200, offset: 0 }).catch(() => null),
       ]);
       const activeTotal = (extraActiveCountRes ?? listRes).total || 0;
       setMatches(listRes.results || []);
@@ -161,9 +150,6 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
       if (myReportsRes) {
         setMyReports(myReportsRes.reports || []);
         setMyPendingReportsCount(myReportsRes.counts?.pending || 0);
-      }
-      if (mySupportRes) {
-        setSupportReports(mySupportRes.reports || []);
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load your penpal matches.');
@@ -451,8 +437,6 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
             const isReporting = reportTargetId === item.id;
             const isLoggingSupport = supportTargetId === item.id;
             const itemReports = myReports.filter(r => r.detainee_id === item.id);
-            const itemSupportReports = supportReports.filter(r => r.detainee_id === item.id);
-            const itemSupportTotalCents = itemSupportReports.reduce((sum, r) => sum + Number(r.amount_cents || 0), 0);
             const currentFieldVal =
               reportField === 'ice_case_number'
                 ? item.ice_case_number
@@ -560,34 +544,6 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                           {r.status === 'approved' && r.applied_value ? r.applied_value : r.proposed_value}
                           {r.review_note ? ` — Note: ${r.review_note}` : ''}
                         </Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
-
-                {itemSupportReports.length > 0 && (
-                  <View style={styles.supportHistoryBox}>
-                    <Text style={styles.myReportsTitle}>
-                      Your Logged Amounts ({itemSupportReports.length} • {formatCurrencyFromCents(itemSupportTotalCents)})
-                    </Text>
-                    {itemSupportReports.slice(0, 4).map(rep => (
-                      <View key={rep.id} style={styles.supportHistoryRow}>
-                        <View style={{ flex: 1, minWidth: 160 }}>
-                          <Text style={styles.supportHistoryMain}>
-                            <Text style={{ fontWeight: '800', color: theme.textPrimary }}>{rep.product_type}</Text>
-                            {rep.product_type === 'Other' && rep.product_other_detail
-                              ? ` (${rep.product_other_detail})`
-                              : ''}
-                            {' • '}
-                            {rep.report_date}
-                          </Text>
-                          {rep.notes ? <Text style={styles.supportHistoryMeta}>{rep.notes}</Text> : null}
-                        </View>
-                        <View style={styles.supportAmountBadge}>
-                          <Text style={styles.supportAmountBadgeText}>
-                            {formatCurrencyFromCents(rep.amount_cents)}
-                          </Text>
-                        </View>
                       </View>
                     ))}
                   </View>
@@ -1201,37 +1157,5 @@ const baseStyles = StyleSheet.create({
     borderRadius: 8,
   },
   supportQuickBtnText: { color: '#166534', fontSize: 12, fontWeight: '700' },
-  supportHistoryBox: {
-    marginTop: 4,
-    backgroundColor: '#f8fafc',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    padding: 10,
-    gap: 8,
-  },
-  supportHistoryRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#ffffff',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-  },
-  supportHistoryMain: { fontSize: 12, color: '#334155' },
-  supportHistoryMeta: { fontSize: 11, color: '#64748b', marginTop: 2 },
-  supportAmountBadge: {
-    backgroundColor: '#dcfce7',
-    borderWidth: 1,
-    borderColor: '#86efac',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  supportAmountBadgeText: { fontSize: 12, fontWeight: '800', color: '#166534' },
   disabledBtn: { opacity: 0.5 },
 });
