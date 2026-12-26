@@ -11,9 +11,13 @@ import {
 import {
   addCorrespondenceNote,
   AuthUser,
+  ChangeReportField,
   DetaineeSummary,
+  getChangeReports,
   getDetaineeDetail,
   getDetainees,
+  PenpalChangeReport,
+  submitChangeReport,
 } from '../services/dataService';
 import {
   buildDetentionStays,
@@ -46,6 +50,20 @@ function formatShortDate(val?: string | null): string {
   return match ? match[1] : String(val);
 }
 
+const CHANGE_REPORT_FIELDS: { key: ChangeReportField; label: string; placeholder: string }[] = [
+  { key: 'ice_case_number', label: 'A# (ICE Case #)', placeholder: 'e.g., A123456789' },
+  { key: 'country', label: 'Country of Origin', placeholder: 'e.g., Honduras' },
+  { key: 'judge_ordered', label: 'EOIR Case Status', placeholder: 'e.g., Removal, VolDep, Pending...' },
+];
+
+const EOIR_PRESETS = ['Removal', 'VolDep', 'Pending', 'No EOIR', 'Old EOIR', 'Other'] as const;
+
+function fieldShortLabel(field: ChangeReportField): string {
+  if (field === 'ice_case_number') return 'A#';
+  if (field === 'country') return 'Country of Origin';
+  return 'EOIR Case Status';
+}
+
 export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const [matchStatus, setMatchStatus] = useState<'active' | 'former' | 'all'>('active');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -65,6 +83,15 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const [savingNote, setSavingNote] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  // Quick change report composer state (A#, Country of Origin, EOIR Case Status)
+  const [reportTargetId, setReportTargetId] = useState<string | null>(null);
+  const [reportField, setReportField] = useState<ChangeReportField>('ice_case_number');
+  const [reportProposedValue, setReportProposedValue] = useState<string>('');
+  const [reportNotes, setReportNotes] = useState<string>('');
+  const [submittingReport, setSubmittingReport] = useState<boolean>(false);
+  const [myReports, setMyReports] = useState<PenpalChangeReport[]>([]);
+  const [myPendingReportsCount, setMyPendingReportsCount] = useState<number>(0);
+
   // Detail modal state
   const [selectedRecord, setSelectedRecord] = useState<DetaineeDetailRecord | null>(null);
   const [detailModalVisible, setDetailModalVisible] = useState<boolean>(false);
@@ -78,7 +105,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const [listRes, activeCountRes, formerCountRes] = await Promise.all([
+      const [listRes, activeCountRes, formerCountRes, myReportsRes] = await Promise.all([
         getDetainees({
           myMatches: true,
           matchStatus,
@@ -90,6 +117,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         }),
         getDetainees({ myMatches: true, matchStatus: 'active', limit: 1, offset: 0 }),
         getDetainees({ myMatches: true, matchStatus: 'former', limit: 1, offset: 0 }),
+        getChangeReports({ mineOnly: true, status: 'all', limit: 200, offset: 0 }).catch(() => null),
       ]);
       setMatches(listRes.results || []);
       setCounts({
@@ -97,6 +125,10 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         former: formerCountRes.total || 0,
         all: (activeCountRes.total || 0) + (formerCountRes.total || 0),
       });
+      if (myReportsRes) {
+        setMyReports(myReportsRes.reports || []);
+        setMyPendingReportsCount(myReportsRes.counts?.pending || 0);
+      }
     } catch (err: any) {
       setError(err?.message || 'Failed to load your penpal matches.');
     } finally {
@@ -134,6 +166,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
       penpal: item.penpal,
       loc_note: item.loc_note,
       canAddCorrespondenceNote: Boolean(item.my_match_active),
+      hasActivePenpalMatch: Boolean(item.my_match_active),
     };
     setSelectedRecord(initial);
     setDetailModalVisible(true);
@@ -158,6 +191,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
               correspondenceHistory: corrList,
               correspondenceNotes: detail.correspondenceNotes || [],
               canAddCorrespondenceNote: Boolean(detail.canAddCorrespondenceNote),
+              hasActivePenpalMatch: Boolean(detail.hasActivePenpalMatch),
             }
           : prev
       );
@@ -182,6 +216,31 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
       setFeedback(`Error: ${err?.message || 'Failed to save note'}`);
     } finally {
       setSavingNote(false);
+    }
+  };
+
+  const handleSubmitChangeReport = async (item: DetaineeSummary) => {
+    const proposed = reportProposedValue.trim();
+    if (!proposed) return;
+    setSubmittingReport(true);
+    setFeedback(null);
+    try {
+      await submitChangeReport(item.id, {
+        fieldName: reportField,
+        proposedValue: proposed,
+        reporterNotes: reportNotes.trim() || undefined,
+        detentionId: item.detention_id || undefined,
+      });
+      setReportTargetId(null);
+      setReportProposedValue('');
+      setReportNotes('');
+      setFeedback(`Submitted ${fieldShortLabel(reportField)} change report for analyst validation.`);
+      setTimeout(() => setFeedback(null), 4500);
+      await loadMatches();
+    } catch (err: any) {
+      setFeedback(`Error: ${err?.message || 'Failed to submit change report'}`);
+    } finally {
+      setSubmittingReport(false);
     }
   };
 
@@ -213,6 +272,10 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         <View style={[styles.kpiCard, { borderColor: '#b4edf4', backgroundColor: '#e6f8fa' }]}>
           <Text style={styles.kpiLabel}>Total Matched</Text>
           <Text style={[styles.kpiValue, { color: '#1c576d' }]}>{counts.all}</Text>
+        </View>
+        <View style={[styles.kpiCard, { borderColor: '#fcd34d', backgroundColor: '#fffbeb' }]}>
+          <Text style={styles.kpiLabel}>Pending Reports</Text>
+          <Text style={[styles.kpiValue, { color: '#b45309' }]}>{myPendingReportsCount}</Text>
         </View>
       </View>
 
@@ -281,6 +344,14 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
             const custody = isInCustody(item.departure_date);
             const activeMatch = Boolean(item.my_match_active);
             const isComposing = noteTargetId === item.id;
+            const isReporting = reportTargetId === item.id;
+            const itemReports = myReports.filter(r => r.detainee_id === item.id);
+            const currentFieldVal =
+              reportField === 'ice_case_number'
+                ? item.ice_case_number
+                : reportField === 'country'
+                  ? item.country
+                  : item.judge_ordered;
 
             return (
               <View key={item.id} style={styles.matchCard}>
@@ -327,6 +398,10 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                     <Text style={styles.infoValue}>{item.sent_to || '—'}</Text>
                   </View>
                   <View style={styles.infoItem}>
+                    <Text style={styles.infoLabel}>EOIR Status</Text>
+                    <Text style={styles.infoValue}>{item.judge_ordered || '—'}</Text>
+                  </View>
+                  <View style={styles.infoItem}>
                     <Text style={styles.infoLabel}>Matched On</Text>
                     <Text style={styles.infoValue}>{formatShortDate(item.my_assigned_at)}</Text>
                   </View>
@@ -345,6 +420,44 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                   </View>
                 ) : null}
 
+                {itemReports.length > 0 && (
+                  <View style={styles.myReportsBox}>
+                    <Text style={styles.myReportsTitle}>Your Reported Data Changes ({itemReports.length})</Text>
+                    {itemReports.slice(0, 4).map(r => (
+                      <View key={r.id} style={styles.myReportRow}>
+                        <View
+                          style={[
+                            styles.reportStatusPill,
+                            r.status === 'pending'
+                              ? styles.reportStatusPending
+                              : r.status === 'approved'
+                                ? styles.reportStatusApproved
+                                : styles.reportStatusRejected,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.reportStatusText,
+                              r.status === 'pending'
+                                ? styles.reportStatusPendingText
+                                : r.status === 'approved'
+                                  ? styles.reportStatusApprovedText
+                                  : styles.reportStatusRejectedText,
+                            ]}
+                          >
+                            {r.status.toUpperCase()}
+                          </Text>
+                        </View>
+                        <Text style={styles.myReportDetail}>
+                          <Text style={{ fontWeight: '700' }}>{fieldShortLabel(r.field_name)}:</Text>{' '}
+                          {r.status === 'approved' && r.applied_value ? r.applied_value : r.proposed_value}
+                          {r.review_note ? ` — Note: ${r.review_note}` : ''}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
+
                 <View style={styles.cardFooter}>
                   <TouchableOpacity style={styles.primaryBtn} onPress={() => openDetailModal(item)}>
                     <Text style={styles.primaryBtnText}>
@@ -352,26 +465,141 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                     </Text>
                   </TouchableOpacity>
                   {activeMatch ? (
-                    <TouchableOpacity
-                      style={styles.secondaryBtn}
-                      onPress={() => {
-                        if (isComposing) {
-                          setNoteTargetId(null);
-                          setNoteDraft('');
-                        } else {
-                          setNoteTargetId(item.id);
-                          setNoteDraft('');
-                        }
-                      }}
-                    >
-                      <Text style={styles.secondaryBtnText}>
-                        {isComposing ? 'Cancel Note' : '✉ Log Note'}
-                      </Text>
-                    </TouchableOpacity>
+                    <View style={styles.footerActions}>
+                      <TouchableOpacity
+                        style={styles.reportBtn}
+                        onPress={() => {
+                          if (isReporting) {
+                            setReportTargetId(null);
+                            setReportProposedValue('');
+                            setReportNotes('');
+                          } else {
+                            setNoteTargetId(null);
+                            setReportTargetId(item.id);
+                            setReportField('ice_case_number');
+                            setReportProposedValue('');
+                            setReportNotes('');
+                          }
+                        }}
+                      >
+                        <Text style={styles.reportBtnText}>
+                          {isReporting ? 'Cancel Report' : '📝 Report Change'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.secondaryBtn}
+                        onPress={() => {
+                          if (isComposing) {
+                            setNoteTargetId(null);
+                            setNoteDraft('');
+                          } else {
+                            setReportTargetId(null);
+                            setNoteTargetId(item.id);
+                            setNoteDraft('');
+                          }
+                        }}
+                      >
+                        <Text style={styles.secondaryBtnText}>
+                          {isComposing ? 'Cancel Note' : '✉ Log Note'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
                   ) : (
                     <Text style={styles.readOnlyHint}>Former match (read-only)</Text>
                   )}
                 </View>
+
+                {isReporting && activeMatch && (
+                  <View style={styles.reportComposer}>
+                    <Text style={styles.reportComposerTitle}>
+                      Report Data Change for Analyst / Admin Validation
+                    </Text>
+                    <View style={styles.pillRow}>
+                      {CHANGE_REPORT_FIELDS.map(f => {
+                        const active = reportField === f.key;
+                        return (
+                          <TouchableOpacity
+                            key={f.key}
+                            style={[styles.reportFieldPill, active && styles.reportFieldPillActive]}
+                            onPress={() => {
+                              setReportField(f.key);
+                              setReportProposedValue('');
+                            }}
+                          >
+                            <Text
+                              style={[
+                                styles.reportFieldPillText,
+                                active && styles.reportFieldPillTextActive,
+                              ]}
+                            >
+                              {f.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    <Text style={styles.currentValHint}>
+                      Currently recorded: <Text style={{ fontWeight: '700' }}>{currentFieldVal || '(Not set)'}</Text>
+                    </Text>
+                    {reportField === 'judge_ordered' && (
+                      <View style={styles.pillRow}>
+                        {EOIR_PRESETS.map(preset => {
+                          const active = reportProposedValue.trim().toLowerCase() === preset.toLowerCase();
+                          return (
+                            <TouchableOpacity
+                              key={preset}
+                              style={[styles.eoirPresetPill, active && styles.eoirPresetPillActive]}
+                              onPress={() => setReportProposedValue(preset)}
+                            >
+                              <Text
+                                style={[
+                                  styles.eoirPresetText,
+                                  active && styles.eoirPresetTextActive,
+                                ]}
+                              >
+                                {preset}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+                    <TextInput
+                      style={styles.reportInput}
+                      placeholder={
+                        CHANGE_REPORT_FIELDS.find(f => f.key === reportField)?.placeholder ||
+                        'Enter reported value...'
+                      }
+                      placeholderTextColor="#94a3b8"
+                      value={reportProposedValue}
+                      onChangeText={setReportProposedValue}
+                      maxLength={200}
+                    />
+                    <TextInput
+                      style={styles.reportInput}
+                      placeholder="Optional context or source (e.g., shared in letter, EOIR hotline)..."
+                      placeholderTextColor="#94a3b8"
+                      value={reportNotes}
+                      onChangeText={setReportNotes}
+                      maxLength={1000}
+                    />
+                    <View style={styles.noteActions}>
+                      <Text style={styles.charCount}>Changes are reviewed by an analyst/admin before applying.</Text>
+                      <TouchableOpacity
+                        style={[
+                          styles.submitReportBtn,
+                          (!reportProposedValue.trim() || submittingReport) && styles.disabledBtn,
+                        ]}
+                        disabled={!reportProposedValue.trim() || submittingReport}
+                        onPress={() => handleSubmitChangeReport(item)}
+                      >
+                        <Text style={styles.saveNoteBtnText}>
+                          {submittingReport ? 'Submitting...' : 'Submit Report'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
 
                 {isComposing && activeMatch && (
                   <View style={styles.noteComposer}>
@@ -564,5 +792,77 @@ const styles = StyleSheet.create({
   charCount: { fontSize: 11, color: '#64748b' },
   saveNoteBtn: { backgroundColor: '#15803d', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 },
   saveNoteBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+  footerActions: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  reportBtn: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  reportBtnText: { color: '#92400e', fontSize: 12, fontWeight: '700' },
+  reportComposer: {
+    backgroundColor: '#fffbeb',
+    borderRadius: 8,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+    gap: 8,
+  },
+  reportComposerTitle: { fontSize: 12, fontWeight: '800', color: '#92400e' },
+  reportFieldPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  reportFieldPillActive: { backgroundColor: '#1c576d', borderColor: '#1c576d' },
+  reportFieldPillText: { fontSize: 11, fontWeight: '700', color: '#334155' },
+  reportFieldPillTextActive: { color: '#ffffff' },
+  currentValHint: { fontSize: 12, color: '#475569' },
+  eoirPresetPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 12,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  eoirPresetPillActive: { backgroundColor: '#236b85', borderColor: '#236b85' },
+  eoirPresetText: { fontSize: 11, fontWeight: '600', color: '#334155' },
+  eoirPresetTextActive: { color: '#ffffff' },
+  reportInput: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: '#0f172a',
+  },
+  submitReportBtn: { backgroundColor: '#b45309', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 },
+  myReportsBox: {
+    backgroundColor: '#f8fafc',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 10,
+    gap: 6,
+  },
+  myReportsTitle: { fontSize: 11, fontWeight: '700', color: '#475569', textTransform: 'uppercase' },
+  myReportRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  reportStatusPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, borderWidth: 1 },
+  reportStatusPending: { backgroundColor: '#fffbeb', borderColor: '#fcd34d' },
+  reportStatusApproved: { backgroundColor: '#dcfce7', borderColor: '#86efac' },
+  reportStatusRejected: { backgroundColor: '#fee2e2', borderColor: '#fca5a5' },
+  reportStatusText: { fontSize: 9, fontWeight: '800' },
+  reportStatusPendingText: { color: '#b45309' },
+  reportStatusApprovedText: { color: '#166534' },
+  reportStatusRejectedText: { color: '#991b1b' },
+  myReportDetail: { fontSize: 12, color: '#334155', flex: 1 },
   disabledBtn: { opacity: 0.5 },
 });

@@ -155,7 +155,12 @@ export async function runRetentionJob(db: D1Database): Promise<RetentionResult> 
     WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
   `).run();
 
-  // B. Cascade orphaned correspondence notes, correspondence assignments, and detainees with no remaining detentions
+  // B. Cascade orphaned penpal change reports, correspondence notes, correspondence assignments, and detainees with no remaining detentions
+  await db.prepare(`
+    DELETE FROM penpal_change_reports
+    WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+  `).run();
+
   const delOrphanNotes = await db.prepare(`
     DELETE FROM correspondence_notes
     WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)

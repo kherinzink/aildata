@@ -8,7 +8,9 @@ import {
   getAuthUser,
   addCorrespondenceNote,
   setCorrespondenceNoteVisibility,
+  submitChangeReport,
   getPenpalVolunteers,
+  ChangeReportField,
   CorrespondenceNote,
   PenpalVolunteer,
 } from '../services/dataService';
@@ -147,6 +149,7 @@ export interface DetaineeDetailRecord {
   correspondenceHistory?: CorrespondenceHistoryItem[];
   correspondenceNotes?: CorrespondenceNote[];
   canAddCorrespondenceNote?: boolean;
+  hasActivePenpalMatch?: boolean;
   // Raw Data fallback
   rawAttributes?: Record<string, any>;
 }
@@ -193,6 +196,11 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [pendingHideNoteId, setPendingHideNoteId] = useState<number | null>(null);
   const [hideReasonDraft, setHideReasonDraft] = useState<string>('');
   const [togglingNoteId, setTogglingNoteId] = useState<number | null>(null);
+  const [showChangeReportForm, setShowChangeReportForm] = useState<boolean>(false);
+  const [changeReportField, setChangeReportField] = useState<ChangeReportField>('ice_case_number');
+  const [changeReportValue, setChangeReportValue] = useState<string>('');
+  const [changeReportNotes, setChangeReportNotes] = useState<string>('');
+  const [submittingChangeReport, setSubmittingChangeReport] = useState<boolean>(false);
   const [editingPenpal, setEditingPenpal] = useState<boolean>(false);
   const [penpalEditMode, setPenpalEditMode] = useState<'account' | 'freetext'>('account');
   const [selectedVolunteerId, setSelectedVolunteerId] = useState<string>('');
@@ -206,6 +214,12 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
   const canEditCorrespondence =
     authUser?.role === 'admin' || authUser?.role === 'analyst' || authUser?.role === 'penpal_coordinator';
+  const canSubmitChangeReport =
+    Boolean(detainee?.id) &&
+    !canEdit &&
+    ((authUser?.role === 'penpal' &&
+      Boolean(detainee?.hasActivePenpalMatch ?? detainee?.canAddCorrespondenceNote)) ||
+      authUser?.role === 'penpal_coordinator');
 
   const availableVolunteers = propVolunteers !== undefined ? propVolunteers : fetchedVolunteers;
 
@@ -237,6 +251,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setNoteDraft('');
       setPendingHideNoteId(null);
       setHideReasonDraft('');
+      setShowChangeReportForm(false);
+      setChangeReportField('ice_case_number');
+      setChangeReportValue('');
+      setChangeReportNotes('');
       setEditingPenpal(false);
       setSelectedVolunteerId(initialActiveRow?.penpal_user_id ?? detainee.penpal_user_id ?? '');
       setPenpalDraft(detainee.penpal || '');
@@ -487,6 +505,32 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setTimeout(() => setToastMessage(null), 4000);
     } finally {
       setTogglingNoteId(null);
+    }
+  };
+
+  const handleSubmitModalChangeReport = async () => {
+    if (!detainee.id) return;
+    const cleaned = changeReportValue.trim();
+    if (!cleaned) return;
+    setSubmittingChangeReport(true);
+    try {
+      await submitChangeReport(detainee.id, {
+        fieldName: changeReportField,
+        proposedValue: cleaned,
+        reporterNotes: changeReportNotes.trim() || undefined,
+        detentionId: activeStay?.id,
+      });
+      setShowChangeReportForm(false);
+      setChangeReportValue('');
+      setChangeReportNotes('');
+      setToastMessage('✓ Change report submitted for analyst/admin validation');
+      setTimeout(() => setToastMessage(null), 4000);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      setToastMessage(`⚠️ Failed to submit report: ${e.message}`);
+      setTimeout(() => setToastMessage(null), 4500);
+    } finally {
+      setSubmittingChangeReport(false);
     }
   };
 
@@ -1052,6 +1096,131 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                 </View>
                 );
               })()}
+
+              {canSubmitChangeReport && (
+                <View style={styles.changeReportBox}>
+                  <View style={styles.changeReportHeader}>
+                    <Text style={styles.changeReportTitle}>📝 Notice an outdated A#, Country, or EOIR status?</Text>
+                    <TouchableOpacity
+                      style={styles.changeReportToggleBtn}
+                      onPress={() => {
+                        setShowChangeReportForm(prev => !prev);
+                        setChangeReportValue('');
+                        setChangeReportNotes('');
+                      }}
+                    >
+                      <Text style={styles.changeReportToggleText}>
+                        {showChangeReportForm ? 'Cancel' : 'Report Change'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  {showChangeReportForm && (
+                    <View style={styles.changeReportForm}>
+                      <View style={styles.penpalModeRow}>
+                        {(
+                          [
+                            { key: 'ice_case_number', label: 'A# (ICE Case #)' },
+                            { key: 'country', label: 'Country of Origin' },
+                            { key: 'judge_ordered', label: 'EOIR Case Status' },
+                          ] as const
+                        ).map(opt => (
+                          <TouchableOpacity
+                            key={opt.key}
+                            style={[
+                              styles.penpalModePill,
+                              changeReportField === opt.key && styles.penpalModePillActive,
+                            ]}
+                            onPress={() => {
+                              setChangeReportField(opt.key);
+                              setChangeReportValue('');
+                            }}
+                          >
+                            <Text
+                              style={[
+                                styles.penpalModePillText,
+                                changeReportField === opt.key && styles.penpalModePillTextActive,
+                              ]}
+                            >
+                              {opt.label}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                      <Text style={styles.changeReportCurrent}>
+                        Current value:{' '}
+                        {changeReportField === 'ice_case_number'
+                          ? detainee.ice_case_number || '(Not set)'
+                          : changeReportField === 'country'
+                            ? detainee.country || '(Not set)'
+                            : displayJudgeOrdered || '(Not set)'}
+                      </Text>
+                      {changeReportField === 'judge_ordered' && (
+                        <View style={styles.penpalModeRow}>
+                          {(['Removal', 'VolDep', 'Pending', 'No EOIR', 'Old EOIR', 'Other'] as const).map(
+                            preset => (
+                              <TouchableOpacity
+                                key={preset}
+                                style={[
+                                  styles.penpalModePill,
+                                  changeReportValue.trim().toLowerCase() === preset.toLowerCase() &&
+                                    styles.penpalModePillActive,
+                                ]}
+                                onPress={() => setChangeReportValue(preset)}
+                              >
+                                <Text
+                                  style={[
+                                    styles.penpalModePillText,
+                                    changeReportValue.trim().toLowerCase() === preset.toLowerCase() &&
+                                      styles.penpalModePillTextActive,
+                                  ]}
+                                >
+                                  {preset}
+                                </Text>
+                              </TouchableOpacity>
+                            )
+                          )}
+                        </View>
+                      )}
+                      <TextInput
+                        style={styles.hideReasonInput}
+                        placeholder={
+                          changeReportField === 'ice_case_number'
+                            ? 'Reported A# (e.g., A123456789)'
+                            : changeReportField === 'country'
+                              ? 'Reported Country of Origin'
+                              : 'Reported EOIR Case Status'
+                        }
+                        placeholderTextColor="#94a3b8"
+                        value={changeReportValue}
+                        onChangeText={setChangeReportValue}
+                        maxLength={200}
+                      />
+                      <TextInput
+                        style={styles.hideReasonInput}
+                        placeholder="Optional context/source (e.g., letter date, EOIR hotline)..."
+                        placeholderTextColor="#94a3b8"
+                        value={changeReportNotes}
+                        onChangeText={setChangeReportNotes}
+                        maxLength={1000}
+                      />
+                      <View style={styles.hideConfirmActions}>
+                        <TouchableOpacity
+                          style={[
+                            styles.changeReportSubmitBtn,
+                            (!changeReportValue.trim() || submittingChangeReport) && { opacity: 0.5 },
+                          ]}
+                          disabled={!changeReportValue.trim() || submittingChangeReport}
+                          onPress={handleSubmitModalChangeReport}
+                        >
+                          <Text style={styles.hideConfirmBtnText}>
+                            {submittingChangeReport ? 'Submitting...' : 'Submit for Analyst Review'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+                </View>
+              )}
             </View>
 
             {/* Raw attributes preview if present */}
@@ -1715,5 +1884,56 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: '#475569',
+  },
+  changeReportBox: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    gap: 8,
+  },
+  changeReportHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  changeReportTitle: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#92400e',
+  },
+  changeReportToggleBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fcd34d',
+  },
+  changeReportToggleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#92400e',
+  },
+  changeReportForm: {
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 8,
+    padding: 10,
+    gap: 8,
+  },
+  changeReportCurrent: {
+    fontSize: 11,
+    color: '#78350f',
+    fontWeight: '600',
+  },
+  changeReportSubmitBtn: {
+    backgroundColor: '#b45309',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
   },
 });

@@ -93,6 +93,48 @@ export interface CorrespondenceNote {
   created_at: string;
 }
 
+export type ChangeReportField = 'ice_case_number' | 'country' | 'judge_ordered';
+export type ChangeReportStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PenpalChangeReport {
+  id: number;
+  detainee_id: string;
+  detention_id?: string | null;
+  field_name: ChangeReportField;
+  current_value?: string | null;
+  live_current_value?: string | null;
+  proposed_value: string;
+  reporter_notes?: string | null;
+  status: ChangeReportStatus;
+  submitted_by_user_id?: string | null;
+  submitted_by_email?: string | null;
+  submitted_by_name?: string | null;
+  submitted_at: string;
+  reviewed_by_user_id?: string | null;
+  reviewed_by_email?: string | null;
+  reviewed_by_name?: string | null;
+  reviewed_at?: string | null;
+  review_note?: string | null;
+  applied_value?: string | null;
+  detainee_name?: string | null;
+  jacket_number?: string | null;
+  detainee_country?: string | null;
+  detainee_ice_case_number?: string | null;
+}
+
+export interface ChangeReportListResponse {
+  reports: PenpalChangeReport[];
+  total: number;
+  counts: {
+    pending: number;
+    approved: number;
+    rejected: number;
+    total: number;
+  };
+  limit: number;
+  offset: number;
+}
+
 export interface DetaineeDetail {
   detainee: Record<string, any>;
   detentions: Record<string, any>[];
@@ -1039,6 +1081,88 @@ export async function setCorrespondenceNoteVisibility(
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, hidden ? 'Failed to hide correspondence note' : 'Failed to unhide correspondence note');
   return data.note;
+}
+
+export async function submitChangeReport(
+  detaineeId: string,
+  payload: {
+    fieldName: ChangeReportField;
+    proposedValue: string;
+    reporterNotes?: string;
+    detentionId?: string;
+  }
+): Promise<PenpalChangeReport> {
+  const res = await apiFetch(`${API_URL}/api/detainees/${encodeURIComponent(detaineeId)}/change-reports`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fieldName: payload.fieldName,
+      proposedValue: payload.proposedValue.trim(),
+      ...(payload.reporterNotes && payload.reporterNotes.trim()
+        ? { reporterNotes: payload.reporterNotes.trim() }
+        : {}),
+      ...(payload.detentionId ? { detentionId: payload.detentionId } : {}),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to submit change report');
+  return data.report;
+}
+
+export async function getChangeReports(params?: {
+  status?: ChangeReportStatus | 'all';
+  field?: ChangeReportField | 'all';
+  detaineeId?: string;
+  search?: string;
+  mineOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}): Promise<ChangeReportListResponse> {
+  const query = new URLSearchParams();
+  if (params?.status) query.set('status', params.status);
+  if (params?.field && params.field !== 'all') query.set('field', params.field);
+  if (params?.detaineeId) query.set('detaineeId', params.detaineeId);
+  if (params?.search && params.search.trim()) query.set('search', params.search.trim());
+  if (params?.mineOnly) query.set('mineOnly', 'true');
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.offset !== undefined) query.set('offset', String(params.offset));
+
+  const qs = query.toString();
+  const res = await apiFetch(`${API_URL}/api/change-reports${qs ? '?' + qs : ''}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to load change reports');
+  return data;
+}
+
+export async function reviewChangeReport(
+  reportId: number,
+  payload: {
+    decision: 'approve' | 'reject';
+    appliedValue?: string;
+    reviewNote?: string;
+  }
+): Promise<{
+  success: boolean;
+  report: PenpalChangeReport;
+  appliedValue?: string;
+  previousValue?: string | null;
+}> {
+  const res = await apiFetch(`${API_URL}/api/change-reports/${encodeURIComponent(String(reportId))}/review`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      decision: payload.decision,
+      ...(payload.appliedValue !== undefined && payload.appliedValue.trim()
+        ? { appliedValue: payload.appliedValue.trim() }
+        : {}),
+      ...(payload.reviewNote !== undefined && payload.reviewNote.trim()
+        ? { reviewNote: payload.reviewNote.trim() }
+        : {}),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to review change report');
+  return data;
 }
 
 export async function getPenpalVolunteers(): Promise<PenpalDirectoryResponse> {

@@ -2545,6 +2545,589 @@ export default {
         return new Response(JSON.stringify({ success: true, note: inserted }), { status: 201, headers: corsHeaders });
       }
 
+      // 8c. Detainees: Submit Penpal Data Change Report (A#, Country of Origin, EOIR Case Status)
+      // - `penpal`: strictly scoped to own active penpal matches (404 non-matched, 403 former-only)
+      // - `penpal_coordinator` | `analyst` | `admin`: allowed on any detainee
+      // - `viewer`: blocked (403)
+      if (path.startsWith('/api/detainees/') && path.endsWith('/change-reports') && method === 'POST') {
+        if (authUser.role === 'viewer') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Viewers cannot submit data change reports' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const detaineeId = path.slice('/api/detainees/'.length, -'/change-reports'.length);
+        if (!detaineeId || detaineeId.includes('/')) {
+          return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const existingDetainee = await env.DB.prepare(
+          'SELECT id, name, ice_case_number, country FROM detainees WHERE id = ?'
+        ).bind(detaineeId).first<{
+          id: string;
+          name: string | null;
+          ice_case_number: string | null;
+          country: string | null;
+        }>();
+
+        if (!existingDetainee) {
+          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        if (authUser.role === 'penpal') {
+          const activeMatch = await env.DB.prepare(
+            'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          ).bind(detaineeId, authUser.id).first<{ id: number }>();
+
+          if (!activeMatch) {
+            const anyMatch = await env.DB.prepare(
+              'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? LIMIT 1'
+            ).bind(detaineeId, authUser.id).first<{ id: number }>();
+            if (!anyMatch) {
+              return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+            }
+            return new Response(
+              JSON.stringify({ error: 'Forbidden: Data change reports can only be submitted for your active penpal matches.' }),
+              { status: 403, headers: corsHeaders }
+            );
+          }
+        } else if (!canManagePenpals(authUser.role)) {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Insufficient permissions to submit data change reports' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const ALLOWED_CHANGE_FIELDS = new Set(['ice_case_number', 'country', 'judge_ordered']);
+        const fieldName = typeof body?.fieldName === 'string' ? body.fieldName.trim() : '';
+        if (!ALLOWED_CHANGE_FIELDS.has(fieldName)) {
+          return new Response(
+            JSON.stringify({ error: 'Invalid fieldName. Must be one of: ice_case_number, country, judge_ordered' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const proposedValue = typeof body?.proposedValue === 'string' ? body.proposedValue.trim() : '';
+        if (!proposedValue) {
+          return new Response(JSON.stringify({ error: 'Proposed value is required' }), { status: 400, headers: corsHeaders });
+        }
+        if (proposedValue.length > 200) {
+          return new Response(JSON.stringify({ error: 'Proposed value must be 200 characters or fewer' }), { status: 400, headers: corsHeaders });
+        }
+        if (/^[=+@]/.test(proposedValue)) {
+          return new Response(JSON.stringify({ error: 'Proposed value cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+        }
+
+        let reporterNotes: string | null = null;
+        if (body?.reporterNotes !== undefined && body?.reporterNotes !== null) {
+          if (typeof body.reporterNotes !== 'string') {
+            return new Response(JSON.stringify({ error: 'reporterNotes must be a string' }), { status: 400, headers: corsHeaders });
+          }
+          const trimmedNotes = body.reporterNotes.trim();
+          if (trimmedNotes.length > 1000) {
+            return new Response(JSON.stringify({ error: 'Reporter notes must be 1000 characters or fewer' }), { status: 400, headers: corsHeaders });
+          }
+          reporterNotes = trimmedNotes || null;
+        }
+
+        // Resolve target detention & current value snapshot
+        let targetDetentionId: string | null = null;
+        if (typeof body?.detentionId === 'string' && body.detentionId.trim()) {
+          const ownedStay = await env.DB.prepare(
+            'SELECT id FROM detentions WHERE id = ? AND detainee_id = ?'
+          ).bind(body.detentionId.trim(), detaineeId).first<{ id: string }>();
+          if (!ownedStay) {
+            return new Response(JSON.stringify({ error: 'Detention record not found for this detainee' }), { status: 404, headers: corsHeaders });
+          }
+          targetDetentionId = ownedStay.id;
+        } else {
+          const latestStay = await env.DB.prepare(
+            'SELECT id FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC, created_at DESC LIMIT 1'
+          ).bind(detaineeId).first<{ id: string }>();
+          targetDetentionId = latestStay?.id ?? null;
+        }
+
+        let currentValue: string | null = null;
+        if (fieldName === 'ice_case_number') {
+          currentValue = existingDetainee.ice_case_number ?? null;
+        } else if (fieldName === 'country') {
+          currentValue = existingDetainee.country ?? null;
+        } else if (fieldName === 'judge_ordered') {
+          if (targetDetentionId) {
+            const lpRow = await env.DB.prepare(
+              'SELECT judge_ordered FROM legal_proceedings WHERE detention_id = ? ORDER BY id DESC LIMIT 1'
+            ).bind(targetDetentionId).first<{ judge_ordered: string | null }>();
+            currentValue = lpRow?.judge_ordered ?? null;
+          }
+        }
+
+        // Prevent duplicate identical pending report for the same detainee + field + proposed value
+        const existingPending = await env.DB.prepare(
+          `SELECT id FROM penpal_change_reports
+           WHERE detainee_id = ? AND field_name = ? AND status = 'pending'
+             AND LOWER(TRIM(proposed_value)) = LOWER(?)
+           LIMIT 1`
+        ).bind(detaineeId, fieldName, proposedValue).first<{ id: number }>();
+
+        if (existingPending) {
+          return new Response(
+            JSON.stringify({ error: 'An identical pending change report for this field has already been submitted.' }),
+            { status: 409, headers: corsHeaders }
+          );
+        }
+
+        const inserted = await env.DB.prepare(
+          `INSERT INTO penpal_change_reports (
+             detainee_id, detention_id, field_name, current_value, proposed_value, reporter_notes,
+             status, submitted_by_user_id, submitted_by_email, submitted_by_name
+           )
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+           RETURNING id, detainee_id, detention_id, field_name, current_value, proposed_value, reporter_notes,
+                     status, submitted_by_user_id, submitted_by_email, submitted_by_name, submitted_at,
+                     reviewed_by_user_id, reviewed_by_email, reviewed_by_name, reviewed_at, review_note, applied_value`
+        ).bind(
+          detaineeId,
+          targetDetentionId,
+          fieldName,
+          currentValue,
+          proposedValue,
+          reporterNotes,
+          authUser.id,
+          authUser.email,
+          authUser.name || authUser.email
+        ).first<any>();
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'CHANGE_REPORT_SUBMITTED',
+          detaineeId,
+          {
+            reportId: inserted?.id ?? null,
+            fieldName,
+            currentValue,
+            proposedValue,
+            submitterRole: authUser.role,
+            hasReporterNotes: Boolean(reporterNotes)
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({ success: true, report: inserted }), { status: 201, headers: corsHeaders });
+      }
+
+      // 8d. Change Reports: List Queue (Analyst/Admin see all; Penpal/Coordinator see own submissions only; Viewer blocked)
+      if (path === '/api/change-reports' && method === 'GET') {
+        if (authUser.role === 'viewer') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Viewers cannot access data change reports' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const isReviewer = authUser.role === 'admin' || authUser.role === 'analyst';
+        const mineOnly = !isReviewer || url.searchParams.get('mineOnly') === 'true' || url.searchParams.get('mineOnly') === '1';
+        const statusParam = (url.searchParams.get('status') || (mineOnly ? 'all' : 'pending')).toLowerCase().trim();
+        const fieldParam = (url.searchParams.get('field') || 'all').trim();
+        const detaineeIdParam = url.searchParams.get('detaineeId')?.trim() || '';
+        const searchParam = url.searchParams.get('search')?.toLowerCase().trim() || '';
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 50, 1, 200);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+
+        const scopeWhere: string[] = [];
+        const scopeParams: any[] = [];
+        if (mineOnly) {
+          scopeWhere.push('r.submitted_by_user_id = ?');
+          scopeParams.push(authUser.id);
+        }
+
+        const countsWhereSql = scopeWhere.length > 0 ? `WHERE ${scopeWhere.join(' AND ')}` : '';
+        const countsRow = await env.DB.prepare(`
+          SELECT
+            COUNT(*) AS total,
+            SUM(CASE WHEN r.status = 'pending' THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN r.status = 'approved' THEN 1 ELSE 0 END) AS approved,
+            SUM(CASE WHEN r.status = 'rejected' THEN 1 ELSE 0 END) AS rejected
+          FROM penpal_change_reports r
+          ${countsWhereSql}
+        `).bind(...scopeParams).first<any>();
+
+        const whereParts: string[] = [...scopeWhere];
+        const whereParams: any[] = [...scopeParams];
+
+        if (statusParam === 'pending' || statusParam === 'approved' || statusParam === 'rejected') {
+          whereParts.push('r.status = ?');
+          whereParams.push(statusParam);
+        }
+        if (fieldParam === 'ice_case_number' || fieldParam === 'country' || fieldParam === 'judge_ordered') {
+          whereParts.push('r.field_name = ?');
+          whereParams.push(fieldParam);
+        }
+        if (detaineeIdParam) {
+          whereParts.push('r.detainee_id = ?');
+          whereParams.push(detaineeIdParam);
+        }
+        if (searchParam) {
+          const like = `%${searchParam}%`;
+          whereParts.push(`(
+            LOWER(COALESCE(d.name, '')) LIKE ?
+            OR LOWER(COALESCE(d.jacket_number, '')) LIKE ?
+            OR LOWER(COALESCE(r.proposed_value, '')) LIKE ?
+            OR LOWER(COALESCE(r.current_value, '')) LIKE ?
+            OR LOWER(COALESCE(r.reporter_notes, '')) LIKE ?
+            OR LOWER(COALESCE(r.submitted_by_name, '')) LIKE ?
+            OR LOWER(COALESCE(r.submitted_by_email, '')) LIKE ?
+          )`);
+          whereParams.push(like, like, like, like, like, like, like);
+        }
+
+        const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+        const totalRow = await env.DB.prepare(`
+          SELECT COUNT(*) AS total
+          FROM penpal_change_reports r
+          LEFT JOIN detainees d ON d.id = r.detainee_id
+          ${whereSql}
+        `).bind(...whereParams).first<{ total: number }>();
+
+        const rowsRes = await env.DB.prepare(`
+          SELECT
+            r.id, r.detainee_id, r.detention_id, r.field_name, r.current_value, r.proposed_value,
+            r.reporter_notes, r.status,
+            r.submitted_by_user_id, r.submitted_by_email, r.submitted_by_name, r.submitted_at,
+            r.reviewed_by_user_id, r.reviewed_by_email, r.reviewed_by_name, r.reviewed_at,
+            r.review_note, r.applied_value,
+            d.name AS detainee_name,
+            d.jacket_number AS jacket_number,
+            d.country AS detainee_country,
+            d.ice_case_number AS detainee_ice_case_number,
+            CASE
+              WHEN r.field_name = 'ice_case_number' THEN d.ice_case_number
+              WHEN r.field_name = 'country' THEN d.country
+              WHEN r.field_name = 'judge_ordered' THEN (
+                SELECT lp.judge_ordered
+                FROM legal_proceedings lp
+                WHERE lp.detention_id = COALESCE(
+                  r.detention_id,
+                  (SELECT dt.id FROM detentions dt WHERE dt.detainee_id = r.detainee_id ORDER BY dt.book_date_gcj DESC, dt.created_at DESC LIMIT 1)
+                )
+                ORDER BY lp.id DESC
+                LIMIT 1
+              )
+              ELSE NULL
+            END AS live_current_value
+          FROM penpal_change_reports r
+          LEFT JOIN detainees d ON d.id = r.detainee_id
+          ${whereSql}
+          ORDER BY
+            CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END ASC,
+            r.submitted_at DESC,
+            r.id DESC
+          LIMIT ? OFFSET ?
+        `).bind(...whereParams, limit, offset).all<any>();
+
+        const rawReports = rowsRes.results || [];
+        const reports = isReviewer
+          ? rawReports
+          : rawReports.map((r: any) => ({
+              ...r,
+              reviewed_by_user_id: null,
+              reviewed_by_email: null,
+              reviewed_by_name: r.reviewed_by_name ? r.reviewed_by_name : (r.reviewed_at ? 'Reviewer' : null),
+            }));
+
+        return new Response(
+          JSON.stringify({
+            reports,
+            total: Number(totalRow?.total || 0),
+            counts: {
+              pending: Number(countsRow?.pending || 0),
+              approved: Number(countsRow?.approved || 0),
+              rejected: Number(countsRow?.rejected || 0),
+              total: Number(countsRow?.total || 0),
+            },
+            limit,
+            offset,
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      // 8e. Change Reports: Analyst/Admin Review (Approve & Apply OR Reject)
+      if (path.startsWith('/api/change-reports/') && path.endsWith('/review') && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Reviewing and applying data change reports requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const rawId = decodeURIComponent(path.slice('/api/change-reports/'.length, -'/review'.length)).trim();
+        if (!/^\d+$/.test(rawId)) {
+          return new Response(JSON.stringify({ error: 'Valid numeric change report ID is required' }), { status: 400, headers: corsHeaders });
+        }
+        const reportId = Number(rawId);
+        if (!Number.isSafeInteger(reportId) || reportId <= 0) {
+          return new Response(JSON.stringify({ error: 'Valid numeric change report ID is required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const decision = typeof body?.decision === 'string' ? body.decision.trim().toLowerCase() : '';
+        if (decision !== 'approve' && decision !== 'reject') {
+          return new Response(JSON.stringify({ error: 'Decision must be "approve" or "reject"' }), { status: 400, headers: corsHeaders });
+        }
+
+        let reviewNote: string | null = null;
+        if (body?.reviewNote !== undefined && body?.reviewNote !== null) {
+          if (typeof body.reviewNote !== 'string') {
+            return new Response(JSON.stringify({ error: 'reviewNote must be a string' }), { status: 400, headers: corsHeaders });
+          }
+          const trimmed = body.reviewNote.trim();
+          if (trimmed.length > 1000) {
+            return new Response(JSON.stringify({ error: 'Review note must be 1000 characters or fewer' }), { status: 400, headers: corsHeaders });
+          }
+          reviewNote = trimmed || null;
+        }
+
+        const report = await env.DB.prepare(
+          `SELECT id, detainee_id, detention_id, field_name, current_value, proposed_value, reporter_notes,
+                  status, submitted_by_user_id, submitted_by_email, submitted_by_name
+           FROM penpal_change_reports
+           WHERE id = ?`
+        ).bind(reportId).first<any>();
+
+        if (!report) {
+          return new Response(JSON.stringify({ error: 'Change report not found' }), { status: 404, headers: corsHeaders });
+        }
+        if (report.status !== 'pending') {
+          return new Response(
+            JSON.stringify({ error: `Change report has already been ${report.status}` }),
+            { status: 409, headers: corsHeaders }
+          );
+        }
+
+        if (decision === 'reject') {
+          const rejectRes = await env.DB.prepare(
+            `UPDATE penpal_change_reports
+             SET status = 'rejected',
+                 reviewed_by_user_id = ?,
+                 reviewed_by_email = ?,
+                 reviewed_by_name = ?,
+                 reviewed_at = CURRENT_TIMESTAMP,
+                 review_note = ?
+             WHERE id = ? AND status = 'pending'`
+          ).bind(
+            authUser.id,
+            authUser.email,
+            authUser.name || authUser.email,
+            reviewNote,
+            reportId
+          ).run();
+
+          if (!rejectRes.meta?.changes) {
+            return new Response(JSON.stringify({ error: 'Change report was already reviewed' }), { status: 409, headers: corsHeaders });
+          }
+
+          await recordAuditLog(
+            env.DB,
+            authUser,
+            'CHANGE_REPORT_REJECTED',
+            report.detainee_id,
+            {
+              reportId,
+              fieldName: report.field_name,
+              proposedValue: report.proposed_value,
+              reviewNote,
+              submittedByEmail: report.submitted_by_email || null
+            },
+            request
+          );
+
+          const updated = await env.DB.prepare('SELECT * FROM penpal_change_reports WHERE id = ?').bind(reportId).first<any>();
+          return new Response(JSON.stringify({ success: true, report: updated }), { status: 200, headers: corsHeaders });
+        }
+
+        // Decision === 'approve' -> Validate, normalize, and apply atomically
+        const overrideVal = typeof body?.appliedValue === 'string' ? body.appliedValue.trim() : '';
+        const rawValueToApply = overrideVal || String(report.proposed_value || '').trim();
+        if (!rawValueToApply || rawValueToApply.length > 200 || /^[=+@]/.test(rawValueToApply)) {
+          return new Response(JSON.stringify({ error: 'Valid non-empty value to apply is required (max 200 chars, cannot start with =, +, or @)' }), { status: 400, headers: corsHeaders });
+        }
+
+        const detaineeRow = await env.DB.prepare(
+          'SELECT id, ice_case_number, country FROM detainees WHERE id = ?'
+        ).bind(report.detainee_id).first<{ id: string; ice_case_number: string | null; country: string | null }>();
+
+        if (!detaineeRow) {
+          return new Response(JSON.stringify({ error: 'Associated detainee record no longer exists' }), { status: 404, headers: corsHeaders });
+        }
+
+        let normalizedApplied: string | null = null;
+        let previousValue: string | null = null;
+        const batchStmts: D1PreparedStatement[] = [];
+        let underlyingAuditAction = 'DETAINEE_UPDATED';
+
+        if (report.field_name === 'ice_case_number') {
+          normalizedApplied = normalizeIceCaseNumber(rawValueToApply) ?? null;
+          if (!normalizedApplied) {
+            return new Response(
+              JSON.stringify({ error: 'Value could not be normalized as a valid A# / ICE Case Number' }),
+              { status: 400, headers: corsHeaders }
+            );
+          }
+          previousValue = detaineeRow.ice_case_number ?? null;
+          batchStmts.push(
+            env.DB.prepare(
+              `UPDATE detainees
+               SET ice_case_number = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND EXISTS (SELECT 1 FROM penpal_change_reports WHERE id = ? AND status = 'pending')`
+            ).bind(normalizedApplied, report.detainee_id, reportId)
+          );
+        } else if (report.field_name === 'country') {
+          normalizedApplied = normalizeCountry(rawValueToApply) ?? null;
+          if (!normalizedApplied) {
+            return new Response(
+              JSON.stringify({ error: 'Value could not be normalized as a valid Country of Origin' }),
+              { status: 400, headers: corsHeaders }
+            );
+          }
+          previousValue = detaineeRow.country ?? null;
+          batchStmts.push(
+            env.DB.prepare(
+              `UPDATE detainees
+               SET country = ?, updated_at = CURRENT_TIMESTAMP
+               WHERE id = ? AND EXISTS (SELECT 1 FROM penpal_change_reports WHERE id = ? AND status = 'pending')`
+            ).bind(normalizedApplied, report.detainee_id, reportId)
+          );
+        } else if (report.field_name === 'judge_ordered') {
+          normalizedApplied = normalizeJudgeOrdered(rawValueToApply) ?? null;
+          if (!normalizedApplied) {
+            return new Response(
+              JSON.stringify({ error: 'Value could not be normalized as a valid EOIR Case Status' }),
+              { status: 400, headers: corsHeaders }
+            );
+          }
+          underlyingAuditAction = 'LEGAL_PROCEEDING_MODIFIED';
+
+          let targetDetentionId: string | null = null;
+          if (report.detention_id) {
+            const owned = await env.DB.prepare(
+              'SELECT id FROM detentions WHERE id = ? AND detainee_id = ?'
+            ).bind(report.detention_id, report.detainee_id).first<{ id: string }>();
+            targetDetentionId = owned?.id ?? null;
+          }
+          if (!targetDetentionId) {
+            const latestStay = await env.DB.prepare(
+              'SELECT id FROM detentions WHERE detainee_id = ? ORDER BY book_date_gcj DESC, created_at DESC LIMIT 1'
+            ).bind(report.detainee_id).first<{ id: string }>();
+            targetDetentionId = latestStay?.id ?? null;
+          }
+          if (!targetDetentionId) {
+            return new Response(
+              JSON.stringify({ error: 'Cannot apply EOIR Case Status because this detainee has no detention stay record' }),
+              { status: 400, headers: corsHeaders }
+            );
+          }
+
+          const existingLp = await env.DB.prepare(
+            'SELECT id, judge_ordered FROM legal_proceedings WHERE detention_id = ? ORDER BY id DESC LIMIT 1'
+          ).bind(targetDetentionId).first<{ id: number; judge_ordered: string | null }>();
+          previousValue = existingLp?.judge_ordered ?? null;
+
+          if (existingLp?.id) {
+            batchStmts.push(
+              env.DB.prepare(
+                `UPDATE legal_proceedings
+                 SET judge_ordered = ?
+                 WHERE id = ? AND EXISTS (SELECT 1 FROM penpal_change_reports WHERE id = ? AND status = 'pending')`
+              ).bind(normalizedApplied, existingLp.id, reportId)
+            );
+          } else {
+            batchStmts.push(
+              env.DB.prepare(
+                `INSERT INTO legal_proceedings (detention_id, judge_ordered)
+                 SELECT ?, ?
+                 WHERE EXISTS (SELECT 1 FROM penpal_change_reports WHERE id = ? AND status = 'pending')`
+              ).bind(targetDetentionId, normalizedApplied, reportId)
+            );
+          }
+        } else {
+          return new Response(JSON.stringify({ error: 'Unsupported report field_name' }), { status: 400, headers: corsHeaders });
+        }
+
+        batchStmts.push(
+          env.DB.prepare(
+            `UPDATE penpal_change_reports
+             SET status = 'approved',
+                 reviewed_by_user_id = ?,
+                 reviewed_by_email = ?,
+                 reviewed_by_name = ?,
+                 reviewed_at = CURRENT_TIMESTAMP,
+                 review_note = ?,
+                 applied_value = ?
+             WHERE id = ? AND status = 'pending'`
+          ).bind(
+            authUser.id,
+            authUser.email,
+            authUser.name || authUser.email,
+            reviewNote,
+            normalizedApplied,
+            reportId
+          )
+        );
+
+        const batchResults = await env.DB.batch(batchStmts);
+        const statusUpdateResult = batchResults[batchResults.length - 1];
+        if (!statusUpdateResult?.meta?.changes) {
+          return new Response(JSON.stringify({ error: 'Change report was already reviewed' }), { status: 409, headers: corsHeaders });
+        }
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'CHANGE_REPORT_APPROVED',
+          report.detainee_id,
+          {
+            reportId,
+            fieldName: report.field_name,
+            before: previousValue,
+            proposedValue: report.proposed_value,
+            appliedValue: normalizedApplied,
+            reviewNote,
+            submittedByEmail: report.submitted_by_email || null
+          },
+          request
+        );
+
+        if (String(previousValue ?? '') !== String(normalizedApplied ?? '')) {
+          await recordAuditLog(
+            env.DB,
+            authUser,
+            underlyingAuditAction,
+            report.detainee_id,
+            {
+              source: 'penpal_change_report',
+              reportId,
+              changedFields: [report.field_name],
+              diffs: [{ field: report.field_name, before: previousValue, after: normalizedApplied }]
+            },
+            request
+          );
+        }
+
+        const updated = await env.DB.prepare('SELECT * FROM penpal_change_reports WHERE id = ?').bind(reportId).first<any>();
+        return new Response(
+          JSON.stringify({
+            success: true,
+            report: updated,
+            appliedValue: normalizedApplied,
+            previousValue
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
       // 9. Detainees: Master-Detail by ID (All roles; `penpal` strictly scoped to active/former matches)
       if (path.startsWith('/api/detainees/') && method === 'GET') {
         const detaineeId = path.split('/api/detainees/')[1];
@@ -4287,6 +4870,7 @@ export default {
           return new Response(JSON.stringify({ success: true, scope: 'staging', orphanedRelational: true }), { status: 200, headers: corsHeaders });
         } else if (scope === 'relational') {
           await env.DB.batch([
+            env.DB.prepare('DELETE FROM penpal_change_reports;'),
             env.DB.prepare('DELETE FROM correspondence_notes;'),
             env.DB.prepare('DELETE FROM correspondence;'),
             env.DB.prepare('DELETE FROM legal_proceedings;'),
@@ -4304,6 +4888,7 @@ export default {
           // Full Reset (scope === 'all')
           await env.DB.batch([
             env.DB.prepare('DELETE FROM dynamic_records;'),
+            env.DB.prepare('DELETE FROM penpal_change_reports;'),
             env.DB.prepare('DELETE FROM correspondence_notes;'),
             env.DB.prepare('DELETE FROM correspondence;'),
             env.DB.prepare('DELETE FROM legal_proceedings;'),
@@ -4417,6 +5002,10 @@ export default {
               WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
             `),
             env.DB.prepare(`
+              DELETE FROM penpal_change_reports
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
               DELETE FROM correspondence_notes
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
             `),
@@ -4491,6 +5080,10 @@ export default {
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
             // 4. Delete correspondence & notes for detainees who no longer have detentions
             env.DB.prepare(`
+              DELETE FROM penpal_change_reports
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
               DELETE FROM correspondence_notes
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
             `),
@@ -4536,6 +5129,10 @@ export default {
               WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
             `),
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
+            env.DB.prepare(`
+              DELETE FROM penpal_change_reports
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
             env.DB.prepare(`
               DELETE FROM correspondence_notes
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)

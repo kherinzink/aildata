@@ -466,6 +466,141 @@ async function main() {
   const penpalAfterUnhide = await api(penpalAToken, 'GET', '/api/detainees/det_1');
   assert.equal(penpalAfterUnhide.json.correspondenceNotes.length, 2, 'Unhidden note should be visible again');
 
+  console.log('5a2. Testing Penpal Data Change Reports (A#, Country, EOIR Status) & Analyst/Admin Review Workflow...');
+  // Viewer blocked from submitting or viewing change reports
+  assert.equal(
+    (await api(viewerToken, 'POST', '/api/detainees/det_1/change-reports', { fieldName: 'country', proposedValue: 'Honduras' })).status,
+    403
+  );
+  assert.equal((await api(viewerToken, 'GET', '/api/change-reports')).status, 403);
+
+  // Penpal B: 404 on non-matched det_1, 403 on former-only match det_3
+  assert.equal(
+    (await api(penpalBToken, 'POST', '/api/detainees/det_1/change-reports', { fieldName: 'country', proposedValue: 'Honduras' })).status,
+    404
+  );
+  assert.equal(
+    (await api(penpalBToken, 'POST', '/api/detainees/det_3/change-reports', { fieldName: 'country', proposedValue: 'Honduras' })).status,
+    403
+  );
+
+  // Validation: disallowed field & formula prefix rejected
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/change-reports', { fieldName: 'name', proposedValue: 'New Name' })).status,
+    400
+  );
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/change-reports', { fieldName: 'country', proposedValue: '=HYPERLINK("x")' })).status,
+    400
+  );
+
+  // Penpal A submits reports for all 3 fields on active match det_1
+  const repA = await api(penpalAToken, 'POST', '/api/detainees/det_1/change-reports', {
+    fieldName: 'ice_case_number',
+    proposedValue: '222-333-444',
+    reporterNotes: 'Detainee shared A# in letter dated Dec 20',
+  });
+  assert.equal(repA.status, 201, JSON.stringify(repA.json));
+  // Duplicate pending report rejected with 409
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/change-reports', {
+      fieldName: 'ice_case_number',
+      proposedValue: '222-333-444',
+    })).status,
+    409
+  );
+
+  const repCountry = await api(penpalAToken, 'POST', '/api/detainees/det_1/change-reports', {
+    fieldName: 'country',
+    proposedValue: 'Honduras',
+    reporterNotes: 'Corrected country of origin',
+  });
+  assert.equal(repCountry.status, 201);
+
+  const repEoir = await api(penpalAToken, 'POST', '/api/detainees/det_1/change-reports', {
+    fieldName: 'judge_ordered',
+    proposedValue: 'VolDep',
+    reporterNotes: 'Confirmed via EOIR automated case status line',
+  });
+  assert.equal(repEoir.status, 201);
+
+  // Scoping: Penpal B sees 0 reports; Coordinator sees 0 (only own); Penpal A sees 3; Analyst & Admin see 3 pending
+  assert.equal((await api(penpalBToken, 'GET', '/api/change-reports')).json.total, 0);
+  assert.equal((await api(coordToken, 'GET', '/api/change-reports')).json.total, 0);
+  assert.equal((await api(penpalAToken, 'GET', '/api/change-reports')).json.total, 3);
+  const analystQueue = await api(analystToken, 'GET', '/api/change-reports?status=pending');
+  assert.equal(analystQueue.status, 200);
+  assert.equal(analystQueue.json.counts.pending, 3);
+
+  // Only Analyst & Admin can review; Penpal, Viewer, and Coordinator must receive 403
+  for (const [label, tok] of [
+    ['penpal', penpalAToken],
+    ['viewer', viewerToken],
+    ['penpal_coordinator', coordToken],
+  ]) {
+    const denyRev = await api(tok, 'POST', `/api/change-reports/${repA.json.report.id}/review`, {
+      decision: 'approve',
+    });
+    assert.equal(denyRev.status, 403, `Expected 403 for ${label} reviewing change report, got ${denyRev.status}`);
+  }
+
+  // Analyst approves A# report (adjusting formatting via appliedValue) -> writes to detainees.ice_case_number
+  const approveA = await api(analystToken, 'POST', `/api/change-reports/${repA.json.report.id}/review`, {
+    decision: 'approve',
+    appliedValue: 'A222333444',
+    reviewNote: 'Verified against ICE locator',
+  });
+  assert.equal(approveA.status, 200, JSON.stringify(approveA.json));
+  assert.equal(approveA.json.appliedValue, 'A222333444');
+  assert.equal(db.prepare('SELECT ice_case_number FROM detainees WHERE id = ?').get('det_1').ice_case_number, 'A222333444');
+
+  // Re-reviewing already-approved report must fail with 409
+  assert.equal(
+    (await api(adminToken, 'POST', `/api/change-reports/${repA.json.report.id}/review`, { decision: 'reject' })).status,
+    409
+  );
+
+  // Admin approves Country report -> normalizes to 'Honduras' and writes to detainees.country
+  const approveCountry = await api(adminToken, 'POST', `/api/change-reports/${repCountry.json.report.id}/review`, {
+    decision: 'approve',
+  });
+  assert.equal(approveCountry.status, 200, JSON.stringify(approveCountry.json));
+  assert.equal(approveCountry.json.appliedValue, 'Honduras');
+  assert.equal(db.prepare('SELECT country FROM detainees WHERE id = ?').get('det_1').country, 'Honduras');
+
+  // Analyst approves EOIR Case Status report -> creates/updates legal_proceedings.judge_ordered on dt_1
+  const approveEoir = await api(analystToken, 'POST', `/api/change-reports/${repEoir.json.report.id}/review`, {
+    decision: 'approve',
+    reviewNote: 'Confirmed EOIR voluntary departure',
+  });
+  assert.equal(approveEoir.status, 200, JSON.stringify(approveEoir.json));
+  assert.equal(approveEoir.json.appliedValue, 'VolDep');
+  assert.equal(
+    db.prepare('SELECT judge_ordered FROM legal_proceedings WHERE detention_id = ?').get('dt_1').judge_ordered,
+    'VolDep'
+  );
+
+  // Penpal A submits a report that Admin rejects -> live DB value must NOT change, reviewer email redacted for Penpal A
+  const repRejectTarget = await api(penpalAToken, 'POST', '/api/detainees/det_1/change-reports', {
+    fieldName: 'country',
+    proposedValue: 'El Salvador',
+  });
+  assert.equal(repRejectTarget.status, 201);
+  const rejectRes = await api(adminToken, 'POST', `/api/change-reports/${repRejectTarget.json.report.id}/review`, {
+    decision: 'reject',
+    reviewNote: 'Confirmed Honduras on intake sheet',
+  });
+  assert.equal(rejectRes.status, 200);
+  assert.equal(db.prepare('SELECT country FROM detainees WHERE id = ?').get('det_1').country, 'Honduras');
+
+  const penpalAReportsAfter = await api(penpalAToken, 'GET', '/api/change-reports');
+  assert.equal(penpalAReportsAfter.json.counts.approved, 3);
+  assert.equal(penpalAReportsAfter.json.counts.rejected, 1);
+  assert.ok(
+    penpalAReportsAfter.json.reports.every(r => r.reviewed_by_email === null && r.reviewed_by_user_id === null),
+    'Reviewer internal emails/IDs must be redacted for penpal users'
+  );
+
   console.log('5b. Testing Security Hardening (Passkey-only password block, blocked update-user, display-name collision & no name-based auto-link)...');
   // Blocked Better Auth /api/auth/update-user & /api/auth/delete-user
   assert.equal((await api(penpalAToken, 'POST', '/api/auth/update-user', { name: '=EVIL()' })).status, 405);
@@ -551,6 +686,9 @@ async function main() {
     'CORRESPONDENCE_NOTE_ADDED',
     'CORRESPONDENCE_NOTE_HIDDEN',
     'CORRESPONDENCE_NOTE_UNHIDDEN',
+    'CHANGE_REPORT_SUBMITTED',
+    'CHANGE_REPORT_APPROVED',
+    'CHANGE_REPORT_REJECTED',
     'PENPAL_ACCOUNT_LINKED',
     'PENPAL_ROSTER_EXPORTED',
     'CORRESPONDENCE_AUTO_ENDED',

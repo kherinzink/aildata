@@ -138,6 +138,32 @@ CREATE TABLE IF NOT EXISTS correspondence_notes (
     FOREIGN KEY(hidden_by_user_id) REFERENCES user(id) ON DELETE SET NULL
 );
 
+-- Penpal Data Change Reports (A#, Country of Origin, EOIR Case Status)
+CREATE TABLE IF NOT EXISTS penpal_change_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    detainee_id TEXT NOT NULL,
+    detention_id TEXT,
+    field_name TEXT NOT NULL,
+    current_value TEXT,
+    proposed_value TEXT NOT NULL,
+    reporter_notes TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    submitted_by_user_id TEXT,
+    submitted_by_email TEXT,
+    submitted_by_name TEXT,
+    submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    reviewed_by_user_id TEXT,
+    reviewed_by_email TEXT,
+    reviewed_by_name TEXT,
+    reviewed_at DATETIME,
+    review_note TEXT,
+    applied_value TEXT,
+    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
+    FOREIGN KEY(detention_id) REFERENCES detentions(id) ON DELETE SET NULL,
+    FOREIGN KEY(submitted_by_user_id) REFERENCES user(id) ON DELETE SET NULL,
+    FOREIGN KEY(reviewed_by_user_id) REFERENCES user(id) ON DELETE SET NULL
+);
+
 -- 4. Better Auth Tables (Users, Sessions, Accounts, TOTP 2FA, Passkeys, Rate Limiting)
 CREATE TABLE IF NOT EXISTS user (
     id TEXT PRIMARY KEY,

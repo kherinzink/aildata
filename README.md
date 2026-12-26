@@ -84,7 +84,7 @@ aildata/
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       ├── entityInspector.ts  # Allowlisted, bounded Admin entity counts, repeats (>1) & row inspector
 │       └── retention.ts        # 3-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0020_*.sql)
+├── migrations/                 # D1 SQL migrations (0002_ through 0021_*.sql)
 ├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
@@ -128,6 +128,9 @@ aildata/
 | `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized detainees (`limit` `1..1000`); `penpal` unconditionally scoped to own active/former matches; coordinator/analyst/admin support `?myMatches=true` plus custody & penpal filters |
 | `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile, correspondence history & check-in notes (`404` for `penpal` on unmatched IDs) |
 | `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`) |
+| `POST /api/detainees/:id/change-reports` | **Penpal** (active match) / **Coordinator+** | Submits a pending A#, Country of Origin, or EOIR Case Status change report (`CHANGE_REPORT_SUBMITTED`) |
+| `GET /api/change-reports` | **Penpal** (own) / **Analyst+** (all) | Lists pending/reviewed change reports with live current values & status counts (`viewer` blocked) |
+| `POST /api/change-reports/:id/review` | **Analyst** / **Admin** | Approves (normalizes & atomically applies to D1) or rejects a pending change report (`CHANGE_REPORT_APPROVED` / `CHANGE_REPORT_REJECTED`) |
 | `GET /api/stats` | All roles | Returns aggregate-only server-side SQL analytics (supports `?asOf=YYYY-MM-DD`, zero individual PII) and live row counts for all normalized relational tables |
 | `GET /api/records` | **Analyst** | Returns paginated raw staging snapshots (`limit` `1..500`, optional `?category=`) |
 | `PATCH /api/detainees/:id` | **Coordinator** (corr-only) / **Analyst+** | `penpal_coordinator` edits `penpal`/`penpal_user_id`/`loc_note` only; `analyst`/`admin` edit all fields |

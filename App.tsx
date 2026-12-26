@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView, ActivityIndicator } from 'react-native';
-import { initializeDatabase, getTableNames, getStorageMode, getCurrentSessionUser, logoutUser, setUnauthorizedCallback, AuthUser } from './src/services/dataService';
+import { initializeDatabase, getTableNames, getStorageMode, getCurrentSessionUser, getChangeReports, logoutUser, setUnauthorizedCallback, AuthUser } from './src/services/dataService';
 import { SpreadsheetView } from './src/views/SpreadsheetView';
 import { DashboardView } from './src/views/DashboardView';
 import { ImportFileView } from './src/views/ImportFileView';
@@ -11,6 +11,7 @@ import { AdminView } from './src/views/AdminView';
 import { AnalyticsView } from './src/views/AnalyticsView';
 import { MyPenpalsView } from './src/views/MyPenpalsView';
 import { PenpalCoordinatorView } from './src/views/PenpalCoordinatorView';
+import { ChangeReportsView } from './src/views/ChangeReportsView';
 import { AccountSecurityModal } from './src/components/AccountSecurityModal';
 import { THEME } from './src/theme/colors';
 
@@ -41,10 +42,11 @@ export default function App() {
     hydrateSession();
   }, []);
 
-  const [activeTab, setActiveTab] = useState<'my_penpals' | 'dashboard' | 'penpals' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'my_penpals' | 'dashboard' | 'penpals' | 'change_reports' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
   const [dbStatus, setDbStatus] = useState<string>('Initializing...');
   const [storageMode, setStorageMode] = useState<string>('');
   const [tables, setTables] = useState<string[]>([]);
+  const [pendingReportsCount, setPendingReportsCount] = useState<number>(0);
   const [refreshKey, setRefreshKey] = useState<number>(0);
 
   const loadData = async (roleOverride?: string) => {
@@ -58,6 +60,16 @@ export default function App() {
         setTables(tableList);
       } else {
         setTables([]);
+      }
+      if (effectiveRole === 'admin' || effectiveRole === 'analyst') {
+        try {
+          const repRes = await getChangeReports({ status: 'pending', limit: 1, offset: 0 });
+          setPendingReportsCount(repRes.counts?.pending || 0);
+        } catch {
+          // Non-fatal badge fetch error
+        }
+      } else {
+        setPendingReportsCount(0);
       }
       setRefreshKey(prev => prev + 1);
     } catch (error: any) {
@@ -247,6 +259,20 @@ export default function App() {
                 </TouchableOpacity>
               )}
 
+              {canModify && (
+                <TouchableOpacity
+                  style={[styles.tab, activeTab === 'change_reports' && styles.activeTab]}
+                  onPress={() => {
+                    setActiveTab('change_reports');
+                    loadData();
+                  }}
+                >
+                  <Text style={[styles.tabText, activeTab === 'change_reports' && styles.activeTabText]}>
+                    📝 Change Reports{pendingReportsCount > 0 ? ` (${pendingReportsCount})` : ''}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
               {canAccessAnalytics && (
                 <TouchableOpacity 
                   style={[styles.tab, activeTab === 'analytics' && styles.activeTab]} 
@@ -316,6 +342,9 @@ export default function App() {
         )}
         {!isPenpal && activeTab === 'penpals' && canManagePenpals && (
           <PenpalCoordinatorView refreshKey={refreshKey} onDataChanged={loadData} />
+        )}
+        {!isPenpal && activeTab === 'change_reports' && canModify && (
+          <ChangeReportsView refreshKey={refreshKey} onDataChanged={loadData} />
         )}
         {!isPenpal && activeTab === 'analytics' && canAccessAnalytics && <AnalyticsView onDataChanged={loadData} />}
         {!isPenpal && activeTab === 'spreadsheet' && <SpreadsheetView refreshKey={refreshKey} />}
