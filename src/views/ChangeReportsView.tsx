@@ -202,7 +202,7 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
       setSelectedDetainee({
         id: report.detainee_id,
         name: detail.detainee?.name,
-        jacket_number: detail.detainee?.jacket_number,
+        jacket_number: latestStay?.jacket_number || detail.detainee?.jacket_number || undefined,
         ice_case_number: detail.detainee?.ice_case_number,
         age: detail.detainee?.age,
         race: detail.detainee?.race,

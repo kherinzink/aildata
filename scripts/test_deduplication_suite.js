@@ -89,7 +89,6 @@ async function runTestSuite() {
         rowIndex: idx,
         normalized: {
           detainee: {
-            jacket_number: r['Jacket Number'],
             name: r['Name'],
             age: r['Age'],
             sex: r['Sex'],
@@ -98,6 +97,7 @@ async function runTestSuite() {
             ice_case_number: r['ICE Case Number/A#']
           },
           detention: {
+            jacket_number: r['Jacket Number'],
             book_date_gcj: r['Book Date in GCJ'],
             cell: r['Cell']
           },

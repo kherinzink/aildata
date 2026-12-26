@@ -34,7 +34,7 @@ export interface FieldDiff {
 
 export interface ExistingDetaineeRef {
   id: string;
-  jacket_number: string | null;
+  jacket_number?: string | null; // Derived from latest stay for display compatibility
   name: string | null;
   age: string | null;
   race: string | null;
@@ -48,6 +48,7 @@ export interface ExistingDetaineeRef {
 export interface ExistingDetentionRef {
   id: string;
   detainee_id: string;
+  jacket_number: string | null;
   book_date_gcj: string | null;
   departure_date: string | null;
   cell: string | null;
@@ -468,7 +469,7 @@ export interface ConcurrentCustodyConflictResult {
  */
 export function checkConcurrentCustodyConflict(params: {
   existingJacket?: string | null;
-  existingStays: Array<{ book_date_gcj?: string | null; departure_date?: string | null }>;
+  existingStays: Array<{ jacket_number?: string | null; book_date_gcj?: string | null; departure_date?: string | null }>;
   incomingJacket?: string | null;
   incomingBookDate?: string | null;
   incomingDepartureDate?: string | null;
@@ -482,7 +483,7 @@ export function checkConcurrentCustodyConflict(params: {
     return { conflict: false };
   }
 
-  const exJacket = normalizeIdentifier(params.existingJacket);
+  const exJacket = normalizeIdentifier(openStay.jacket_number ?? params.existingJacket);
   const inJacket = normalizeIdentifier(params.incomingJacket);
   if (exJacket && inJacket && exJacket !== inJacket) {
     return {
@@ -555,12 +556,12 @@ function computeFieldDiffs(
 
   addField('name', 'Full Name', existingDetainee?.name, incomingDetainee.name);
   addField('ice_case_number', 'ICE A# / Case #', existingDetainee?.ice_case_number, incomingDetainee.ice_case_number);
-  addField('jacket_number', 'Jacket Number', existingDetainee?.jacket_number, incomingDetainee.jacket_number);
   addField('age', 'Age', existingDetainee?.age, incomingDetainee.age);
   addField('race', 'Race', existingDetainee?.race, incomingDetainee.race);
   addField('sex', 'Sex / Gender', existingDetainee?.sex, incomingDetainee.sex);
   addField('country', 'Country of Origin', existingDetainee?.country, incomingDetainee.country);
 
+  addField('jacket_number', 'Jacket Number', existingDetention?.jacket_number, incomingDetention.jacket_number);
   addField('book_date_gcj', 'Booking Date', existingDetention?.book_date_gcj, incomingDetention.book_date_gcj);
   addField('departure_date', 'Departure Date', existingDetention?.departure_date, incomingDetention.departure_date);
   addField('days_prior_facility', 'Days Prior Facility', existingDetention?.days_prior_facility, incomingDetention.days_prior_facility);
@@ -635,7 +636,7 @@ async function fetchCandidateDetainees(
         SELECT DISTINCT d.*
         FROM detainees d
         INNER JOIN detentions dt ON dt.detainee_id = d.id
-        WHERE UPPER(TRIM(d.jacket_number)) IN (${placeholders})
+        WHERE UPPER(TRIM(dt.jacket_number)) IN (${placeholders})
           AND (
             dt.departure_date IS NULL
             OR TRIM(dt.departure_date) = ''
@@ -706,7 +707,7 @@ async function fetchCandidateDetentions(
     const placeholders = chunk.map(() => '?').join(', ');
     const res = await db
       .prepare(`
-        SELECT d.id, d.detainee_id, d.book_date_gcj, d.departure_date, d.cell, d.days_prior_facility,
+        SELECT d.id, d.detainee_id, d.jacket_number, d.book_date_gcj, d.departure_date, d.cell, d.days_prior_facility,
                f_from.name AS came_from,
                f_to.name AS sent_to,
                a.name AS delivering_agency,
@@ -801,8 +802,8 @@ export async function analyzeSpreadsheetRows(
     if (entity.detainee.name) {
       namesSet.add(entity.detainee.name.trim().toLowerCase());
     }
-    if (entity.detainee.jacket_number && isStayOpen(entity.detention.departure_date)) {
-      activeCustodyJacketsSet.add(entity.detainee.jacket_number.trim());
+    if (entity.detention.jacket_number && isStayOpen(entity.detention.departure_date)) {
+      activeCustodyJacketsSet.add(entity.detention.jacket_number.trim());
     }
   }
 
@@ -845,11 +846,15 @@ export async function analyzeSpreadsheetRows(
       byIce.set(ic, list);
     }
 
-    const jk = normalizeIdentifier(cd.jacket_number);
-    if (jk) {
-      const stays = detentionsByDetainee.get(cd.id) || [];
-      if (stays.some((s) => isStayOpen(s.departure_date))) {
-        const list = byActiveJacket.get(jk) || [];
+    const stays = detentionsByDetainee.get(cd.id) || [];
+    // Populate derived latest-stay jacket_number on ExistingDetaineeRef for UI summary display
+    cd.jacket_number = stays.find((s) => s.jacket_number)?.jacket_number ?? null;
+    for (const st of stays) {
+      if (!isStayOpen(st.departure_date)) continue;
+      const jk = normalizeIdentifier(st.jacket_number);
+      if (!jk) continue;
+      const list = byActiveJacket.get(jk) || [];
+      if (!list.some((x) => x.id === cd.id)) {
         list.push(cd);
         byActiveJacket.set(jk, list);
       }
@@ -879,7 +884,7 @@ export async function analyzeSpreadsheetRows(
     const { index, entity, rawJson } = item;
     const { detainee, detention, charges, legal, habeas, correspondence } = entity;
 
-    const normJacket = normalizeIdentifier(detainee.jacket_number);
+    const normJacket = normalizeIdentifier(detention.jacket_number);
     const normIce = normalizeIceKey(detainee.ice_case_number);
     const reliableIce = isReliableIceKey(normIce) ? normIce : null;
     const canonName = canonicalNameKey(detainee.name);
@@ -967,9 +972,8 @@ export async function analyzeSpreadsheetRows(
       for (const cd of baseCompatible) {
         const cdStays = detentionsByDetainee.get(cd.id) || [];
         const custodyConflict = checkConcurrentCustodyConflict({
-          existingJacket: cd.jacket_number,
           existingStays: cdStays,
-          incomingJacket: detainee.jacket_number,
+          incomingJacket: detention.jacket_number,
           incomingBookDate: detention.book_date_gcj,
           incomingDepartureDate: detention.departure_date,
           sameFile: false,
@@ -1002,14 +1006,21 @@ export async function analyzeSpreadsheetRows(
         matchedDetainee = compatibleCandidates[0];
       } else if (compatibleCandidates.length > 1 && normJacket) {
         // Use Jacket # strictly as a tie-breaker when multiple DB detainees share the exact same Full Name & compatible age
-        const jacketTieBreak = compatibleCandidates.find((cd) => normalizeIdentifier(cd.jacket_number) === normJacket);
+        const jacketTieBreak = compatibleCandidates.find((cd) =>
+          (detentionsByDetainee.get(cd.id) || []).some((s) => normalizeIdentifier(s.jacket_number) === normJacket)
+        );
         if (jacketTieBreak) matchedDetainee = jacketTieBreak;
       } else if (compatibleCandidates.length === 0 && candidateConflicts.length > 0) {
         // Same Name (+ compatible country / no conflicting ICE A#) exists in DB, but concurrent-custody jacket or age conflicts ->
         // flag KEY_CONFLICT defaulting to Create Separate Person so analysts can review & catch typos.
         const preferredConflict =
-          (normJacket ? candidateConflicts.find((c) => normalizeIdentifier(c.detainee.jacket_number) === normJacket) : undefined) ||
-          candidateConflicts[0];
+          (normJacket
+            ? candidateConflicts.find((c) =>
+                (detentionsByDetainee.get(c.detainee.id) || []).some(
+                  (s) => normalizeIdentifier(s.jacket_number) === normJacket
+                )
+              )
+            : undefined) || candidateConflicts[0];
         matchedDetainee = preferredConflict.detainee;
         conflictReasonDetail = preferredConflict.reason;
         matchQuality = preferredConflict.kind;
@@ -1301,9 +1312,9 @@ function applyCuratedOverrides(
 
     switch (field) {
       case 'jacket_number':
-        beforeVal = next.detainee.jacket_number ?? null;
-        next.detainee.jacket_number = rawVal ?? undefined;
-        afterVal = next.detainee.jacket_number ?? null;
+        beforeVal = next.detention.jacket_number ?? null;
+        next.detention.jacket_number = rawVal ?? undefined;
+        afterVal = next.detention.jacket_number ?? null;
         break;
       case 'name':
         beforeVal = next.detainee.name ?? null;
@@ -1782,14 +1793,13 @@ export async function commitCuratedIngestion(
       sex: string | null;
       race: string | null;
       ice_case_number: string | null;
-      jacket_number: string | null;
     }
   >();
   for (let i = 0; i < allReferencedDetaineeIds.length; i += 90) {
     const chunk = allReferencedDetaineeIds.slice(i, i + 90);
     const placeholders = chunk.map(() => '?').join(', ');
     const { results } = await db
-      .prepare(`SELECT id, name, age, country, sex, race, ice_case_number, jacket_number FROM detainees WHERE id IN (${placeholders})`)
+      .prepare(`SELECT id, name, age, country, sex, race, ice_case_number FROM detainees WHERE id IN (${placeholders})`)
       .bind(...chunk)
       .all<any>();
     for (const r of results || []) {
@@ -1801,7 +1811,6 @@ export async function commitCuratedIngestion(
           sex: r.sex ?? null,
           race: r.race ?? null,
           ice_case_number: r.ice_case_number ?? null,
-          jacket_number: r.jacket_number ?? null,
         });
       }
     }
@@ -1809,18 +1818,19 @@ export async function commitCuratedIngestion(
 
   const existingDetentionSnapshotMap = new Map<
     string,
-    { book_date_gcj: string | null; departure_date: string | null; cell: string | null }
+    { jacket_number: string | null; book_date_gcj: string | null; departure_date: string | null; cell: string | null }
   >();
   for (let i = 0; i < allReferencedDetentionIds.length; i += 90) {
     const chunk = allReferencedDetentionIds.slice(i, i + 90);
     const placeholders = chunk.map(() => '?').join(', ');
     const { results } = await db
-      .prepare(`SELECT id, book_date_gcj, departure_date, cell FROM detentions WHERE id IN (${placeholders})`)
+      .prepare(`SELECT id, jacket_number, book_date_gcj, departure_date, cell FROM detentions WHERE id IN (${placeholders})`)
       .bind(...chunk)
       .all<any>();
     for (const r of results || []) {
       if (r?.id) {
         existingDetentionSnapshotMap.set(r.id, {
+          jacket_number: r.jacket_number ?? null,
           book_date_gcj: r.book_date_gcj ?? null,
           departure_date: r.departure_date ?? null,
           cell: r.cell ?? null,
@@ -1835,28 +1845,29 @@ export async function commitCuratedIngestion(
   //     one person can NEVER hold two concurrent open in-custody stays.
   const latestDetentionByDetainee = new Map<
     string,
-    { id: string; book_date_gcj: string | null; departure_date: string | null; cell: string | null }
+    { id: string; jacket_number: string | null; book_date_gcj: string | null; departure_date: string | null; cell: string | null }
   >();
   const existingOpenStayByDetainee = new Map<
     string,
-    { id: string; book_date_gcj: string | null; departure_date: string | null; cell: string | null }
+    { id: string; jacket_number: string | null; book_date_gcj: string | null; departure_date: string | null; cell: string | null }
   >();
   for (let i = 0; i < allReferencedDetaineeIds.length; i += 90) {
     const chunk = allReferencedDetaineeIds.slice(i, i + 90);
     const placeholders = chunk.map(() => '?').join(', ');
     const { results } = await db
       .prepare(`
-        SELECT id, detainee_id, book_date_gcj, departure_date, cell
+        SELECT id, detainee_id, jacket_number, book_date_gcj, departure_date, cell
         FROM detentions
         WHERE detainee_id IN (${placeholders})
         ORDER BY book_date_gcj DESC, created_at DESC
       `)
       .bind(...chunk)
-      .all<{ id: string; detainee_id: string; book_date_gcj: string | null; departure_date: string | null; cell: string | null }>();
+      .all<{ id: string; detainee_id: string; jacket_number: string | null; book_date_gcj: string | null; departure_date: string | null; cell: string | null }>();
     for (const r of results || []) {
       if (!r?.detainee_id || !r.id) continue;
       const stayRef = {
         id: r.id,
+        jacket_number: r.jacket_number ?? null,
         book_date_gcj: r.book_date_gcj ?? null,
         departure_date: r.departure_date ?? null,
         cell: r.cell ?? null,
@@ -1869,6 +1880,7 @@ export async function commitCuratedIngestion(
       }
       if (!existingDetentionSnapshotMap.has(r.id)) {
         existingDetentionSnapshotMap.set(r.id, {
+          jacket_number: stayRef.jacket_number,
           book_date_gcj: stayRef.book_date_gcj,
           departure_date: stayRef.departure_date,
           cell: stayRef.cell,
@@ -1908,7 +1920,7 @@ export async function commitCuratedIngestion(
     sex: d.sex || null,
     race: d.race || null,
     ice_case_number: d.ice_case_number || null,
-    jacket_number: d.jacket_number || null,
+    jacket_number: dt.jacket_number || null,
     book_date_gcj: dt.book_date_gcj || null,
     departure_date: dt.departure_date || null,
     cell: dt.cell || null,
@@ -1920,7 +1932,7 @@ export async function commitCuratedIngestion(
     incoming: ImportRowReportSnapshot,
     overriddenFields?: Set<string>,
     includeStayFields: boolean = true,
-    preserveCurrentAgeAndJacket: boolean = false
+    preserveCurrentAge: boolean = false
   ): Array<{ field: string; before: string | null; after: string | null }> => {
     if (!before) return [];
     const detaineeFields: Array<keyof ImportRowReportSnapshot> = [
@@ -1930,9 +1942,8 @@ export async function commitCuratedIngestion(
       'sex',
       'race',
       'ice_case_number',
-      'jacket_number',
     ];
-    const stayFields: Array<keyof ImportRowReportSnapshot> = ['book_date_gcj', 'departure_date', 'cell'];
+    const stayFields: Array<keyof ImportRowReportSnapshot> = ['jacket_number', 'book_date_gcj', 'departure_date', 'cell'];
     const fields = includeStayFields ? [...detaineeFields, ...stayFields] : detaineeFields;
     const changes: Array<{ field: string; before: string | null; after: string | null }> = [];
     for (const field of fields) {
@@ -1944,7 +1955,7 @@ export async function commitCuratedIngestion(
         nextVal = inVal;
       } else if (
         field === 'book_date_gcj' ||
-        (preserveCurrentAgeAndJacket && (field === 'age' || field === 'jacket_number'))
+        (preserveCurrentAge && field === 'age')
       ) {
         // Preserve existing value unless previously NULL (prevents rolling =TODAY() or older historical stays from overwriting)
         nextVal = prevVal ?? inVal;
@@ -2004,7 +2015,7 @@ export async function commitCuratedIngestion(
   >();
   const batchStaysByDetainee = new Map<
     string,
-    Array<{ id: string; bookDate: string | null; departureDate: string | null; cell: string | null; isOpen: boolean; firstRowIndex: number }>
+    Array<{ id: string; jacketNumber: string | null; bookDate: string | null; departureDate: string | null; cell: string | null; isOpen: boolean; firstRowIndex: number }>
   >();
   const batchDetaineeSnapshot = new Map<string, ImportRowReportSnapshot & { firstRowIndex: number }>();
 
@@ -2016,7 +2027,7 @@ export async function commitCuratedIngestion(
     const dt = normalized.detention;
     const incomingSnap = toSnapshot(d, dt);
 
-    const bJacket = normalizeIdentifier(d.jacket_number);
+    const bJacket = normalizeIdentifier(dt.jacket_number);
     const bIceRaw = normalizeIceKey(d.ice_case_number);
     const bIce = isReliableIceKey(bIceRaw) ? bIceRaw : null;
     const bCanonName = canonicalNameKey(d.name);
@@ -2049,7 +2060,7 @@ export async function commitCuratedIngestion(
       if (hit) {
         existingBatchDetaineeId = hit.id;
         intraBatchMatchType = 'INTRA_BATCH_ACTIVE_JACKET';
-        intraBatchMatchDetail = `active-custody Jacket # (${d.jacket_number}) + compatible Full Name`;
+        intraBatchMatchDetail = `active-custody Jacket # (${dt.jacket_number}) + compatible Full Name`;
       }
     }
     // 2. Match within batch by Canonical Full Name + compatible Country, Concurrent-Custody & Age (provided ICE A#s don't conflict)
@@ -2058,13 +2069,14 @@ export async function commitCuratedIngestion(
         if (bIce && entry.ice && bIce !== entry.ice) return false;
         if (bCountry && entry.country && bCountry !== entry.country) return false;
         const entryStays = (batchStaysByDetainee.get(entry.id) || []).map((s) => ({
+          jacket_number: s.jacketNumber,
           book_date_gcj: s.bookDate,
           departure_date: s.departureDate
         }));
         const custodyConflict = checkConcurrentCustodyConflict({
           existingJacket: entry.jacket,
           existingStays: entryStays,
-          incomingJacket: d.jacket_number,
+          incomingJacket: dt.jacket_number,
           incomingBookDate: bookDateNorm,
           incomingDepartureDate: dt.departure_date,
           sameFile: true,
@@ -2091,7 +2103,7 @@ export async function commitCuratedIngestion(
         if (tieBreak) {
           existingBatchDetaineeId = tieBreak.id;
           intraBatchMatchType = 'INTRA_BATCH_NAME';
-          intraBatchMatchDetail = `Canonical Full Name (${d.name || 'UNKNOWN'}) + Jacket # tie-breaker (${d.jacket_number})`;
+          intraBatchMatchDetail = `Canonical Full Name (${d.name || 'UNKNOWN'}) + Jacket # tie-breaker (${dt.jacket_number})`;
         }
       }
     }
@@ -2135,7 +2147,7 @@ export async function commitCuratedIngestion(
             sex: priorSnap.sex,
             race: priorSnap.race,
             ice_case_number: priorSnap.ice_case_number,
-            jacket_number: priorSnap.jacket_number,
+            jacket_number: matchedBatchStay ? matchedBatchStay.jacketNumber : priorSnap.jacket_number,
             book_date_gcj: matchedBatchStay ? matchedBatchStay.bookDate : priorSnap.book_date_gcj,
             departure_date: matchedBatchStay ? matchedBatchStay.departureDate : priorSnap.departure_date,
             cell: matchedBatchStay ? matchedBatchStay.cell : priorSnap.cell,
@@ -2149,12 +2161,11 @@ export async function commitCuratedIngestion(
           : 'earlier row';
 
       // Same person appeared earlier in this same upload -> update detainee & attach or update stay without duplicating person.
-      // If this row is an older departed stay predating an earlier open stay, preserve the current stay's age & jacket_number (fill-only).
+      // If this row is an older departed stay predating an earlier open stay, preserve the current stay's age (fill-only).
       const preserveBatchCurrentProfile = Boolean(skippedNewerOpenBatchStay);
       statements.push(
         db.prepare(`
           UPDATE detainees SET
-            jacket_number = ${preserveBatchCurrentProfile ? 'COALESCE(jacket_number, ?)' : 'COALESCE(?, jacket_number)'},
             name = COALESCE(?, name),
             age = ${preserveBatchCurrentProfile ? 'COALESCE(age, ?)' : 'COALESCE(?, age)'},
             race = COALESCE(?, race),
@@ -2164,7 +2175,6 @@ export async function commitCuratedIngestion(
             updated_at = CURRENT_TIMESTAMP
           WHERE id = ?
         `).bind(
-          d.jacket_number || null,
           d.name || null,
           d.age || null,
           d.race || null,
@@ -2178,8 +2188,8 @@ export async function commitCuratedIngestion(
 
       if (priorSnap) {
         priorSnap.jacket_number = preserveBatchCurrentProfile
-          ? (priorSnap.jacket_number || d.jacket_number || null)
-          : (d.jacket_number || priorSnap.jacket_number);
+          ? (priorSnap.jacket_number || dt.jacket_number || null)
+          : (dt.jacket_number || priorSnap.jacket_number);
         priorSnap.name = d.name || priorSnap.name;
         priorSnap.age = preserveBatchCurrentProfile
           ? (priorSnap.age || d.age || null)
@@ -2242,6 +2252,7 @@ export async function commitCuratedIngestion(
         statements.push(
           db.prepare(`
             UPDATE detentions SET
+              jacket_number = COALESCE(?, jacket_number),
               book_date_gcj = COALESCE(book_date_gcj, ?),
               departure_date = COALESCE(?, departure_date),
               cell = COALESCE(?, cell),
@@ -2251,6 +2262,7 @@ export async function commitCuratedIngestion(
               delivering_agency = COALESCE(?, delivering_agency)
             WHERE id = ? AND detainee_id = ?
           `).bind(
+            dt.jacket_number || null,
             dt.book_date_gcj || null,
             dt.departure_date || null,
             dt.cell || null,
@@ -2266,6 +2278,7 @@ export async function commitCuratedIngestion(
           matchedBatchStay.isOpen = false;
           if (departDateNorm) matchedBatchStay.departureDate = departDateNorm;
         }
+        if (dt.jacket_number) matchedBatchStay.jacketNumber = dt.jacket_number;
         if (!matchedBatchStay.bookDate && bookDateNorm) matchedBatchStay.bookDate = bookDateNorm;
         if (dt.cell) matchedBatchStay.cell = dt.cell;
         updatedDetentions++;
@@ -2304,12 +2317,13 @@ export async function commitCuratedIngestion(
 
         statements.push(
           db.prepare(`
-            INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           `).bind(
             repeatDetentionId,
             existingBatchDetaineeId,
             category,
+            dt.jacket_number || null,
             dt.book_date_gcj || null,
             dt.departure_date || null,
             dt.cell || null,
@@ -2321,6 +2335,7 @@ export async function commitCuratedIngestion(
         );
         priorStays.push({
           id: repeatDetentionId,
+          jacketNumber: dt.jacket_number || null,
           bookDate: bookDateNorm,
           departureDate: departDateNorm,
           cell: dt.cell || null,
@@ -2407,18 +2422,17 @@ export async function commitCuratedIngestion(
       batchByCanonName.set(bCanonName, list);
     }
     batchStaysByDetainee.set(detaineeId, [
-      { id: detentionId, bookDate: bookDateNorm, departureDate: departDateNorm, cell: dt.cell || null, isOpen: stayIsOpen, firstRowIndex: rowIndex }
+      { id: detentionId, jacketNumber: dt.jacket_number || null, bookDate: bookDateNorm, departureDate: departDateNorm, cell: dt.cell || null, isOpen: stayIsOpen, firstRowIndex: rowIndex }
     ]);
     batchDetaineeSnapshot.set(detaineeId, { ...incomingSnap, firstRowIndex: rowIndex });
 
     // Insert detainee
     statements.push(
       db.prepare(`
-        INSERT INTO detainees (id, jacket_number, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        INSERT INTO detainees (id, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       `).bind(
         detaineeId,
-        d.jacket_number || null,
         d.name || 'UNKNOWN',
         d.age || null,
         d.race || null,
@@ -2433,12 +2447,13 @@ export async function commitCuratedIngestion(
     // Insert detention stay
     statements.push(
       db.prepare(`
-        INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       `).bind(
         detentionId,
         detaineeId,
         category,
+        dt.jacket_number || null,
         dt.book_date_gcj || null,
         dt.departure_date || null,
         dt.cell || null,
@@ -2505,7 +2520,7 @@ export async function commitCuratedIngestion(
           sex: refDetainee.sex,
           race: refDetainee.race,
           ice_case_number: refDetainee.ice_case_number,
-          jacket_number: refDetainee.jacket_number,
+          jacket_number: refDetention?.jacket_number ?? null,
           book_date_gcj: refDetention?.book_date_gcj ?? null,
           departure_date: refDetention?.departure_date ?? null,
           cell: refDetention?.cell ?? null,
@@ -2598,11 +2613,10 @@ export async function commitCuratedIngestion(
 
       statements.push(
         db.prepare(`
-          INSERT INTO detainees (id, jacket_number, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+          INSERT INTO detainees (id, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         `).bind(
           newDetaineeId,
-          d.jacket_number || null,
           d.name || 'UNKNOWN',
           d.age || null,
           d.race || null,
@@ -2616,12 +2630,13 @@ export async function commitCuratedIngestion(
 
       statements.push(
         db.prepare(`
-          INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         `).bind(
           newDetentionId,
           newDetaineeId,
           category,
+          dt.jacket_number || null,
           dt.book_date_gcj || null,
           dt.departure_date || null,
           dt.cell || null,
@@ -2678,6 +2693,7 @@ export async function commitCuratedIngestion(
         effectiveTargetDetentionId = existingOpenStay.id;
         coercedIntoOpenStay = true;
         if (existingDbSnap) {
+          existingDbSnap.jacket_number = existingOpenStay.jacket_number;
           existingDbSnap.book_date_gcj = existingOpenStay.book_date_gcj;
           existingDbSnap.departure_date = existingOpenStay.departure_date;
           existingDbSnap.cell = existingOpenStay.cell;
@@ -2686,7 +2702,7 @@ export async function commitCuratedIngestion(
       }
 
       // Merge with existing detainee (explicit overrides overwrite directly even if null; non-overridden fields COALESCE).
-      // If attaching an older departed stay predating the detainee's newer active stay, preserve existing age & jacket_number (fill-only).
+      // If attaching an older departed stay predating the detainee's newer active stay, preserve existing age (fill-only).
       const existingOpenBook = !effectiveTargetDetentionId
         ? existingOpenStay?.book_date_gcj ?? undefined
         : undefined;
@@ -2695,7 +2711,6 @@ export async function commitCuratedIngestion(
       );
 
       const detaineeCols: Array<[string, string | null]> = [
-        ['jacket_number', d.jacket_number || null],
         ['name', d.name || null],
         ['age', d.age || null],
         ['race', d.race || null],
@@ -2705,7 +2720,7 @@ export async function commitCuratedIngestion(
       ];
       const detaineeSetClauses = detaineeCols.map(([col]) => {
         if (overriddenFields.has(col)) return `${col} = ?`;
-        if (preserveCurrentProfile && (col === 'age' || col === 'jacket_number')) {
+        if (preserveCurrentProfile && col === 'age') {
           return `${col} = COALESCE(${col}, ?)`;
         }
         return `${col} = COALESCE(?, ${col})`;
@@ -2729,6 +2744,7 @@ export async function commitCuratedIngestion(
       if (effectiveTargetDetentionId) {
         // Update existing detention stay (ownership already verified above; AND detainee_id = ? enforced as defense-in-depth)
         const detentionCols: Array<[string, any]> = [
+          ['jacket_number', dt.jacket_number || null],
           ['book_date_gcj', dt.book_date_gcj || null],
           ['departure_date', dt.departure_date || null],
           ['cell', dt.cell || null],
@@ -2816,6 +2832,9 @@ export async function commitCuratedIngestion(
           if (!incomingStayIsOpen) {
             existingOpenStayByDetainee.delete(targetDetaineeId);
           } else {
+            existingOpenStay.jacket_number = overriddenFields.has('jacket_number')
+              ? (dt.jacket_number || null)
+              : (dt.jacket_number || existingOpenStay.jacket_number);
             existingOpenStay.book_date_gcj = overriddenFields.has('book_date_gcj')
               ? (dt.book_date_gcj || null)
               : (existingOpenStay.book_date_gcj || dt.book_date_gcj || null);
@@ -2830,12 +2849,13 @@ export async function commitCuratedIngestion(
         finalDetentionId = newDetentionId;
         statements.push(
           db.prepare(`
-            INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           `).bind(
             newDetentionId,
             targetDetaineeId,
             category,
+            dt.jacket_number || null,
             dt.book_date_gcj || null,
             dt.departure_date || null,
             dt.cell || null,
@@ -2850,6 +2870,7 @@ export async function commitCuratedIngestion(
         if (incomingStayIsOpen) {
           existingOpenStayByDetainee.set(targetDetaineeId, {
             id: newDetentionId,
+            jacket_number: dt.jacket_number || null,
             book_date_gcj: dt.book_date_gcj || null,
             departure_date: dt.departure_date || null,
             cell: dt.cell || null,
@@ -2935,13 +2956,11 @@ export async function commitCuratedIngestion(
         refDetainee.ice_case_number = overriddenFields.has('ice_case_number')
           ? (d.ice_case_number || null)
           : (d.ice_case_number || refDetainee.ice_case_number);
-        refDetainee.jacket_number = overriddenFields.has('jacket_number')
-          ? (d.jacket_number || null)
-          : preserveCurrentProfile
-            ? (refDetainee.jacket_number || d.jacket_number || null)
-            : (d.jacket_number || refDetainee.jacket_number);
       }
       if (effectiveTargetDetentionId && refDetention) {
+        refDetention.jacket_number = overriddenFields.has('jacket_number')
+          ? (dt.jacket_number || null)
+          : (dt.jacket_number || refDetention.jacket_number);
         refDetention.book_date_gcj = overriddenFields.has('book_date_gcj')
           ? (dt.book_date_gcj || null)
           : (refDetention.book_date_gcj || dt.book_date_gcj || null);

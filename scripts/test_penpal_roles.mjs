@@ -210,18 +210,18 @@ async function main() {
   db.prepare(`INSERT INTO facilities (id, name) VALUES (1, 'Origin Fac'), (2, 'Transfer Fac')`).run();
   db.prepare(`INSERT INTO agencies (id, name) VALUES (1, 'ICE ERO')`).run();
   db.prepare(
-    `INSERT INTO detainees (id, jacket_number, name, age, race, sex, country, ice_case_number)
+    `INSERT INTO detainees (id, name, age, race, sex, country, ice_case_number)
      VALUES
-       ('det_1', 'J100', 'Alice Detainee', '30', 'H', 'F', 'Mexico', 'A123456789'),
-       ('det_2', 'J200', 'Carlos Detainee', '35', 'H', 'M', 'Guatemala', 'A987654321'),
-       ('det_3', 'J300', '=FORMULA(1+1)', '28', 'B', 'M', 'Haiti', 'A555555555')`
+       ('det_1', 'Alice Detainee', '30', 'H', 'F', 'Mexico', 'A123456789'),
+       ('det_2', 'Carlos Detainee', '35', 'H', 'M', 'Guatemala', 'A987654321'),
+       ('det_3', '=FORMULA(1+1)', '28', 'B', 'M', 'Haiti', 'A555555555')`
   ).run();
   db.prepare(
-    `INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, came_from, sent_to, delivering_agency)
+    `INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, came_from, sent_to, delivering_agency)
      VALUES
-       ('dt_1', 'det_1', 'roster.xlsx', '2026-10-01', NULL, 'A-12', 1, NULL, 1),
-       ('dt_2', 'det_2', 'roster.xlsx', '2026-09-01', '2026-11-15', 'B-04', 1, 2, 1),
-       ('dt_3', 'det_3', 'roster.xlsx', '2026-11-01', NULL, 'C-09', 1, NULL, 1)`
+       ('dt_1', 'det_1', 'roster.xlsx', 'J100', '2026-10-01', NULL, 'A-12', 1, NULL, 1),
+       ('dt_2', 'det_2', 'roster.xlsx', 'J200', '2026-09-01', '2026-11-15', 'B-04', 1, 2, 1),
+       ('dt_3', 'det_3', 'roster.xlsx', 'J300', '2026-11-01', NULL, 'C-09', 1, NULL, 1)`
   ).run();
   // Legacy free-text penpal on det_2 & prior inactive penpal on det_1
   db.prepare(
@@ -730,6 +730,105 @@ async function main() {
   const delSupRes = await api(adminToken, 'DELETE', `/api/support-reports/${supOther.json.report.id}`);
   assert.equal(delSupRes.status, 200);
   assert.equal((await api(coordToken, 'GET', '/api/support-reports')).json.total, 2);
+
+  console.log('5a4. Testing Per-Stay detentions.jacket_number (Multi-Stay, Search, Edit, Dedup, & 2-Step Migration)...');
+  // Repeat booking for det_2 (departed stay dt_2 had J200) returning with a brand-new Jacket # J299
+  const repeatAnalyze = await api(analystToken, 'POST', '/api/records/analyze', {
+    category: 'return_test.xlsx',
+    rows: [
+      {
+        Name: 'Carlos Detainee',
+        'Jacket #': 'J299',
+        'ICE Case #': 'A987654321',
+        Country: 'Guatemala',
+        'Book Date': '2026-12-10',
+        Cell: 'D-01',
+      },
+    ],
+  });
+  assert.equal(repeatAnalyze.status, 200, JSON.stringify(repeatAnalyze.json));
+  assert.equal(repeatAnalyze.json.flaggedItems.length, 1);
+  assert.equal(repeatAnalyze.json.flaggedItems[0].matchType, 'REPEAT_BOOKING');
+  assert.equal(repeatAnalyze.json.flaggedItems[0].matchedStayId, null);
+
+  const repeatCommit = await api(analystToken, 'POST', '/api/records/commit', {
+    category: 'return_test.xlsx',
+    cleanRows: [],
+    curatedDecisions: [
+      {
+        id: repeatAnalyze.json.flaggedItems[0].id,
+        rowIndex: 0,
+        action: 'merge',
+        chosenSource: 'incoming',
+        targetDetaineeId: 'det_2',
+        incomingRow: {
+          Name: 'Carlos Detainee',
+          'Jacket #': 'J299',
+          'ICE Case #': 'A987654321',
+          Country: 'Guatemala',
+          'Book Date': '2026-12-10',
+          Cell: 'D-01',
+        },
+      },
+    ],
+  });
+  assert.equal(repeatCommit.status, 200, JSON.stringify(repeatCommit.json));
+
+  // Verify BOTH stays preserve their own distinct Jacket #s
+  const det2Detail = await api(adminToken, 'GET', '/api/detainees/det_2');
+  assert.equal(det2Detail.status, 200);
+  assert.equal(det2Detail.json.detentions.length, 2);
+  assert.equal(det2Detail.json.detentions[0].jacket_number, 'J299');
+  assert.equal(det2Detail.json.detentions[1].jacket_number, 'J200');
+  assert.equal(det2Detail.json.detainee.jacket_number, 'J299');
+
+  // Verify search matches BOTH the older stay's Jacket # (J200) and the latest stay's Jacket # (J299)
+  const searchOldJkt = await api(adminToken, 'GET', '/api/detainees?search=J200');
+  assert.ok(searchOldJkt.json.results.some(r => r.id === 'det_2'), 'Search by previous stay Jacket # must find detainee');
+  const searchNewJkt = await api(adminToken, 'GET', '/api/detainees?search=J299');
+  assert.equal(searchNewJkt.json.results[0].id, 'det_2');
+  assert.equal(searchNewJkt.json.results[0].jacket_number, 'J299');
+
+  // Verify Active-Custody Jacket # matching on detentions.jacket_number + concurrent custody conflict detection
+  const activeJktAnalyze = await api(analystToken, 'POST', '/api/records/analyze', {
+    category: 'active_jkt_test.xlsx',
+    rows: [
+      { Name: 'Carlos Detainee', 'Jacket #': 'J299', Cell: 'D-02' },
+      { Name: 'Carlos Detainee', 'Jacket #': 'J888', Country: 'Guatemala', 'Book Date': '2026-12-12' },
+    ],
+  });
+  assert.equal(activeJktAnalyze.status, 200);
+  assert.equal(activeJktAnalyze.json.flaggedItems[0].matchType, 'STAY_UPDATE');
+  assert.equal(activeJktAnalyze.json.flaggedItems[1].matchType, 'KEY_CONFLICT');
+
+  // Verify PATCH /api/detainees/:id updates detentions.jacket_number on target stay
+  const patchJkt = await api(analystToken, 'PATCH', '/api/detainees/det_1', {
+    detention_id: 'dt_1',
+    jacket_number: 'J101',
+  });
+  assert.equal(patchJkt.status, 200);
+  assert.equal(db.prepare('SELECT jacket_number FROM detentions WHERE id = ?').get('dt_1').jacket_number, 'J101');
+
+  // Dry-run migrations 0023 + 0024 on a legacy DB with detainees.jacket_number -> verify lossless backfill & drop
+  const migDb = new DatabaseSync(':memory:');
+  migDb.exec(`
+    CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, migration_name TEXT NOT NULL UNIQUE, applied_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE detainees (id TEXT PRIMARY KEY, jacket_number TEXT, name TEXT);
+    CREATE TABLE detentions (id TEXT PRIMARY KEY, detainee_id TEXT, book_date_gcj TEXT);
+    CREATE INDEX idx_detainees_jacket ON detainees(jacket_number);
+    INSERT INTO detainees (id, jacket_number, name) VALUES ('leg_1', 'J777', 'Legacy Person');
+    INSERT INTO detentions (id, detainee_id, book_date_gcj) VALUES ('leg_dt_1', 'leg_1', '2025-01-01'), ('leg_dt_2', 'leg_1', '2025-06-01');
+  `);
+  migDb.exec(fs.readFileSync(path.join(ROOT, 'migrations/0023_add_detentions_jacket_number.sql'), 'utf8'));
+  const backfilled = migDb.prepare('SELECT jacket_number FROM detentions ORDER BY id').all();
+  assert.deepEqual(backfilled.map(r => r.jacket_number), ['J777', 'J777']);
+  migDb.exec(fs.readFileSync(path.join(ROOT, 'migrations/0024_drop_detainees_jacket_number.sql'), 'utf8'));
+  const detaineeCols = migDb.prepare('PRAGMA table_info(detainees)').all().map(c => c.name);
+  assert.ok(!detaineeCols.includes('jacket_number'), 'detainees.jacket_number must be dropped after 0024');
+  const detentionColsAfter = migDb.prepare('PRAGMA table_info(detentions)').all().map(c => c.name);
+  assert.ok(detentionColsAfter.includes('jacket_number'), 'detentions.jacket_number must exist after 0023+0024');
+  // Restore det_2's departure_date on new stay so downstream export count check (det_1 + det_3 = 2) stays unchanged
+  db.prepare("DELETE FROM detentions WHERE detainee_id = 'det_2' AND id != 'dt_2'").run();
 
   console.log('5b. Testing Security Hardening (Passkey-only password block, blocked update-user, display-name collision & no name-based auto-link)...');
   // Blocked Better Auth /api/auth/update-user & /api/auth/delete-user

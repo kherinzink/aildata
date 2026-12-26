@@ -438,7 +438,7 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
     SELECT
       dt.id AS detention_id,
       d.id AS detainee_id,
-      d.jacket_number,
+      dt.jacket_number,
       d.name,
       d.ice_case_number,
       d.age,

@@ -35,7 +35,6 @@ CREATE TABLE IF NOT EXISTS dynamic_records (
 -- Detainees (Core Subject Profiles)
 CREATE TABLE IF NOT EXISTS detainees (
     id TEXT PRIMARY KEY,
-    jacket_number TEXT,
     name TEXT,
     age TEXT,
     race TEXT,
@@ -70,6 +69,7 @@ CREATE TABLE IF NOT EXISTS detentions (
     id TEXT PRIMARY KEY,
     detainee_id TEXT,
     category TEXT,
+    jacket_number TEXT,
     book_date_gcj TEXT,
     departure_date TEXT,
     cell TEXT,
@@ -295,7 +295,7 @@ CREATE TABLE IF NOT EXISTS aggregate_rollups (
 );
 
 -- 6. Indexes for Fast Lookups
-CREATE INDEX IF NOT EXISTS idx_detainees_jacket ON detainees(jacket_number);
+CREATE INDEX IF NOT EXISTS idx_detentions_jacket ON detentions(jacket_number);
 CREATE INDEX IF NOT EXISTS idx_dynamic_records_cat_outcome ON dynamic_records(category, import_outcome, source_row_index);
 CREATE INDEX IF NOT EXISTS idx_dynamic_records_run_row ON dynamic_records(import_run_id, source_row_index);
 CREATE INDEX IF NOT EXISTS idx_detainees_ice_case ON detainees(ice_case_number);

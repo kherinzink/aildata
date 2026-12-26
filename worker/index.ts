@@ -2205,7 +2205,7 @@ export default {
 
         const validSortColumns: Record<string, string> = {
           name: 'd.name',
-          jacket_number: 'd.jacket_number',
+          jacket_number: 'dt.jacket_number',
           ice_case_number: 'd.ice_case_number',
           country: 'd.country',
           age: 'd.age',
@@ -2328,7 +2328,7 @@ export default {
 
         let query = `
           SELECT 
-            d.id, d.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
+            d.id, dt.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
             dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
             f_from.name as came_from, f_to.name as sent_to, f_to.name as sent_to_note,
             a.name as delivering_agency,
@@ -2411,7 +2411,6 @@ export default {
           const likePattern = `%${search}%`;
           const clauses = [
             `LOWER(COALESCE(d.name, '')) LIKE ?`,
-            `LOWER(COALESCE(d.jacket_number, '')) LIKE ?`,
             `LOWER(COALESCE(d.ice_case_number, '')) LIKE ?`,
             `LOWER(COALESCE(d.country, '')) LIKE ?`,
             `LOWER(COALESCE(d.age, '')) LIKE ?`,
@@ -2428,13 +2427,18 @@ export default {
             `EXISTS (SELECT 1 FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND (LOWER(COALESCE(lp.judge_ordered, '')) LIKE ? OR LOWER(COALESCE(lp.decision_date, '')) LIKE ? OR LOWER(COALESCE(h.notes, '')) LIKE ?))`,
             isPenpalRole
               ? `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
-              : `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
+              : `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`,
+            isPenpalRole
+              ? `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND ${penpalStayVisibilitySql('d_jk')} AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
+              : `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
           ];
-          for (let i = 0; i < 18; i++) whereParams.push(likePattern);
+          for (let i = 0; i < 17; i++) whereParams.push(likePattern);
           if (isPenpalRole) {
             whereParams.push(authUser.id, likePattern, likePattern);
+            whereParams.push(authUser.id, authUser.id, authUser.id, likePattern);
           } else {
             whereParams.push(likePattern, likePattern);
+            whereParams.push(likePattern);
           }
 
           // Also match displayed "In Custody" label when user searches for "in custody" / "custody"
@@ -2775,7 +2779,7 @@ export default {
           const like = `%${searchParam}%`;
           whereParts.push(`(
             LOWER(COALESCE(d.name, '')) LIKE ?
-            OR LOWER(COALESCE(d.jacket_number, '')) LIKE ?
+            OR EXISTS (SELECT 1 FROM detentions dt_s WHERE dt_s.detainee_id = r.detainee_id AND LOWER(COALESCE(dt_s.jacket_number, '')) LIKE ?)
             OR LOWER(COALESCE(r.proposed_value, '')) LIKE ?
             OR LOWER(COALESCE(r.current_value, '')) LIKE ?
             OR LOWER(COALESCE(r.reporter_notes, '')) LIKE ?
@@ -2801,7 +2805,15 @@ export default {
             r.reviewed_by_user_id, r.reviewed_by_email, r.reviewed_by_name, r.reviewed_at,
             r.review_note, r.applied_value,
             d.name AS detainee_name,
-            d.jacket_number AS jacket_number,
+            (
+              SELECT dt_j.jacket_number
+              FROM detentions dt_j
+              WHERE dt_j.detainee_id = r.detainee_id
+                AND dt_j.jacket_number IS NOT NULL
+                AND TRIM(dt_j.jacket_number) != ''
+              ORDER BY CASE WHEN dt_j.id = r.detention_id THEN 0 ELSE 1 END ASC, dt_j.book_date_gcj DESC, dt_j.created_at DESC
+              LIMIT 1
+            ) AS jacket_number,
             d.country AS detainee_country,
             d.ice_case_number AS detainee_ice_case_number,
             CASE
@@ -3358,7 +3370,7 @@ export default {
           const like = `%${searchParam}%`;
           whereParts.push(`(
             LOWER(COALESCE(d.name, '')) LIKE ?
-            OR LOWER(COALESCE(d.jacket_number, '')) LIKE ?
+            OR EXISTS (SELECT 1 FROM detentions dt_s WHERE dt_s.detainee_id = r.detainee_id AND LOWER(COALESCE(dt_s.jacket_number, '')) LIKE ?)
             OR LOWER(COALESCE(r.product_type, '')) LIKE ?
             OR LOWER(COALESCE(r.product_other_detail, '')) LIKE ?
             OR LOWER(COALESCE(r.notes, '')) LIKE ?
@@ -3389,7 +3401,15 @@ export default {
             r.report_date, r.notes,
             r.submitted_by_user_id, r.submitted_by_email, r.submitted_by_name, r.created_at,
             d.name AS detainee_name,
-            d.jacket_number AS jacket_number,
+            (
+              SELECT dt_j.jacket_number
+              FROM detentions dt_j
+              WHERE dt_j.detainee_id = r.detainee_id
+                AND dt_j.jacket_number IS NOT NULL
+                AND TRIM(dt_j.jacket_number) != ''
+              ORDER BY dt_j.book_date_gcj DESC, dt_j.created_at DESC
+              LIMIT 1
+            ) AS jacket_number,
             d.country AS detainee_country
           FROM penpal_support_reports r
           LEFT JOIN detainees d ON d.id = r.detainee_id
@@ -3502,7 +3522,7 @@ export default {
 
         const detentionsQuery = isFormerPenpalOnly && latestFormerEndedAt
           ? env.DB.prepare(`
-              SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+              SELECT dt.id, dt.detainee_id, dt.category, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell,
                      dt.days_prior_facility,
                      f_from.name AS came_from,
                      f_to.name AS sent_to,
@@ -3524,7 +3544,7 @@ export default {
               ORDER BY dt.book_date_gcj DESC
             `).bind(detaineeId, latestFormerEndedAt, latestFormerEndedAt)
           : env.DB.prepare(`
-              SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+              SELECT dt.id, dt.detainee_id, dt.category, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell,
                      dt.days_prior_facility,
                      f_from.name AS came_from,
                      f_to.name AS sent_to,
@@ -3658,8 +3678,11 @@ export default {
           ? false
           : canManagePenpals(authUser.role) || hasActivePenpalMatch;
 
+        const derivedJacketNumber =
+          (detentions as any[]).find((s) => s?.jacket_number && String(s.jacket_number).trim() !== '')?.jacket_number ?? null;
+
         return new Response(JSON.stringify({
-          detainee,
+          detainee: { ...(detainee as Record<string, any>), jacket_number: derivedJacketNumber },
           detentions,
           charges,
           legalProceedings,
@@ -3722,7 +3745,7 @@ export default {
 
         const existingDetention = targetDetentionId
           ? await env.DB.prepare(`
-              SELECT dt.id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
+              SELECT dt.id, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
                      f_from.name AS came_from,
                      f_to.name AS sent_to,
                      a.name AS delivering_agency
@@ -3748,7 +3771,6 @@ export default {
         // 1. Detainee profile updates
         const detaineeFields: Record<string, string> = {
           name: 'name',
-          jacket_number: 'jacket_number',
           country: 'country',
           age: 'age',
           sex: 'sex',
@@ -3789,6 +3811,7 @@ export default {
 
         // 2. Detention stay updates
         const detentionFields: Record<string, string> = {
+          jacket_number: 'jacket_number',
           book_date_gcj: 'book_date_gcj',
           departure_date: 'departure_date',
           cell: 'cell',
@@ -4113,7 +4136,7 @@ export default {
 
           // Record audit logs for modified entity types with before/after diffs
           if (detaineeUpdates.length > 0) {
-            const dDiffs = diffs.filter(d => ['name', 'jacket_number', 'country', 'age', 'sex', 'race', 'ice_case_number'].includes(d.field));
+            const dDiffs = diffs.filter(d => ['name', 'country', 'age', 'sex', 'race', 'ice_case_number'].includes(d.field));
             await recordAuditLog(env.DB, authUser, 'DETAINEE_UPDATED', detaineeId, { changedFields, diffs: dDiffs }, request);
           }
           if (detentionEdited) {
@@ -4735,7 +4758,7 @@ export default {
         const rowsRes = await env.DB.prepare(`
           SELECT
             d.name,
-            d.jacket_number,
+            dt.jacket_number,
             d.ice_case_number,
             d.country,
             d.sex,
@@ -4947,14 +4970,16 @@ export default {
         let items: any[] = [];
         if (entityType === 'detainees') {
           items = (await env.DB.prepare(`
-            SELECT id, jacket_number, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at
+            SELECT id,
+                   (SELECT dt.jacket_number FROM detentions dt WHERE dt.detainee_id = detainees.id ORDER BY dt.book_date_gcj DESC, dt.created_at DESC LIMIT 1) AS jacket_number,
+                   name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at
             FROM detainees
             ORDER BY created_at DESC
             LIMIT 1000
           `).all()).results || [];
         } else if (entityType === 'detentions') {
           items = (await env.DB.prepare(`
-            SELECT dt.id, dt.detainee_id, dt.category, dt.book_date_gcj, dt.departure_date, dt.cell,
+            SELECT dt.id, dt.detainee_id, dt.category, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell,
                    dt.days_prior_facility,
                    f_from.name AS came_from,
                    f_to.name AS sent_to,
@@ -5050,7 +5075,7 @@ export default {
               sex: d.sex || null,
               race: d.race || null,
               ice_case_number: d.ice_case_number || null,
-              jacket_number: d.jacket_number || null,
+              jacket_number: dt.jacket_number || null,
               book_date_gcj: dt.book_date_gcj || null,
               departure_date: dt.departure_date || null,
               cell: dt.cell || null
@@ -5071,14 +5096,13 @@ export default {
           // Insert detainee
           statements.push(
             env.DB.prepare(`
-              INSERT INTO detainees (id, jacket_number, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+              INSERT INTO detainees (id, name, age, race, sex, country, ice_case_number, is_uncharged, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
               ON CONFLICT(id) DO UPDATE SET
                 age = COALESCE(excluded.age, detainees.age),
                 updated_at = CURRENT_TIMESTAMP;
             `).bind(
               detaineeId,
-              d.jacket_number || null,
               d.name || 'UNKNOWN',
               d.age || null,
               d.race || null,
@@ -5092,12 +5116,13 @@ export default {
           // Insert detention
           statements.push(
             env.DB.prepare(`
-              INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
+              INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
             `).bind(
               detentionId,
               detaineeId,
               category,
+              dt.jacket_number || null,
               dt.book_date_gcj || null,
               dt.departure_date || null,
               dt.cell || null,

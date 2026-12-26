@@ -1,5 +1,4 @@
 export interface ExtractedDetainee {
-  jacket_number?: string;
   name?: string;
   age?: string;
   race?: string;
@@ -9,6 +8,7 @@ export interface ExtractedDetainee {
 }
 
 export interface ExtractedDetention {
+  jacket_number?: string;
   book_date_gcj?: string;
   departure_date?: string;
   cell?: string;
@@ -447,7 +447,6 @@ function sanitizeSimpleField(raw: string | undefined): string | undefined {
 
 export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEntity {
   const detainee: ExtractedDetainee = {
-    jacket_number: sanitizeSimpleField(getField(row, 'jacket_number')),
     name: sanitizeSimpleField(getField(row, 'name')),
     age: sanitizeSimpleField(getField(row, 'age')),
     race: sanitizeSimpleField(getField(row, 'race')),
@@ -460,6 +459,7 @@ export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEnt
   const rawDepartureDate = getField(row, 'departure_date');
 
   const detention: ExtractedDetention = {
+    jacket_number: sanitizeSimpleField(getField(row, 'jacket_number')),
     book_date_gcj: normalizeDateString(rawBookDate) ?? undefined,
     departure_date: normalizeDateString(rawDepartureDate) ?? undefined,
     cell: sanitizeSimpleField(getField(row, 'cell')),

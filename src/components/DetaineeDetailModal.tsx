@@ -30,6 +30,7 @@ export interface CorrespondenceHistoryItem {
 export interface DetentionStayDetail {
   id: string;
   category?: string | null;
+  jacket_number?: string | null;
   book_date_gcj?: string | null;
   departure_date?: string | null;
   cell?: string | null;
@@ -70,6 +71,7 @@ export function buildDetentionStays(
     return {
       id: st.id,
       category: st.category ?? null,
+      jacket_number: st.jacket_number ?? null,
       book_date_gcj: st.book_date_gcj ?? null,
       departure_date: st.departure_date ?? null,
       cell: st.cell ?? null,
@@ -317,6 +319,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     }
   };
 
+  const displayJacketNumber = activeStay ? (activeStay.jacket_number || null) : detainee.jacket_number;
   const displayCell = activeStay ? activeStay.cell : detainee.cell;
   const displayDaysPrior = activeStay
     ? (activeStay.days_prior_facility != null ? String(activeStay.days_prior_facility) : null)
@@ -592,7 +595,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
             <View>
               <Text style={styles.title}>{detainee.name || 'Detainee Record'}</Text>
               <Text style={styles.subtitle}>
-                Jacket: {detainee.jacket_number || 'N/A'} • ICE Case / A#: {detainee.ice_case_number || 'N/A'}
+                Jacket: {displayJacketNumber || 'N/A'} • ICE Case / A#: {detainee.ice_case_number || 'N/A'}
               </Text>
               {toastMessage && (
                 <View style={styles.toastBanner}>
@@ -650,7 +653,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                         onPress={() => handleSelectStay(idx)}
                       >
                         <Text style={[styles.stayPillTitle, isSelected && styles.stayPillTitleActive]}>
-                          Stay #{stayNum}{idx === 0 ? ' (Latest)' : ''}
+                          Stay #{stayNum}{idx === 0 ? ' (Latest)' : ''}{st.jacket_number ? ` • Jkt ${st.jacket_number}` : ''}
                         </Text>
                         <Text style={[styles.stayPillDates, isSelected && styles.stayPillDatesActive]}>
                           {st.book_date_gcj || 'Unknown'} → {isCurrent ? 'In Custody' : st.departure_date}
@@ -716,6 +719,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   </View>
                 </View>
 
+                <View style={styles.field}>
+                  <Text style={styles.label}>Jacket Number</Text>
+                  <Text style={styles.value}>{displayJacketNumber || 'N/A'}</Text>
+                </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Housing Cell</Text>
                   <Text style={styles.value}>{displayCell || 'N/A'}</Text>

@@ -102,7 +102,6 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     defaultGroupBy: 'name',
     groupOptions: [
       { key: 'name', label: 'Name' },
-      { key: 'jacket_number', label: 'Jacket #' },
       { key: 'ice_case_number', label: 'ICE Case #' },
       { key: 'country', label: 'Country' },
     ],
@@ -115,38 +114,16 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
           COALESCE(NULLIF(TRIM(d.name), ''), '(Empty)') AS label,
           COUNT(*) AS count,
           COUNT(DISTINCT NULLIF(TRIM(d.country), '')) AS distinct_countries,
-          COUNT(DISTINCT NULLIF(TRIM(d.jacket_number), '')) AS distinct_jackets,
-          substr(COALESCE(GROUP_CONCAT(DISTINCT NULLIF(TRIM(d.jacket_number), '')), ''), 1, 100) AS sample_jackets
+          COUNT(DISTINCT NULLIF(TRIM(d.ice_case_number), '')) AS distinct_a_nums
         `,
         fromSql: 'FROM detainees d',
         groupBySql: `GROUP BY LOWER(COALESCE(NULLIF(TRIM(d.name), ''), '(Empty)'))`,
-        searchExprs: [`LOWER(COALESCE(d.name, '')) LIKE ?`, `LOWER(COALESCE(d.jacket_number, '')) LIKE ?`],
+        searchExprs: [`LOWER(COALESCE(d.name, '')) LIKE ?`, `LOWER(COALESCE(d.ice_case_number, '')) LIKE ?`],
         columns: [
           { key: 'label', label: 'Name' },
           { key: 'count', label: 'Rows', align: 'right' },
-          { key: 'distinct_jackets', label: 'Jackets', align: 'right' },
+          { key: 'distinct_a_nums', label: 'A#s', align: 'right' },
           { key: 'distinct_countries', label: 'Countries', align: 'right' },
-          { key: 'sample_jackets', label: 'Sample Jacket #s' },
-        ],
-      },
-      jacket_number: {
-        isAggregated: true,
-        labelExpr: `COALESCE(NULLIF(TRIM(d.jacket_number), ''), '(Empty)')`,
-        countExpr: 'COUNT(*)',
-        selectSql: `
-          COALESCE(NULLIF(TRIM(d.jacket_number), ''), '(Empty)') AS label,
-          COUNT(*) AS count,
-          COUNT(DISTINCT LOWER(NULLIF(TRIM(d.name), ''))) AS distinct_names,
-          substr(COALESCE(GROUP_CONCAT(DISTINCT NULLIF(TRIM(d.name), '')), ''), 1, 120) AS sample_names
-        `,
-        fromSql: 'FROM detainees d',
-        groupBySql: `GROUP BY LOWER(COALESCE(NULLIF(TRIM(d.jacket_number), ''), '(Empty)'))`,
-        searchExprs: [`LOWER(COALESCE(d.jacket_number, '')) LIKE ?`, `LOWER(COALESCE(d.name, '')) LIKE ?`],
-        columns: [
-          { key: 'label', label: 'Jacket #' },
-          { key: 'count', label: 'Rows', align: 'right' },
-          { key: 'distinct_names', label: 'Distinct Names', align: 'right' },
-          { key: 'sample_names', label: 'Sample Names' },
         ],
       },
       ice_case_number: {
@@ -191,7 +168,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     rows: {
       selectSql: `
         d.name,
-        d.jacket_number,
+        (SELECT GROUP_CONCAT(DISTINCT NULLIF(TRIM(dt.jacket_number), '')) FROM detentions dt WHERE dt.detainee_id = d.id) AS jacket_number,
         d.ice_case_number,
         d.country,
         d.sex,
@@ -202,13 +179,13 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
       orderSql: 'ORDER BY d.created_at DESC, d.name ASC',
       searchExprs: [
         `LOWER(COALESCE(d.name, '')) LIKE ?`,
-        `LOWER(COALESCE(d.jacket_number, '')) LIKE ?`,
+        `EXISTS (SELECT 1 FROM detentions dt WHERE dt.detainee_id = d.id AND LOWER(COALESCE(dt.jacket_number, '')) LIKE ?)`,
         `LOWER(COALESCE(d.ice_case_number, '')) LIKE ?`,
         `LOWER(COALESCE(d.country, '')) LIKE ?`,
       ],
       columns: [
         { key: 'name', label: 'Name' },
-        { key: 'jacket_number', label: 'Jacket #' },
+        { key: 'jacket_number', label: 'Jacket #(s)' },
         { key: 'ice_case_number', label: 'ICE Case #' },
         { key: 'country', label: 'Country' },
         { key: 'sex', label: 'Sex' },
@@ -222,6 +199,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     defaultGroupBy: 'detainee',
     groupOptions: [
       { key: 'detainee', label: 'Detainee (Repeat Stays)' },
+      { key: 'jacket_number', label: 'Jacket #' },
       { key: 'cell', label: 'Housing Cell' },
       { key: 'category', label: 'Import Batch' },
     ],
@@ -232,20 +210,40 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         countExpr: 'COUNT(*)',
         selectSql: `
           COALESCE(NULLIF(TRIM(d.name), ''), dt.detainee_id, '(Unknown)') AS label,
-          COALESCE(d.jacket_number, '') AS jacket_number,
+          COALESCE(GROUP_CONCAT(DISTINCT NULLIF(TRIM(dt.jacket_number), '')), '') AS jacket_number,
           COUNT(*) AS count,
           MIN(dt.book_date_gcj) AS first_book,
           MAX(dt.book_date_gcj) AS latest_book
         `,
         fromSql: 'FROM detentions dt LEFT JOIN detainees d ON d.id = dt.detainee_id',
         groupBySql: 'GROUP BY dt.detainee_id',
-        searchExprs: [`LOWER(COALESCE(d.name, '')) LIKE ?`, `LOWER(COALESCE(d.jacket_number, '')) LIKE ?`],
+        searchExprs: [`LOWER(COALESCE(d.name, '')) LIKE ?`, `LOWER(COALESCE(dt.jacket_number, '')) LIKE ?`],
         columns: [
           { key: 'label', label: 'Detainee' },
-          { key: 'jacket_number', label: 'Jacket #' },
+          { key: 'jacket_number', label: 'Jacket #(s)' },
           { key: 'count', label: 'Stays', align: 'right' },
           { key: 'first_book', label: 'First Booked' },
           { key: 'latest_book', label: 'Latest Booked' },
+        ],
+      },
+      jacket_number: {
+        isAggregated: true,
+        labelExpr: `COALESCE(NULLIF(TRIM(dt.jacket_number), ''), '(Empty)')`,
+        countExpr: 'COUNT(*)',
+        selectSql: `
+          COALESCE(NULLIF(TRIM(dt.jacket_number), ''), '(Empty)') AS label,
+          COUNT(*) AS count,
+          COUNT(DISTINCT dt.detainee_id) AS distinct_detainees,
+          substr(COALESCE(GROUP_CONCAT(DISTINCT NULLIF(TRIM(d.name), '')), ''), 1, 120) AS sample_names
+        `,
+        fromSql: 'FROM detentions dt LEFT JOIN detainees d ON d.id = dt.detainee_id',
+        groupBySql: `GROUP BY LOWER(COALESCE(NULLIF(TRIM(dt.jacket_number), ''), '(Empty)'))`,
+        searchExprs: [`LOWER(COALESCE(dt.jacket_number, '')) LIKE ?`, `LOWER(COALESCE(d.name, '')) LIKE ?`],
+        columns: [
+          { key: 'label', label: 'Jacket #' },
+          { key: 'count', label: 'Stays', align: 'right' },
+          { key: 'distinct_detainees', label: 'Detainees', align: 'right' },
+          { key: 'sample_names', label: 'Sample Names' },
         ],
       },
       cell: {
@@ -288,7 +286,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     rows: {
       selectSql: `
         COALESCE(d.name, dt.detainee_id) AS detainee_name,
-        d.jacket_number,
+        dt.jacket_number,
         dt.book_date_gcj,
         CASE
           WHEN dt.departure_date IS NULL
@@ -312,7 +310,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
       orderSql: 'ORDER BY dt.book_date_gcj DESC, dt.created_at DESC',
       searchExprs: [
         `LOWER(COALESCE(d.name, '')) LIKE ?`,
-        `LOWER(COALESCE(d.jacket_number, '')) LIKE ?`,
+        `LOWER(COALESCE(dt.jacket_number, '')) LIKE ?`,
         `LOWER(COALESCE(dt.cell, '')) LIKE ?`,
         `LOWER(COALESCE(f_from.name, '')) LIKE ?`,
         `LOWER(COALESCE(f_to.name, '')) LIKE ?`,
@@ -384,7 +382,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     rows: {
       selectSql: `
         COALESCE(d.name, c.detention_id) AS detainee_name,
-        d.jacket_number,
+        dt.jacket_number,
         dt.book_date_gcj,
         c.charge_description
       `,

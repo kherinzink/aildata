@@ -23,7 +23,7 @@ The normalized database separates subjects, bookings, lookup tables (`facilities
 
 | Source Spreadsheet Column | Target Relational Table | Target Database Column | Data Type | Normalization / Formula Sanitization Note |
 | :--- | :--- | :--- | :--- | :--- |
-| **`Jacket #` / `Jacket Number`** | `detainees` | `jacket_number` | `TEXT` | Primary booking identifier (`Duplicate Jacket #` is explicitly excluded). |
+| **`Jacket #` / `Jacket Number`** | `detentions` | `jacket_number` | `TEXT` | Per-stay booking identifier (`Duplicate Jacket #` is explicitly excluded; moved from `detainees` in migrations `0023`/`0024`). |
 | **`Name (From Jail Tracker)`** | `detainees` | `name` | `TEXT` | Subject's full name. |
 | **`Age`** | `detainees` | `age` | `TEXT` | Subject's recorded age. |
 | **`Race`** | `detainees` | `race` | `TEXT` | Subject's recorded race. |

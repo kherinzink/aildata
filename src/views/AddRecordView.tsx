@@ -1174,7 +1174,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                 </Text>
                 <Text style={styles.matchBoxLine}>
                   <Text style={styles.matchBoxKey}>Jacket #: </Text>
-                  {duplicateReview.flagged.existingDetainee.jacket_number || 'N/A'}   •   
+                  {duplicateReview.flagged.existingDetention?.jacket_number || duplicateReview.flagged.existingDetainee.jacket_number || 'N/A'}   •   
                   <Text style={styles.matchBoxKey}> A#: </Text>
                   {duplicateReview.flagged.existingDetainee.ice_case_number || 'N/A'}
                 </Text>

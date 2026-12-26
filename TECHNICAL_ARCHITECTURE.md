@@ -25,11 +25,11 @@ Stores immutable JSON snapshots of imported spreadsheet/CSV rows keyed by a per-
 
 ### Tier 2 — Normalized Relational Core
 Structured relational tables populated deterministically during batch/curated ingestion:
-- **`detainees`:** Core subject profiles (`id`, `jacket_number`, `name`, `age`, `race`, `sex`, `country`, `ice_case_number`, `is_uncharged`, `created_at`, `updated_at`).
+- **`detainees`:** Core subject profiles (`id`, `name`, `age`, `race`, `sex`, `country`, `ice_case_number`, `is_uncharged`, `created_at`, `updated_at`).
 - **`facilities`:** Normalized holding and transfer facilities (`id`, `name`).
 - **`agencies`:** Normalized delivering/arresting agencies (`id`, `name`).
 - **`habeas`:** Normalized habeas corpus and ongoing legal remarks (`id`, `notes`).
-- **`detentions`:** Facility stays and bookings (`id`, `detainee_id`, `category`, `book_date_gcj`, `departure_date`, `cell`, `days_prior_facility`, `came_from` FK → `facilities`, `sent_to` FK → `facilities`, `delivering_agency` FK → `agencies`).
+- **`detentions`:** Facility stays and bookings (`id`, `detainee_id`, `category`, `jacket_number` [moved from `detainees` in `migrations/0023_add_detentions_jacket_number.sql` & `0024_drop_detainees_jacket_number.sql` so repeat bookings preserve per-stay Jacket #s], `book_date_gcj`, `departure_date`, `cell`, `days_prior_facility`, `came_from` FK → `facilities`, `sent_to` FK → `facilities`, `delivering_agency` FK → `agencies`).
 - **`charges`:** Child offenses linked to detentions (`id`, `detention_id`, `charge_description`).
 - **`legal_proceedings`:** Judicial rulings and orders linked to detentions (`id`, `detention_id`, `habeus_id` FK → `habeas`, `judge_ordered`, `decision_date`).
 - **`correspondence`:** Active penpal assignments (`penpal`, nullable `penpal_user_id` FK → `user(id)` added in `migrations/0018_penpal_roles_and_notes.sql`, `is_active = 1`, `assigned_at`), disabled former penpal history (`is_active = 0`, `ended_at`, added in `migrations/0016_correspondence_history.sql`), and prior-facility location / former penpal notes (`loc_note`, added in `migrations/0011_correspondence_loc_note.sql`). Changing or clearing a penpal automatically deactivates the prior row into history while keeping `"Current with Penpal"` metrics strictly scoped to `is_active = 1`.

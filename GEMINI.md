@@ -26,7 +26,7 @@
 ## 3. Codebase Architecture Boundaries & Reference
 - **Frontend Code:** Lives in `App.tsx`, `src/theme/colors.ts` (two-tone `#1c576d` / `#b4edf4` theme tokens; `WorldHeatMap` stays red), `src/views/` (`DashboardView`, `MyPenpalsView`, `PenpalCoordinatorView`, `ChangeReportsView`, `AnalyticsView`, `SpreadsheetView`, `ImportFileView`, `AddRecordView`, `AdminView`, `AuthView`), `src/components/` (including `AccountSecurityModal`, `AdminEntityInspectorModal`, `ImportReportModal`, `DetaineeDetailModal`, `PenpalVolunteerPicker`, `QrCodeSvg`), `src/assets/`, and `src/services/` (`authClient.ts`, `dataService.ts`).
 - **Worker / API & Proxy Code:** Lives in `worker/` (`worker/index.ts` and modular helpers `worker/src/*.ts`: `auth.ts`, `authSchema.ts`, `normalizer.ts`, `lookupResolver.ts`, `deduplicator.ts`, `analytics.ts`, `analyticsTimeSeries.ts`, `auditLogger.ts`, `entityInspector.ts`, `retention.ts`) and `functions/api/[[path]].ts` (Cloudflare Pages Service Binding proxy).
-- **Database Schemas & Migrations:** SQL definitions live in `src/database/` (`d1_schema.sql`, `schema.sql`) and `migrations/` (`0002_` through `0022_*.sql`).
+- **Database Schemas & Migrations:** SQL definitions live in `src/database/` (`d1_schema.sql`, `schema.sql`) and `migrations/` (`0002_` through `0024_*.sql`).
 - **Security Headers:** Cloudflare Pages headers live in `public/_headers` (copied to `dist/_headers`).
 - **Session & Auth Abstraction:** All auth and API interactions in the frontend MUST pass through `src/services/authClient.ts` and `src/services/dataService.ts` using first-party `HttpOnly` cookies (`credentials: 'include'`) — never store auth tokens in `localStorage`.
 - **Relational vs. Dynamic Separation:**

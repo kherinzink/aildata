@@ -159,18 +159,18 @@ async function main() {
   db.prepare(`INSERT INTO agencies (id, name) VALUES (1, 'ICE ERO'), (2, 'USBP')`).run();
   db.prepare(`INSERT INTO habeas (id, notes) VALUES (1, 'Pending motion'), (2, 'Pending motion'), (3, 'Unique note')`).run();
   db.prepare(
-    `INSERT INTO detainees (id, jacket_number, name, country, ice_case_number)
+    `INSERT INTO detainees (id, name, country, ice_case_number)
      VALUES
-       ('d1', 'J100', 'Juan Perez', 'Mexico', 'A111111111'),
-       ('d2', 'J100', 'Juan Perez', 'Mexico', 'A222222222'),
-       ('d3', 'J200', 'Maria Lopez', 'Guatemala', 'A333333333')`
+       ('d1', 'Juan Perez', 'Mexico', 'A111111111'),
+       ('d2', 'Juan Perez', 'Mexico', 'A222222222'),
+       ('d3', 'Maria Lopez', 'Guatemala', 'A333333333')`
   ).run();
   db.prepare(
-    `INSERT INTO detentions (id, detainee_id, category, book_date_gcj, departure_date, cell, came_from, sent_to, delivering_agency)
+    `INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, came_from, sent_to, delivering_agency)
      VALUES
-       ('dt1', 'd1', 'import_a', '2026-08-01', '2026-09-01', 'A-1', 1, 2, 1),
-       ('dt2', 'd1', 'import_b', '2026-10-01', NULL, 'A-1', 1, NULL, 1),
-       ('dt3', 'd3', 'import_a', '2026-10-05', NULL, 'B-2', 2, NULL, 2)`
+       ('dt1', 'd1', 'import_a', 'J100', '2026-08-01', '2026-09-01', 'A-1', 1, 2, 1),
+       ('dt2', 'd1', 'import_b', 'J100', '2026-10-01', NULL, 'A-1', 1, NULL, 1),
+       ('dt3', 'd3', 'import_a', 'J200', '2026-10-05', NULL, 'B-2', 2, NULL, 2)`
   ).run();
   db.prepare(
     `INSERT INTO charges (detention_id, charge_description)
@@ -238,6 +238,12 @@ async function main() {
   const stayRepeats = await api(adminToken, '/api/admin/entities/detentions?groupBy=detainee&repeatsOnly=true');
   assert.equal(stayRepeats.json.total, 1);
   assert.equal(Number(stayRepeats.json.rows[0].count), 2);
+
+  const jacketRepeats = await api(adminToken, '/api/admin/entities/detentions?groupBy=jacket_number&repeatsOnly=true');
+  assert.equal(jacketRepeats.status, 200);
+  assert.equal(jacketRepeats.json.total, 1);
+  assert.equal(jacketRepeats.json.rows[0].label, 'J100');
+  assert.equal(Number(jacketRepeats.json.rows[0].count), 2);
 
   const facUsage = await api(adminToken, '/api/admin/entities/facilities?mode=grouped&sortBy=count&sortOrder=desc');
   assert.equal(facUsage.json.rows[0].label, 'Alpha Fac');

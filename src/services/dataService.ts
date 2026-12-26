@@ -282,7 +282,7 @@ export interface FieldDiff {
 
 export interface ExistingDetaineeRef {
   id: string;
-  jacket_number: string | null;
+  jacket_number?: string | null;
   name: string | null;
   age: string | null;
   race: string | null;
@@ -294,6 +294,7 @@ export interface ExistingDetaineeRef {
 export interface ExistingDetentionRef {
   id: string;
   detainee_id: string;
+  jacket_number?: string | null;
   book_date_gcj: string | null;
   departure_date: string | null;
   cell: string | null;

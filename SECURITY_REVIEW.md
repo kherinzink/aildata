@@ -99,8 +99,8 @@ A source-first review of `worker/index.ts`, `worker/src/*.ts`, `functions/api/[[
   ```
 - The Pages `API_WORKER` → `aildata` Service Binding is declared in code and applied automatically by `./scripts/deploy_pages.sh` (targeting the `main` production branch by default; override with `PAGES_BRANCH`, also called by `./scripts/deploy_prod.sh`); no dashboard step is required.
 - **D1 Schema & Migrations:**
-  - *Fresh database:* Initialize with the consolidated schema `src/database/d1_schema.sql` (includes all tables, indexes, triggers, and Better Auth schema through `0022`).
-  - *Upgrading an existing database:* Inspect `SELECT migration_name FROM schema_migrations;` and apply any pending files from `migrations/` (`0002_indexes_and_lifecycle.sql` through `0022_penpal_support_reports.sql`) in numeric order. Remember to apply `migrations/0018_penpal_roles_and_notes.sql`, `migrations/0019_staging_import_report.sql`, `migrations/0020_correspondence_note_hiding.sql`, `migrations/0021_penpal_change_reports.sql`, and `migrations/0022_penpal_support_reports.sql` to remote `aildata-db` when deploying.
+  - *Fresh database:* Initialize with the consolidated schema `src/database/d1_schema.sql` (includes all tables, indexes, triggers, and Better Auth schema through `0024`).
+  - *Upgrading an existing database:* Inspect `SELECT migration_name FROM schema_migrations;` and apply any pending files from `migrations/` (`0002_indexes_and_lifecycle.sql` through `0024_drop_detainees_jacket_number.sql`) in numeric order. For zero-downtime migration of `jacket_number`, apply `migrations/0023_add_detentions_jacket_number.sql` **before** deploying the updated Worker, then apply `migrations/0024_drop_detainees_jacket_number.sql` **after** the Worker is live.
 - **Do NOT set `ALLOW_LOCALHOST_CORS`** in production `wrangler.toml` or Cloudflare Dashboard variables; keep it exclusively in local gitignored `.dev.vars`.
 
 ### 2. Cloudflare WAF Rate Limiting & Edge Settings
