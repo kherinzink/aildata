@@ -16,8 +16,12 @@ import {
   getChangeReports,
   getDetaineeDetail,
   getDetainees,
+  getSupportReports,
   PenpalChangeReport,
+  PenpalSupportReport,
   submitChangeReport,
+  submitSupportReport,
+  SupportProductType,
 } from '../services/dataService';
 import {
   buildDetentionStays,
@@ -25,6 +29,7 @@ import {
   DetaineeDetailModal,
   DetaineeDetailRecord,
 } from '../components/DetaineeDetailModal';
+import { DatePickerInput, getTodayISO } from '../components/DatePicker';
 
 interface MyPenpalsViewProps {
   currentUser: AuthUser | null;
@@ -57,6 +62,14 @@ const CHANGE_REPORT_FIELDS: { key: ChangeReportField; label: string; placeholder
 ];
 
 const EOIR_PRESETS = ['Removal', 'VolDep', 'Pending', 'No EOIR', 'Old EOIR', 'Other'] as const;
+const SUPPORT_PRODUCT_OPTIONS: SupportProductType[] = ['Commissary', 'IC Solutions', 'Goldpass', 'Other'];
+
+function formatCurrencyFromCents(cents: number): string {
+  return `$${(Number(cents || 0) / 100).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
 
 function fieldShortLabel(field: ChangeReportField): string {
   if (field === 'ice_case_number') return 'A#';
@@ -66,6 +79,7 @@ function fieldShortLabel(field: ChangeReportField): string {
 
 export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const [matchStatus, setMatchStatus] = useState<'active' | 'former' | 'all'>('active');
+  const [custodyFilter, setCustodyFilter] = useState<'all' | 'active' | 'released'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [matches, setMatches] = useState<DetaineeSummary[]>([]);
@@ -92,6 +106,19 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const [myReports, setMyReports] = useState<PenpalChangeReport[]>([]);
   const [myPendingReportsCount, setMyPendingReportsCount] = useState<number>(0);
 
+  // Commissary / IC Solutions / Goldpass / Other support reporting state
+  const [activeMatchOptions, setActiveMatchOptions] = useState<DetaineeSummary[]>([]);
+  const [supportCardExpanded, setSupportCardExpanded] = useState<boolean>(true);
+  const [supportDetaineeId, setSupportDetaineeId] = useState<string>('');
+  const [supportProductType, setSupportProductType] = useState<SupportProductType>('Commissary');
+  const [supportOtherDetail, setSupportOtherDetail] = useState<string>('');
+  const [supportAmount, setSupportAmount] = useState<string>('');
+  const [supportDate, setSupportDate] = useState<string>(getTodayISO());
+  const [supportNotes, setSupportNotes] = useState<string>('');
+  const [submittingSupport, setSubmittingSupport] = useState<boolean>(false);
+  const [supportReports, setSupportReports] = useState<PenpalSupportReport[]>([]);
+  const [supportTotalCents, setSupportTotalCents] = useState<number>(0);
+
   // Detail modal state
   const [selectedRecord, setSelectedRecord] = useState<DetaineeDetailRecord | null>(null);
   const [detailModalVisible, setDetailModalVisible] = useState<boolean>(false);
@@ -105,36 +132,48 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
     setLoading(true);
     setError(null);
     try {
-      const [listRes, activeCountRes, formerCountRes, myReportsRes] = await Promise.all([
+      const [listRes, activeMatchesRes, formerCountRes, myReportsRes, mySupportRes] = await Promise.all([
         getDetainees({
           myMatches: true,
           matchStatus,
+          custody: custodyFilter,
           search: debouncedSearch || undefined,
           limit: 200,
           offset: 0,
           sortBy: 'name',
           sortOrder: 'asc',
         }),
-        getDetainees({ myMatches: true, matchStatus: 'active', limit: 1, offset: 0 }),
+        getDetainees({ myMatches: true, matchStatus: 'active', limit: 200, offset: 0, sortBy: 'name', sortOrder: 'asc' }),
         getDetainees({ myMatches: true, matchStatus: 'former', limit: 1, offset: 0 }),
         getChangeReports({ mineOnly: true, status: 'all', limit: 200, offset: 0 }).catch(() => null),
+        getSupportReports({ mineOnly: true, limit: 100, offset: 0 }).catch(() => null),
       ]);
       setMatches(listRes.results || []);
+      const activeList = activeMatchesRes.results || [];
+      setActiveMatchOptions(activeList);
+      setSupportDetaineeId(prev => {
+        if (prev && activeList.some(d => d.id === prev)) return prev;
+        return activeList.length === 1 ? activeList[0].id : prev && activeList.length === 0 ? '' : prev;
+      });
       setCounts({
-        active: activeCountRes.total || 0,
+        active: activeMatchesRes.total || 0,
         former: formerCountRes.total || 0,
-        all: (activeCountRes.total || 0) + (formerCountRes.total || 0),
+        all: (activeMatchesRes.total || 0) + (formerCountRes.total || 0),
       });
       if (myReportsRes) {
         setMyReports(myReportsRes.reports || []);
         setMyPendingReportsCount(myReportsRes.counts?.pending || 0);
+      }
+      if (mySupportRes) {
+        setSupportReports(mySupportRes.reports || []);
+        setSupportTotalCents(mySupportRes.summary?.totalCents || 0);
       }
     } catch (err: any) {
       setError(err?.message || 'Failed to load your penpal matches.');
     } finally {
       setLoading(false);
     }
-  }, [matchStatus, debouncedSearch]);
+  }, [matchStatus, custodyFilter, debouncedSearch]);
 
   useEffect(() => {
     loadMatches();
@@ -244,6 +283,49 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
     }
   };
 
+  const handleSubmitSupportReport = async () => {
+    const targetId = supportDetaineeId || (activeMatchOptions.length === 1 ? activeMatchOptions[0].id : '');
+    if (!targetId) {
+      setFeedback('Error: Please select a matched detainee before submitting a support report.');
+      return;
+    }
+    const cleanedAmt = supportAmount.trim().replace(/^\$\s*/, '').replace(/,/g, '');
+    if (!cleanedAmt || !/^\d+(\.\d{1,2})?$/.test(cleanedAmt) || Number(cleanedAmt) <= 0) {
+      setFeedback('Error: Please enter a valid dollar amount greater than $0.00 (e.g., 25.00).');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(supportDate.trim())) {
+      setFeedback('Error: Please select a valid date (YYYY-MM-DD).');
+      return;
+    }
+
+    setSubmittingSupport(true);
+    setFeedback(null);
+    try {
+      await submitSupportReport(targetId, {
+        productType: supportProductType,
+        productOtherDetail: supportProductType === 'Other' ? supportOtherDetail.trim() || undefined : undefined,
+        amount: cleanedAmt,
+        reportDate: supportDate.trim(),
+        notes: supportNotes.trim() || undefined,
+      });
+      const targetName = activeMatchOptions.find(d => d.id === targetId)?.name || 'detainee';
+      setSupportAmount('');
+      setSupportOtherDetail('');
+      setSupportNotes('');
+      setSupportDate(getTodayISO());
+      setFeedback(
+        `Logged $${Number(cleanedAmt).toFixed(2)} (${supportProductType}) for ${targetName} on ${supportDate.trim()}.`
+      );
+      setTimeout(() => setFeedback(null), 4500);
+      await loadMatches();
+    } catch (err: any) {
+      setFeedback(`Error: ${err?.message || 'Failed to submit support report'}`);
+    } finally {
+      setSubmittingSupport(false);
+    }
+  };
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       {/* Header Summary Card */}
@@ -251,7 +333,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         <View style={{ flex: 1 }}>
           <Text style={styles.heading}>My Penpals</Text>
           <Text style={styles.subheading}>
-            Signed in as {currentUser?.name || currentUser?.email}. View your active and former matches and log outreach updates on active matches.
+            Signed in as {currentUser?.name || currentUser?.email}. View your matched and former penpals, log outreach updates, and report data changes on current matches.
           </Text>
         </View>
         <TouchableOpacity style={styles.refreshBtn} onPress={loadMatches}>
@@ -262,7 +344,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
       {/* Summary KPI Pills */}
       <View style={styles.kpiRow}>
         <View style={[styles.kpiCard, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
-          <Text style={styles.kpiLabel}>Active Matches</Text>
+          <Text style={styles.kpiLabel}>Matched</Text>
           <Text style={[styles.kpiValue, { color: '#15803d' }]}>{counts.active}</Text>
         </View>
         <View style={[styles.kpiCard, { borderColor: '#e2e8f0', backgroundColor: '#ffffff' }]}>
@@ -270,7 +352,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
           <Text style={[styles.kpiValue, { color: '#475569' }]}>{counts.former}</Text>
         </View>
         <View style={[styles.kpiCard, { borderColor: '#b4edf4', backgroundColor: '#e6f8fa' }]}>
-          <Text style={styles.kpiLabel}>Total Matched</Text>
+          <Text style={styles.kpiLabel}>All History</Text>
           <Text style={[styles.kpiValue, { color: '#1c576d' }]}>{counts.all}</Text>
         </View>
         <View style={[styles.kpiCard, { borderColor: '#fcd34d', backgroundColor: '#fffbeb' }]}>
@@ -279,26 +361,252 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         </View>
       </View>
 
-      {/* Filter Tabs & Search */}
-      <View style={styles.toolbar}>
-        <View style={styles.pillRow}>
-          {(
-            [
-              { key: 'active', label: `Active (${counts.active})` },
-              { key: 'former', label: `Former (${counts.former})` },
-              { key: 'all', label: `All (${counts.all})` },
-            ] as const
-          ).map(tab => (
+      {/* Commissary / IC Solutions / Goldpass / Other Reporting Card */}
+      <View style={styles.supportCard}>
+        <View style={styles.supportCardHeader}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.supportCardTitle}>
+              💳 Commissary / IC Solutions / Goldpass / Other Reporting
+            </Text>
+            <Text style={styles.supportCardSubtitle}>
+              Log dollar amounts requested or sent for your matched detainees, including backdated entries for prior days.
+            </Text>
+          </View>
+          <View style={styles.supportHeaderRight}>
+            <View style={styles.supportTotalBadge}>
+              <Text style={styles.supportTotalBadgeText}>
+                {formatCurrencyFromCents(supportTotalCents)} ({supportReports.length})
+              </Text>
+            </View>
             <TouchableOpacity
-              key={tab.key}
-              style={[styles.filterPill, matchStatus === tab.key && styles.filterPillActive]}
-              onPress={() => setMatchStatus(tab.key)}
+              style={styles.supportToggleBtn}
+              onPress={() => setSupportCardExpanded(prev => !prev)}
             >
-              <Text style={[styles.filterPillText, matchStatus === tab.key && styles.filterPillTextActive]}>
-                {tab.label}
+              <Text style={styles.supportToggleBtnText}>
+                {supportCardExpanded ? 'Hide ▲' : 'Report Amount ▼'}
               </Text>
             </TouchableOpacity>
-          ))}
+          </View>
+        </View>
+
+        {supportCardExpanded && (
+          <View style={styles.supportCardBody}>
+            {activeMatchOptions.length === 0 ? (
+              <Text style={styles.mutedText}>
+                You need at least one current penpal match to log a Commissary / IC Solutions / Goldpass / Other report.
+              </Text>
+            ) : (
+              <>
+                {/* 1. Detainee selection */}
+                <View style={{ gap: 6 }}>
+                  <Text style={styles.supportFieldLabel}>1. Select Matched Detainee</Text>
+                  <View style={styles.pillRow}>
+                    {activeMatchOptions.map(d => {
+                      const selected = supportDetaineeId === d.id;
+                      return (
+                        <TouchableOpacity
+                          key={d.id}
+                          style={[styles.supportSelectPill, selected && styles.supportSelectPillActive]}
+                          onPress={() => setSupportDetaineeId(d.id)}
+                        >
+                          <Text
+                            style={[
+                              styles.supportSelectPillText,
+                              selected && styles.supportSelectPillTextActive,
+                            ]}
+                          >
+                            {d.name || 'Unnamed'}{d.jacket_number ? ` (#${d.jacket_number})` : ''}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                {/* 2. Product Type */}
+                <View style={{ gap: 6 }}>
+                  <Text style={styles.supportFieldLabel}>2. Type of Product Requested</Text>
+                  <View style={styles.pillRow}>
+                    {SUPPORT_PRODUCT_OPTIONS.map(opt => {
+                      const active = supportProductType === opt;
+                      return (
+                        <TouchableOpacity
+                          key={opt}
+                          style={[styles.supportSelectPill, active && styles.supportSelectPillActive]}
+                          onPress={() => setSupportProductType(opt)}
+                        >
+                          <Text
+                            style={[
+                              styles.supportSelectPillText,
+                              active && styles.supportSelectPillTextActive,
+                            ]}
+                          >
+                            {opt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                  {supportProductType === 'Other' && (
+                    <TextInput
+                      style={styles.reportInput}
+                      placeholder="Specify other product/service (optional)..."
+                      placeholderTextColor="#94a3b8"
+                      value={supportOtherDetail}
+                      onChangeText={setSupportOtherDetail}
+                      maxLength={120}
+                    />
+                  )}
+                </View>
+
+                {/* 3. Amount & Date */}
+                <View style={styles.supportInputsRow}>
+                  <View style={{ flex: 1, minWidth: 160 }}>
+                    <Text style={styles.supportFieldLabel}>3. Amount (USD)</Text>
+                    <View style={styles.amountInputWrap}>
+                      <Text style={styles.dollarPrefix}>$</Text>
+                      <TextInput
+                        style={styles.amountInput}
+                        placeholder="0.00"
+                        placeholderTextColor="#94a3b8"
+                        keyboardType="decimal-pad"
+                        value={supportAmount}
+                        onChangeText={setSupportAmount}
+                        maxLength={12}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ flex: 1.2, minWidth: 190 }}>
+                    <Text style={styles.supportFieldLabel}>4. Date (Today or Prior Day)</Text>
+                    <DatePickerInput
+                      value={supportDate}
+                      onChange={d => setSupportDate(d || getTodayISO())}
+                      title="Select Support Report Date"
+                      maxDate={getTodayISO()}
+                      allowClear={false}
+                      compact
+                    />
+                  </View>
+                </View>
+
+                {/* 5. Optional Notes */}
+                <View style={{ gap: 4 }}>
+                  <Text style={styles.supportFieldLabel}>Optional Note</Text>
+                  <TextInput
+                    style={styles.reportInput}
+                    placeholder="Optional receipt, confirmation, or context note..."
+                    placeholderTextColor="#94a3b8"
+                    value={supportNotes}
+                    onChangeText={setSupportNotes}
+                    maxLength={500}
+                  />
+                </View>
+
+                <View style={styles.noteActions}>
+                  <Text style={styles.charCount}>
+                    All entries are saved with your account and the selected date.
+                  </Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.supportSubmitBtn,
+                      (!supportDetaineeId || !supportAmount.trim() || submittingSupport) && styles.disabledBtn,
+                    ]}
+                    disabled={!supportDetaineeId || !supportAmount.trim() || submittingSupport}
+                    onPress={handleSubmitSupportReport}
+                  >
+                    <Text style={styles.saveNoteBtnText}>
+                      {submittingSupport ? 'Saving...' : 'Submit Support Report'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+
+            {/* Recent Submitted Support Reports */}
+            {supportReports.length > 0 && (
+              <View style={styles.supportHistoryBox}>
+                <Text style={styles.myReportsTitle}>
+                  Your Recent Support Reports ({supportReports.length})
+                </Text>
+                {supportReports.slice(0, 8).map(rep => (
+                  <View key={rep.id} style={styles.supportHistoryRow}>
+                    <View style={{ flex: 1, minWidth: 160 }}>
+                      <Text style={styles.supportHistoryMain}>
+                        <Text style={{ fontWeight: '800', color: '#0f172a' }}>
+                          {rep.detainee_name || rep.detainee_id}
+                        </Text>
+                        {' • '}
+                        {rep.product_type}
+                        {rep.product_type === 'Other' && rep.product_other_detail
+                          ? ` (${rep.product_other_detail})`
+                          : ''}
+                      </Text>
+                      <Text style={styles.supportHistoryMeta}>
+                        Date: {rep.report_date}
+                        {rep.notes ? ` • ${rep.notes}` : ''}
+                      </Text>
+                    </View>
+                    <View style={styles.supportAmountBadge}>
+                      <Text style={styles.supportAmountBadgeText}>
+                        {formatCurrencyFromCents(rep.amount_cents)}
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
+          </View>
+        )}
+      </View>
+
+      {/* Filter Tabs & Search */}
+      <View style={styles.toolbar}>
+        <View style={styles.filterGroupsRow}>
+          <View style={styles.pillRow}>
+            {(
+              [
+                { key: 'active', label: `Matched (${counts.active})` },
+                { key: 'former', label: `Former (${counts.former})` },
+                { key: 'all', label: `All (${counts.all})` },
+              ] as const
+            ).map(tab => (
+              <TouchableOpacity
+                key={tab.key}
+                style={[styles.filterPill, matchStatus === tab.key && styles.filterPillActive]}
+                onPress={() => setMatchStatus(tab.key)}
+              >
+                <Text style={[styles.filterPillText, matchStatus === tab.key && styles.filterPillTextActive]}>
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <View style={styles.pillRow}>
+            {(
+              [
+                { key: 'all', label: 'All Custody' },
+                { key: 'active', label: 'In Custody' },
+                { key: 'released', label: 'Left Facility' },
+              ] as const
+            ).map(opt => (
+              <TouchableOpacity
+                key={opt.key}
+                style={[styles.custodyPill, custodyFilter === opt.key && styles.custodyPillActive]}
+                onPress={() => setCustodyFilter(opt.key)}
+              >
+                <Text
+                  style={[
+                    styles.custodyPillText,
+                    custodyFilter === opt.key && styles.custodyPillTextActive,
+                  ]}
+                >
+                  {opt.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
         </View>
 
         <TextInput
@@ -333,9 +641,9 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         <View style={styles.emptyCard}>
           <Text style={styles.emptyTitle}>No matching detainees found</Text>
           <Text style={styles.emptySubtitle}>
-            {matchStatus === 'active'
-              ? 'You do not currently have any active penpal matches assigned. If you participate in penpal outreach, a Penpal Coordinator can assign matches to your account.'
-              : 'No detainees match the current filter.'}
+            {matchStatus === 'active' && custodyFilter === 'all'
+              ? 'You do not currently have any penpal matches assigned. If you participate in penpal outreach, a Penpal Coordinator can assign matches to your account.'
+              : 'No detainees match the current filters.'}
           </Text>
         </View>
       ) : (
@@ -365,7 +673,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                   <View style={styles.badgeCol}>
                     <View style={[styles.statusBadge, activeMatch ? styles.activeMatchBadge : styles.formerMatchBadge]}>
                       <Text style={[styles.statusBadgeText, activeMatch ? styles.activeMatchText : styles.formerMatchText]}>
-                        {activeMatch ? 'ACTIVE MATCH' : 'FORMER MATCH'}
+                        {activeMatch ? 'MATCHED' : 'FORMER MATCH'}
                       </Text>
                     </View>
                     <View style={[styles.statusBadge, custody ? styles.inCustodyBadge : styles.departedBadge]}>
@@ -466,6 +774,17 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                   </TouchableOpacity>
                   {activeMatch ? (
                     <View style={styles.footerActions}>
+                      <TouchableOpacity
+                        style={styles.supportQuickBtn}
+                        onPress={() => {
+                          setSupportDetaineeId(item.id);
+                          setSupportCardExpanded(true);
+                          setFeedback(`Selected ${item.name || 'detainee'} in the Commissary / Support Reporting card above.`);
+                          setTimeout(() => setFeedback(null), 3500);
+                        }}
+                      >
+                        <Text style={styles.supportQuickBtnText}>💳 Log Amount</Text>
+                      </TouchableOpacity>
                       <TouchableOpacity
                         style={styles.reportBtn}
                         onPress={() => {
@@ -686,7 +1005,25 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
     gap: 10,
   },
+  filterGroupsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
   pillRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  custodyPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  custodyPillActive: { backgroundColor: '#236b85', borderColor: '#236b85' },
+  custodyPillText: { fontSize: 11, fontWeight: '600', color: '#475569' },
+  custodyPillTextActive: { color: '#ffffff' },
   filterPill: {
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -864,5 +1201,125 @@ const styles = StyleSheet.create({
   reportStatusApprovedText: { color: '#166534' },
   reportStatusRejectedText: { color: '#991b1b' },
   myReportDetail: { fontSize: 12, color: '#334155', flex: 1 },
+  supportCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#8fdce6',
+    padding: 14,
+    gap: 12,
+  },
+  supportCardHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  supportCardTitle: { fontSize: 15, fontWeight: '800', color: '#1c576d' },
+  supportCardSubtitle: { fontSize: 12, color: '#64748b', marginTop: 2 },
+  supportHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  supportTotalBadge: {
+    backgroundColor: '#e6f8fa',
+    borderWidth: 1,
+    borderColor: '#8fdce6',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 14,
+  },
+  supportTotalBadgeText: { fontSize: 12, fontWeight: '800', color: '#1c576d' },
+  supportToggleBtn: {
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  supportToggleBtnText: { fontSize: 11, fontWeight: '700', color: '#334155' },
+  supportCardBody: {
+    borderTopWidth: 1,
+    borderTopColor: '#e2e8f0',
+    paddingTop: 12,
+    gap: 10,
+  },
+  supportFieldLabel: { fontSize: 11, fontWeight: '700', color: '#334155', textTransform: 'uppercase' },
+  supportSelectPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  supportSelectPillActive: { backgroundColor: '#1c576d', borderColor: '#1c576d' },
+  supportSelectPillText: { fontSize: 12, fontWeight: '600', color: '#334155' },
+  supportSelectPillTextActive: { color: '#ffffff' },
+  supportInputsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' },
+  amountInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    marginTop: 4,
+  },
+  dollarPrefix: { fontSize: 15, fontWeight: '800', color: '#1c576d', marginRight: 4 },
+  amountInput: {
+    flex: 1,
+    paddingVertical: 8,
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  supportSubmitBtn: {
+    backgroundColor: '#1c576d',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  supportQuickBtn: {
+    backgroundColor: '#f0fdf4',
+    borderWidth: 1,
+    borderColor: '#86efac',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  supportQuickBtnText: { color: '#166534', fontSize: 12, fontWeight: '700' },
+  supportHistoryBox: {
+    marginTop: 4,
+    backgroundColor: '#f8fafc',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    padding: 10,
+    gap: 8,
+  },
+  supportHistoryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  supportHistoryMain: { fontSize: 12, color: '#334155' },
+  supportHistoryMeta: { fontSize: 11, color: '#64748b', marginTop: 2 },
+  supportAmountBadge: {
+    backgroundColor: '#dcfce7',
+    borderWidth: 1,
+    borderColor: '#86efac',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 10,
+  },
+  supportAmountBadgeText: { fontSize: 12, fontWeight: '800', color: '#166534' },
   disabledBtn: { opacity: 0.5 },
 });

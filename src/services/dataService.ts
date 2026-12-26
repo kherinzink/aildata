@@ -135,6 +135,38 @@ export interface ChangeReportListResponse {
   offset: number;
 }
 
+export type SupportProductType = 'Commissary' | 'IC Solutions' | 'Goldpass' | 'Other';
+
+export interface PenpalSupportReport {
+  id: number;
+  detainee_id: string;
+  detainee_name?: string | null;
+  jacket_number?: string | null;
+  detainee_country?: string | null;
+  product_type: SupportProductType;
+  product_other_detail?: string | null;
+  amount_cents: number;
+  amount: number;
+  report_date: string;
+  notes?: string | null;
+  submitted_by_user_id?: string | null;
+  submitted_by_email?: string | null;
+  submitted_by_name?: string | null;
+  created_at: string;
+}
+
+export interface SupportReportListResponse {
+  reports: PenpalSupportReport[];
+  total: number;
+  summary: {
+    totalCount: number;
+    totalCents: number;
+    byProductType: Record<SupportProductType, number>;
+  };
+  limit: number;
+  offset: number;
+}
+
 export interface DetaineeDetail {
   detainee: Record<string, any>;
   detentions: Record<string, any>[];
@@ -1163,6 +1195,69 @@ export async function reviewChangeReport(
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to review change report');
   return data;
+}
+
+export async function submitSupportReport(
+  detaineeId: string,
+  payload: {
+    productType: SupportProductType;
+    productOtherDetail?: string;
+    amount: string | number;
+    reportDate: string;
+    notes?: string;
+  }
+): Promise<PenpalSupportReport> {
+  const res = await apiFetch(`${API_URL}/api/detainees/${encodeURIComponent(detaineeId)}/support-reports`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      productType: payload.productType,
+      ...(payload.productType === 'Other' && payload.productOtherDetail?.trim()
+        ? { productOtherDetail: payload.productOtherDetail.trim() }
+        : {}),
+      amount: payload.amount,
+      reportDate: payload.reportDate.trim(),
+      ...(payload.notes?.trim() ? { notes: payload.notes.trim() } : {}),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to submit support report');
+  return data.report;
+}
+
+export async function getSupportReports(params?: {
+  productType?: SupportProductType | 'all';
+  detaineeId?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  search?: string;
+  mineOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}): Promise<SupportReportListResponse> {
+  const query = new URLSearchParams();
+  if (params?.productType && params.productType !== 'all') query.set('productType', params.productType);
+  if (params?.detaineeId) query.set('detaineeId', params.detaineeId);
+  if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
+  if (params?.dateTo) query.set('dateTo', params.dateTo);
+  if (params?.search && params.search.trim()) query.set('search', params.search.trim());
+  if (params?.mineOnly) query.set('mineOnly', 'true');
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.offset !== undefined) query.set('offset', String(params.offset));
+
+  const qs = query.toString();
+  const res = await apiFetch(`${API_URL}/api/support-reports${qs ? '?' + qs : ''}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to load support reports');
+  return data;
+}
+
+export async function deleteSupportReport(reportId: number): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/support-reports/${encodeURIComponent(String(reportId))}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to delete support report');
 }
 
 export async function getPenpalVolunteers(): Promise<PenpalDirectoryResponse> {

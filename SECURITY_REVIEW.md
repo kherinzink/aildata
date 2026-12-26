@@ -66,7 +66,7 @@ To ensure accountability, compliance, and non-repudiation, an immutable audit lo
 - **Tracked Events:**
   - Auth: `LOGIN_SUCCESS`, `LOGIN_FAILED`, `ACCOUNT_LOCKED`, `ACCOUNT_UNLOCKED`, `STEP_UP_VERIFIED`, `STEP_UP_FAILED`, `ADMIN_SESSIONS_TERMINATED`
   - User Lifecycle / RBAC: `ADMIN_BOOTSTRAPPED`, `USER_REGISTERED`, `USER_INVITED`, `USER_ACTIVATED`, `USER_DISPLAY_NAME_UPDATED`, `ADMIN_USER_DISPLAY_NAME_UPDATED`, `ROLE_CHANGED`, `STATUS_CHANGED`, `INVITE_RESET`, `PASSWORD_RESET`, `USER_DELETED`
-  - Record Edits: `DETAINEE_UPDATED`, `DETAINED_RECORD_EDITED`, `CHARGE_MODIFIED`, `LEGAL_PROCEEDING_MODIFIED`, `CORRESPONDENCE_MODIFIED`, `CORRESPONDENCE_NOTE_ADDED`, `CORRESPONDENCE_NOTE_HIDDEN`, `CORRESPONDENCE_NOTE_UNHIDDEN`, `CHANGE_REPORT_SUBMITTED`, `CHANGE_REPORT_APPROVED`, `CHANGE_REPORT_REJECTED`, `CORRESPONDENCE_AUTO_ENDED`, `PENPAL_ACCOUNT_LINKED`
+  - Record Edits: `DETAINEE_UPDATED`, `DETAINED_RECORD_EDITED`, `CHARGE_MODIFIED`, `LEGAL_PROCEEDING_MODIFIED`, `CORRESPONDENCE_MODIFIED`, `CORRESPONDENCE_NOTE_ADDED`, `CORRESPONDENCE_NOTE_HIDDEN`, `CORRESPONDENCE_NOTE_UNHIDDEN`, `CHANGE_REPORT_SUBMITTED`, `CHANGE_REPORT_APPROVED`, `CHANGE_REPORT_REJECTED`, `SUPPORT_REPORT_SUBMITTED`, `SUPPORT_REPORT_DELETED`, `CORRESPONDENCE_AUTO_ENDED`, `PENPAL_ACCOUNT_LINKED`
   - System & Maintenance: `INGESTION_ANALYZED`, `CURATED_INGESTION_COMMITTED`, `IMPORT_MANUAL_OVERRIDE`, `IMPORT_REPORT_EXPORTED`, `BATCH_INGESTION`, `DATA_EXPORTED`, `PENPAL_ROSTER_EXPORTED`, `DATABASE_CLEARED`, `DATABASE_STAGING_PURGED`, `DATABASE_RELATIONAL_CLEARED`, `CATEGORY_DELETED`, `CATEGORY_STAGING_DELETED`, `CATEGORY_RELATIONAL_DELETED`, `RETENTION_PURGE`
 - **Admin Access:** `GET /api/admin/audit-logs` protected by strict `admin` RBAC checks with bounded pagination (`1..500`) and action filtering.
 
@@ -99,8 +99,8 @@ A source-first review of `worker/index.ts`, `worker/src/*.ts`, `functions/api/[[
   ```
 - The Pages `API_WORKER` → `aildata` Service Binding is declared in code and applied automatically by `./scripts/deploy_pages.sh` (targeting the `main` production branch by default; override with `PAGES_BRANCH`, also called by `./scripts/deploy_prod.sh`); no dashboard step is required.
 - **D1 Schema & Migrations:**
-  - *Fresh database:* Initialize with the consolidated schema `src/database/d1_schema.sql` (includes all tables, indexes, triggers, and Better Auth schema through `0021`).
-  - *Upgrading an existing database:* Inspect `SELECT migration_name FROM schema_migrations;` and apply any pending files from `migrations/` (`0002_indexes_and_lifecycle.sql` through `0021_penpal_change_reports.sql`) in numeric order. Remember to apply `migrations/0018_penpal_roles_and_notes.sql`, `migrations/0019_staging_import_report.sql`, `migrations/0020_correspondence_note_hiding.sql`, and `migrations/0021_penpal_change_reports.sql` to remote `aildata-db` when deploying.
+  - *Fresh database:* Initialize with the consolidated schema `src/database/d1_schema.sql` (includes all tables, indexes, triggers, and Better Auth schema through `0022`).
+  - *Upgrading an existing database:* Inspect `SELECT migration_name FROM schema_migrations;` and apply any pending files from `migrations/` (`0002_indexes_and_lifecycle.sql` through `0022_penpal_support_reports.sql`) in numeric order. Remember to apply `migrations/0018_penpal_roles_and_notes.sql`, `migrations/0019_staging_import_report.sql`, `migrations/0020_correspondence_note_hiding.sql`, `migrations/0021_penpal_change_reports.sql`, and `migrations/0022_penpal_support_reports.sql` to remote `aildata-db` when deploying.
 - **Do NOT set `ALLOW_LOCALHOST_CORS`** in production `wrangler.toml` or Cloudflare Dashboard variables; keep it exclusively in local gitignored `.dev.vars`.
 
 ### 2. Cloudflare WAF Rate Limiting & Edge Settings

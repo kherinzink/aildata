@@ -191,7 +191,7 @@ function VolunteerSearchList({
     return (
       <View style={styles.stateBox}>
         <ActivityIndicator size="small" color="#1c576d" />
-        <Text style={styles.stateText}>Loading active penpal volunteers…</Text>
+        <Text style={styles.stateText}>Loading penpal volunteers…</Text>
       </View>
     );
   }
@@ -238,8 +238,8 @@ function VolunteerSearchList({
           {(
             [
               { key: 'name', label: 'Name A–Z' },
-              { key: 'least_active', label: 'Fewest Active' },
-              { key: 'most_active', label: 'Most Active' },
+              { key: 'least_active', label: 'Fewest Matched' },
+              { key: 'most_active', label: 'Most Matched' },
             ] as const
           ).map(opt => {
             const active = sortMode === opt.key;
@@ -342,7 +342,7 @@ function VolunteerSearchList({
                     ]}
                   >
                     <Text style={[styles.caseloadBadgeText, { color: caseloadStyle.text }]}>
-                      {item.activeMatches} active
+                      {item.activeMatches} matched
                     </Text>
                   </View>
                   {isSelected && <Text style={styles.checkMark}>✓</Text>}
@@ -441,7 +441,7 @@ export function PenpalVolunteerPicker({
             </Text>
             {selectedVolunteer && !compact && (
               <Text style={styles.triggerSubText} numberOfLines={1}>
-                {selectedVolunteer.email} • {selectedVolunteer.activeMatches} active
+                {selectedVolunteer.email} • {selectedVolunteer.activeMatches} matched
               </Text>
             )}
           </View>

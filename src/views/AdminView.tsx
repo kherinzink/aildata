@@ -102,6 +102,8 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'CHANGE_REPORT_SUBMITTED',
       'CHANGE_REPORT_APPROVED',
       'CHANGE_REPORT_REJECTED',
+      'SUPPORT_REPORT_SUBMITTED',
+      'SUPPORT_REPORT_DELETED',
       'CORRESPONDENCE_AUTO_ENDED',
       'PENPAL_ACCOUNT_LINKED',
     ],
@@ -539,7 +541,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       setUsers(prev => prev.map(u => (u.id === editNameModalUser.id ? { ...u, name: res.name } : u)));
       const syncNote =
         res.syncedActiveMatches > 0
-          ? ` Synced ${res.syncedActiveMatches} active penpal match${res.syncedActiveMatches === 1 ? '' : 'es'}.`
+          ? ` Synced ${res.syncedActiveMatches} matched penpal${res.syncedActiveMatches === 1 ? '' : 's'}.`
           : '';
       setSuccessMessage(`Updated display name for ${editNameModalUser.email} to "${res.name}".${syncNote}`);
       setEditNameModalUser(null);
@@ -820,7 +822,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       const res = await updateUserRole(user.id, newRole);
       const endedNote =
         res.autoEndedMatches && res.autoEndedMatches > 0
-          ? ` (${res.autoEndedMatches} active penpal match${res.autoEndedMatches === 1 ? '' : 'es'} automatically ended.)`
+          ? ` (${res.autoEndedMatches} matched penpal${res.autoEndedMatches === 1 ? '' : 's'} automatically ended.)`
           : '';
       setSuccessMessage(`Updated ${user.email} role to ${formatRoleLabel(newRole)}.${endedNote}`);
       await loadUsers(true);
@@ -841,7 +843,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     const actionLabel = nextStatus === 'suspended' ? 'Deactivate' : 'Reactivate';
     const activeMatchesNote =
       nextStatus === 'suspended' && Number(user.active_penpal_matches || 0) > 0
-        ? `\n\nThis will also automatically end ${user.active_penpal_matches} active penpal match(es).`
+        ? `\n\nThis will also automatically end ${user.active_penpal_matches} matched penpal(s).`
         : '';
 
     if (Platform.OS === 'web') {
@@ -856,7 +858,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       try {
         const res = await updateUserStatus(user.id, nextStatus);
         const endedNote = res.autoEndedMatches
-          ? ` (${res.autoEndedMatches} active penpal match(es) automatically ended.)`
+          ? ` (${res.autoEndedMatches} matched penpal(s) automatically ended.)`
           : '';
         setSuccessMessage(`Account ${user.email} is now ${nextStatus.toUpperCase()}.${endedNote}`);
         await loadUsers(true);
@@ -950,7 +952,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
     const activeMatchesNote =
       Number(user.active_penpal_matches || 0) > 0
-        ? `\n\nThis will also automatically end ${user.active_penpal_matches} active penpal match(es).`
+        ? `\n\nThis will also automatically end ${user.active_penpal_matches} matched penpal(s).`
         : '';
     const message = `Are you sure you want to permanently delete user "${user.email}"? This action cannot be undone.${activeMatchesNote}`;
     if (Platform.OS === 'web') {
@@ -965,7 +967,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       try {
         const res = await deleteUserAccount(user.id);
         const endedNote = res.autoEndedMatches
-          ? ` (${res.autoEndedMatches} active penpal match(es) automatically ended.)`
+          ? ` (${res.autoEndedMatches} matched penpal(s) automatically ended.)`
           : '';
         setSuccessMessage(`User ${user.email} was permanently deleted.${endedNote}`);
         await loadUsers(true);
@@ -1438,7 +1440,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                       {Number(user.active_penpal_matches || 0) > 0 && (
                         <View style={[styles.badgePill, { backgroundColor: '#f0fdfa', borderColor: '#99f6e4' }]}>
                           <Text style={[styles.badgePillText, { color: '#0f766e' }]}>
-                            ✉️ {user.active_penpal_matches} ACTIVE MATCH{Number(user.active_penpal_matches) === 1 ? '' : 'ES'}
+                            ✉️ {user.active_penpal_matches} MATCHED
                           </Text>
                         </View>
                       )}

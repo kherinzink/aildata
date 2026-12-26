@@ -2379,16 +2379,18 @@ export default {
             whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp_scope WHERE cp_scope.detainee_id = d.id AND cp_scope.penpal_user_id = ?)`);
             whereParams.push(authUser.id);
           }
-        } else {
-          // Optional roster filters for coordinators / analysts / admins / viewers
-          if (custodyFilter === 'active') {
-            whereParts.push(`(dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL})`);
-            whereParams.push(today, today);
-          } else if (custodyFilter === 'released') {
-            whereParts.push(`(dt.id IS NOT NULL AND NOT ${ACTIVE_CUSTODY_DETENTION_SQL})`);
-            whereParams.push(today, today);
-          }
+        }
 
+        // Custody status filter (supported both for full roster and My Penpals)
+        if (custodyFilter === 'active') {
+          whereParts.push(`(dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL})`);
+          whereParams.push(today, today);
+        } else if (custodyFilter === 'released') {
+          whereParts.push(`(dt.id IS NOT NULL AND NOT ${ACTIVE_CUSTODY_DETENTION_SQL})`);
+          whereParams.push(today, today);
+        }
+
+        if (!scopeToMyMatches) {
           if (penpalFilter === 'unassigned') {
             whereParts.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL})`);
           } else if (penpalFilter === 'assigned') {
@@ -3126,6 +3128,345 @@ export default {
           }),
           { status: 200, headers: corsHeaders }
         );
+      }
+
+      // 8f. Detainees: Submit Penpal Support / Commissary Report (Commissary, IC Solutions, Goldpass, Other)
+      // - `penpal`: strictly scoped to own matched detainees (404 non-matched, 403 former-only)
+      // - `penpal_coordinator` | `analyst` | `admin`: allowed on any existing detainee
+      // - `viewer`: blocked (403)
+      if (path.startsWith('/api/detainees/') && path.endsWith('/support-reports') && method === 'POST') {
+        if (authUser.role === 'viewer') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Viewers cannot submit commissary/support reports' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const detaineeId = path.slice('/api/detainees/'.length, -'/support-reports'.length);
+        if (!detaineeId || detaineeId.includes('/')) {
+          return new Response(JSON.stringify({ error: 'Detainee ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const existingDetainee = await env.DB.prepare('SELECT id, name FROM detainees WHERE id = ?')
+          .bind(detaineeId)
+          .first<{ id: string; name: string | null }>();
+        if (!existingDetainee) {
+          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        if (authUser.role === 'penpal') {
+          const activeMatch = await env.DB.prepare(
+            'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
+          ).bind(detaineeId, authUser.id).first<{ id: number }>();
+
+          if (!activeMatch) {
+            const anyMatch = await env.DB.prepare(
+              'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? LIMIT 1'
+            ).bind(detaineeId, authUser.id).first<{ id: number }>();
+            if (!anyMatch) {
+              return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+            }
+            return new Response(
+              JSON.stringify({ error: 'Forbidden: Support reports can only be submitted for your current penpal matches.' }),
+              { status: 403, headers: corsHeaders }
+            );
+          }
+        } else if (!canManagePenpals(authUser.role)) {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Insufficient permissions to submit support reports' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const ALLOWED_PRODUCT_TYPES = new Set(['Commissary', 'IC Solutions', 'Goldpass', 'Other']);
+        const productType = typeof body?.productType === 'string' ? body.productType.trim() : '';
+        if (!ALLOWED_PRODUCT_TYPES.has(productType)) {
+          return new Response(
+            JSON.stringify({ error: 'Invalid productType. Must be one of: Commissary, IC Solutions, Goldpass, Other' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        let productOtherDetail: string | null = null;
+        if (productType === 'Other' && body?.productOtherDetail !== undefined && body?.productOtherDetail !== null) {
+          if (typeof body.productOtherDetail !== 'string') {
+            return new Response(JSON.stringify({ error: 'productOtherDetail must be a string' }), { status: 400, headers: corsHeaders });
+          }
+          const trimmedOther = body.productOtherDetail.trim();
+          if (trimmedOther.length > 120) {
+            return new Response(JSON.stringify({ error: 'Other product description must be 120 characters or fewer' }), { status: 400, headers: corsHeaders });
+          }
+          if (/^[=+@]/.test(trimmedOther)) {
+            return new Response(JSON.stringify({ error: 'Other product description cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+          }
+          productOtherDetail = trimmedOther || null;
+        }
+
+        // Parse & validate dollar amount -> integer cents ($0.01 .. $100,000.00)
+        const rawAmountStr =
+          typeof body?.amount === 'number'
+            ? String(body.amount)
+            : typeof body?.amount === 'string'
+              ? body.amount.trim().replace(/^\$\s*/, '').replace(/,/g, '')
+              : '';
+        if (!rawAmountStr || !/^\d+(\.\d{1,2})?$/.test(rawAmountStr)) {
+          return new Response(
+            JSON.stringify({ error: 'Valid dollar amount is required (e.g., 25 or 25.50)' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+        const amountCents = Math.round(Number(rawAmountStr) * 100);
+        if (!Number.isSafeInteger(amountCents) || amountCents < 1 || amountCents > 10000000) {
+          return new Response(
+            JSON.stringify({ error: 'Amount must be between $0.01 and $100,000.00' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        // Parse & validate calendar YYYY-MM-DD reportDate (supports past dates; blocks invalid/far-future dates)
+        const rawDate = typeof body?.reportDate === 'string' ? body.reportDate.trim() : '';
+        const dateMatch = rawDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (!dateMatch) {
+          return new Response(JSON.stringify({ error: 'Valid date in YYYY-MM-DD format is required' }), { status: 400, headers: corsHeaders });
+        }
+        const y = Number(dateMatch[1]);
+        const m = Number(dateMatch[2]);
+        const dNum = Number(dateMatch[3]);
+        const checkDt = new Date(Date.UTC(y, m - 1, dNum));
+        if (
+          checkDt.getUTCFullYear() !== y ||
+          checkDt.getUTCMonth() !== m - 1 ||
+          checkDt.getUTCDate() !== dNum
+        ) {
+          return new Response(JSON.stringify({ error: 'Invalid calendar date' }), { status: 400, headers: corsHeaders });
+        }
+        const maxAllowedDate = new Date(Date.now() + 86400_000).toISOString().split('T')[0];
+        if (rawDate < '2000-01-01' || rawDate > maxAllowedDate) {
+          return new Response(
+            JSON.stringify({ error: 'Report date cannot be in the future or earlier than 2000-01-01' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        let notes: string | null = null;
+        if (body?.notes !== undefined && body?.notes !== null) {
+          if (typeof body.notes !== 'string') {
+            return new Response(JSON.stringify({ error: 'notes must be a string' }), { status: 400, headers: corsHeaders });
+          }
+          const trimmedNotes = body.notes.trim();
+          if (trimmedNotes.length > 500) {
+            return new Response(JSON.stringify({ error: 'Notes must be 500 characters or fewer' }), { status: 400, headers: corsHeaders });
+          }
+          notes = trimmedNotes || null;
+        }
+
+        const inserted = await env.DB.prepare(
+          `INSERT INTO penpal_support_reports (
+             detainee_id, product_type, product_other_detail, amount_cents, report_date, notes,
+             submitted_by_user_id, submitted_by_email, submitted_by_name
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id, detainee_id, product_type, product_other_detail, amount_cents, report_date, notes,
+                     submitted_by_user_id, submitted_by_email, submitted_by_name, created_at`
+        ).bind(
+          detaineeId,
+          productType,
+          productOtherDetail,
+          amountCents,
+          rawDate,
+          notes,
+          authUser.id,
+          authUser.email,
+          authUser.name || authUser.email
+        ).first<any>();
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'SUPPORT_REPORT_SUBMITTED',
+          detaineeId,
+          {
+            reportId: inserted?.id ?? null,
+            productType,
+            productOtherDetail,
+            amountCents,
+            reportDate: rawDate,
+            submitterRole: authUser.role
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            report: inserted
+              ? {
+                  ...inserted,
+                  detainee_name: existingDetainee.name,
+                  amount: Number((Number(inserted.amount_cents || 0) / 100).toFixed(2)),
+                }
+              : null
+          }),
+          { status: 201, headers: corsHeaders }
+        );
+      }
+
+      // 8g. Support Reports: List (Coordinator/Analyst/Admin see all; Penpal sees own submissions only; Viewer blocked)
+      if (path === '/api/support-reports' && method === 'GET') {
+        if (authUser.role === 'viewer') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Viewers cannot access commissary/support reports' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const canViewAll = canManagePenpals(authUser.role);
+        const mineOnly = !canViewAll || url.searchParams.get('mineOnly') === 'true' || url.searchParams.get('mineOnly') === '1';
+        const productTypeParam = (url.searchParams.get('productType') || 'all').trim();
+        const detaineeIdParam = url.searchParams.get('detaineeId')?.trim() || '';
+        const dateFromParam = url.searchParams.get('dateFrom')?.trim() || '';
+        const dateToParam = url.searchParams.get('dateTo')?.trim() || '';
+        const searchParam = url.searchParams.get('search')?.toLowerCase().trim() || '';
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 50, 1, 200);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+
+        const whereParts: string[] = [];
+        const whereParams: any[] = [];
+
+        if (mineOnly) {
+          whereParts.push('r.submitted_by_user_id = ?');
+          whereParams.push(authUser.id);
+        }
+        if (['Commissary', 'IC Solutions', 'Goldpass', 'Other'].includes(productTypeParam)) {
+          whereParts.push('r.product_type = ?');
+          whereParams.push(productTypeParam);
+        }
+        if (detaineeIdParam) {
+          whereParts.push('r.detainee_id = ?');
+          whereParams.push(detaineeIdParam);
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateFromParam)) {
+          whereParts.push('r.report_date >= ?');
+          whereParams.push(dateFromParam);
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateToParam)) {
+          whereParts.push('r.report_date <= ?');
+          whereParams.push(dateToParam);
+        }
+        if (searchParam) {
+          const like = `%${searchParam}%`;
+          whereParts.push(`(
+            LOWER(COALESCE(d.name, '')) LIKE ?
+            OR LOWER(COALESCE(d.jacket_number, '')) LIKE ?
+            OR LOWER(COALESCE(r.product_type, '')) LIKE ?
+            OR LOWER(COALESCE(r.product_other_detail, '')) LIKE ?
+            OR LOWER(COALESCE(r.notes, '')) LIKE ?
+            OR LOWER(COALESCE(r.submitted_by_name, '')) LIKE ?
+            OR LOWER(COALESCE(r.submitted_by_email, '')) LIKE ?
+          )`);
+          whereParams.push(like, like, like, like, like, like, like);
+        }
+
+        const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+
+        const summaryRow = await env.DB.prepare(`
+          SELECT
+            COUNT(*) AS total_count,
+            COALESCE(SUM(r.amount_cents), 0) AS total_cents,
+            COALESCE(SUM(CASE WHEN r.product_type = 'Commissary' THEN r.amount_cents ELSE 0 END), 0) AS commissary_cents,
+            COALESCE(SUM(CASE WHEN r.product_type = 'IC Solutions' THEN r.amount_cents ELSE 0 END), 0) AS ic_solutions_cents,
+            COALESCE(SUM(CASE WHEN r.product_type = 'Goldpass' THEN r.amount_cents ELSE 0 END), 0) AS goldpass_cents,
+            COALESCE(SUM(CASE WHEN r.product_type = 'Other' THEN r.amount_cents ELSE 0 END), 0) AS other_cents
+          FROM penpal_support_reports r
+          LEFT JOIN detainees d ON d.id = r.detainee_id
+          ${whereSql}
+        `).bind(...whereParams).first<any>();
+
+        const rowsRes = await env.DB.prepare(`
+          SELECT
+            r.id, r.detainee_id, r.product_type, r.product_other_detail, r.amount_cents,
+            r.report_date, r.notes,
+            r.submitted_by_user_id, r.submitted_by_email, r.submitted_by_name, r.created_at,
+            d.name AS detainee_name,
+            d.jacket_number AS jacket_number,
+            d.country AS detainee_country
+          FROM penpal_support_reports r
+          LEFT JOIN detainees d ON d.id = r.detainee_id
+          ${whereSql}
+          ORDER BY r.report_date DESC, r.created_at DESC, r.id DESC
+          LIMIT ? OFFSET ?
+        `).bind(...whereParams, limit, offset).all<any>();
+
+        const reports = (rowsRes.results || []).map((r: any) => ({
+          ...r,
+          amount: Number((Number(r.amount_cents || 0) / 100).toFixed(2)),
+        }));
+
+        return new Response(
+          JSON.stringify({
+            reports,
+            total: Number(summaryRow?.total_count || 0),
+            summary: {
+              totalCount: Number(summaryRow?.total_count || 0),
+              totalCents: Number(summaryRow?.total_cents || 0),
+              byProductType: {
+                Commissary: Number(summaryRow?.commissary_cents || 0),
+                'IC Solutions': Number(summaryRow?.ic_solutions_cents || 0),
+                Goldpass: Number(summaryRow?.goldpass_cents || 0),
+                Other: Number(summaryRow?.other_cents || 0),
+              },
+            },
+            limit,
+            offset,
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      // 8h. Support Reports: Delete Entry (Admin only; audited)
+      if (path.startsWith('/api/support-reports/') && method === 'DELETE') {
+        if (authUser.role !== 'admin') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Only administrators can delete support reports' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const rawId = decodeURIComponent(path.slice('/api/support-reports/'.length)).trim();
+        if (!/^\d+$/.test(rawId)) {
+          return new Response(JSON.stringify({ error: 'Valid numeric support report ID is required' }), { status: 400, headers: corsHeaders });
+        }
+        const reportId = Number(rawId);
+        if (!Number.isSafeInteger(reportId) || reportId <= 0) {
+          return new Response(JSON.stringify({ error: 'Valid numeric support report ID is required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const existing = await env.DB.prepare(
+          'SELECT id, detainee_id, product_type, amount_cents, report_date, submitted_by_email FROM penpal_support_reports WHERE id = ?'
+        ).bind(reportId).first<any>();
+        if (!existing) {
+          return new Response(JSON.stringify({ error: 'Support report not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        await env.DB.prepare('DELETE FROM penpal_support_reports WHERE id = ?').bind(reportId).run();
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'SUPPORT_REPORT_DELETED',
+          existing.detainee_id,
+          {
+            reportId,
+            productType: existing.product_type,
+            amountCents: existing.amount_cents,
+            reportDate: existing.report_date,
+            submittedByEmail: existing.submitted_by_email || null
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({ success: true, deletedId: reportId }), { status: 200, headers: corsHeaders });
       }
 
       // 9. Detainees: Master-Detail by ID (All roles; `penpal` strictly scoped to active/former matches)
@@ -4870,6 +5211,7 @@ export default {
           return new Response(JSON.stringify({ success: true, scope: 'staging', orphanedRelational: true }), { status: 200, headers: corsHeaders });
         } else if (scope === 'relational') {
           await env.DB.batch([
+            env.DB.prepare('DELETE FROM penpal_support_reports;'),
             env.DB.prepare('DELETE FROM penpal_change_reports;'),
             env.DB.prepare('DELETE FROM correspondence_notes;'),
             env.DB.prepare('DELETE FROM correspondence;'),
@@ -4888,6 +5230,7 @@ export default {
           // Full Reset (scope === 'all')
           await env.DB.batch([
             env.DB.prepare('DELETE FROM dynamic_records;'),
+            env.DB.prepare('DELETE FROM penpal_support_reports;'),
             env.DB.prepare('DELETE FROM penpal_change_reports;'),
             env.DB.prepare('DELETE FROM correspondence_notes;'),
             env.DB.prepare('DELETE FROM correspondence;'),
@@ -5002,6 +5345,10 @@ export default {
               WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
             `),
             env.DB.prepare(`
+              DELETE FROM penpal_support_reports
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
               DELETE FROM penpal_change_reports
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
             `),
@@ -5080,6 +5427,10 @@ export default {
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
             // 4. Delete correspondence & notes for detainees who no longer have detentions
             env.DB.prepare(`
+              DELETE FROM penpal_support_reports
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
+            env.DB.prepare(`
               DELETE FROM penpal_change_reports
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
             `),
@@ -5129,6 +5480,10 @@ export default {
               WHERE id NOT IN (SELECT DISTINCT habeus_id FROM legal_proceedings WHERE habeus_id IS NOT NULL)
             `),
             env.DB.prepare('DELETE FROM detentions WHERE category = ?;').bind(category),
+            env.DB.prepare(`
+              DELETE FROM penpal_support_reports
+              WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)
+            `),
             env.DB.prepare(`
               DELETE FROM penpal_change_reports
               WHERE detainee_id NOT IN (SELECT DISTINCT detainee_id FROM detentions)

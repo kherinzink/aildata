@@ -11,14 +11,19 @@ import {
   View,
 } from 'react-native';
 import {
+  deleteSupportReport,
   DetaineeSummary,
   exportPenpalRosterCsv,
+  getAuthUser,
   getDetaineeDetail,
   getDetainees,
   getPenpalVolunteers,
+  getSupportReports,
   linkLegacyPenpal,
   PenpalDirectoryResponse,
+  PenpalSupportReport,
   PenpalVolunteer,
+  SupportProductType,
   updateDetainee,
 } from '../services/dataService';
 import {
@@ -34,9 +39,16 @@ interface PenpalCoordinatorViewProps {
   onDataChanged?: () => void;
 }
 
-type CoordinatorSubTab = 'roster' | 'volunteers' | 'legacy' | 'export';
+type CoordinatorSubTab = 'roster' | 'volunteers' | 'legacy' | 'support' | 'export';
 type RosterPreset = 'unassigned_active' | 'assigned_active' | 'unlinked_active' | 'all_active' | 'all';
 type ExportScope = 'active_matches' | 'unassigned_in_custody' | 'all_in_custody' | 'all_matches';
+
+function formatSupportCents(cents: number): string {
+  return `$${(Number(cents || 0) / 100).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
 
 const PAGE_SIZE = 30;
 const VOLUNTEERS_PAGE_SIZE = 25;
@@ -88,6 +100,24 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const [legacyTargetUserMap, setLegacyTargetUserMap] = useState<Record<string, string>>({});
   const [includeHistory, setIncludeHistory] = useState<boolean>(true);
   const [linkingName, setLinkingName] = useState<string | null>(null);
+
+  // Support / Commissary Reports oversight state
+  const [supportReports, setSupportReports] = useState<PenpalSupportReport[]>([]);
+  const [supportTotal, setSupportTotal] = useState<number>(0);
+  const [supportSummary, setSupportSummary] = useState<{
+    totalCount: number;
+    totalCents: number;
+    byProductType: Record<SupportProductType, number>;
+  }>({
+    totalCount: 0,
+    totalCents: 0,
+    byProductType: { Commissary: 0, 'IC Solutions': 0, Goldpass: 0, Other: 0 },
+  });
+  const [supportTypeFilter, setSupportTypeFilter] = useState<SupportProductType | 'all'>('all');
+  const [supportSearch, setSupportSearch] = useState<string>('');
+  const [supportLoading, setSupportLoading] = useState<boolean>(false);
+  const [deletingSupportId, setDeletingSupportId] = useState<number | null>(null);
+  const isAdmin = getAuthUser()?.role === 'admin';
   const [legacySearch, setLegacySearch] = useState<string>('');
 
   // Volunteers Directory filter/sort/pagination state
@@ -131,6 +161,50 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       setDirLoading(false);
     }
   }, []);
+
+  const loadSupportReports = useCallback(async () => {
+    setSupportLoading(true);
+    try {
+      const res = await getSupportReports({
+        productType: supportTypeFilter,
+        search: supportSearch.trim() || undefined,
+        limit: 150,
+        offset: 0,
+      });
+      setSupportReports(res.reports || []);
+      setSupportTotal(res.total || 0);
+      setSupportSummary(
+        res.summary || {
+          totalCount: 0,
+          totalCents: 0,
+          byProductType: { Commissary: 0, 'IC Solutions': 0, Goldpass: 0, Other: 0 },
+        }
+      );
+    } catch (err: any) {
+      showBanner('error', err?.message || 'Failed to load support reports.');
+    } finally {
+      setSupportLoading(false);
+    }
+  }, [supportTypeFilter, supportSearch]);
+
+  useEffect(() => {
+    if (subTab === 'support') {
+      loadSupportReports();
+    }
+  }, [subTab, loadSupportReports, refreshKey]);
+
+  const handleDeleteSupportReport = async (id: number) => {
+    setDeletingSupportId(id);
+    try {
+      await deleteSupportReport(id);
+      showBanner('success', `Deleted support report #${id}.`);
+      await loadSupportReports();
+    } catch (err: any) {
+      showBanner('error', err?.message || 'Failed to delete support report.');
+    } finally {
+      setDeletingSupportId(null);
+    }
+  };
 
   const loadRoster = useCallback(async () => {
     setRosterLoading(true);
@@ -242,7 +316,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         loc_note: locNoteDraft.trim(),
       });
       setAssignTarget(null);
-      showBanner('success', `Ended active penpal assignment for ${assignTarget.name || 'detainee'} (moved to history).`);
+      showBanner('success', `Ended penpal match for ${assignTarget.name || 'detainee'} (moved to history).`);
       await refreshAll();
     } catch (err: any) {
       showBanner('error', err?.message || 'Failed to end penpal assignment.');
@@ -442,7 +516,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           </Text>
         </View>
         <View style={[styles.kpiCard, { borderColor: '#fde68a', backgroundColor: '#fffbeb' }]}>
-          <Text style={styles.kpiLabel}>Unlinked Legacy Active</Text>
+          <Text style={styles.kpiLabel}>Unlinked Legacy Matches</Text>
           <Text style={[styles.kpiValue, { color: '#b45309' }]}>
             {dirLoading ? '…' : summary?.unlinkedActiveCount ?? 0}
           </Text>
@@ -456,6 +530,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             { key: 'roster', label: '📋 Roster & Matching' },
             { key: 'volunteers', label: `👥 Volunteers (${volunteers.length})` },
             { key: 'legacy', label: `🔗 Legacy Linker (${unlinkedNames.length})` },
+            { key: 'support', label: '💳 Support Reports' },
             { key: 'export', label: '⬇️ Export CSV' },
           ] as const
         ).map(t => (
@@ -514,7 +589,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           {activeVolunteerFilterObj && (
             <View style={styles.activeFilterTag}>
               <Text style={styles.activeFilterTagText}>
-                Showing active matches for volunteer: {activeVolunteerFilterObj.name} ({activeVolunteerFilterObj.email})
+                Showing matched detainees for volunteer: {activeVolunteerFilterObj.name} ({activeVolunteerFilterObj.email})
               </Text>
               <TouchableOpacity
                 onPress={() => {
@@ -549,7 +624,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   allowClear
                   clearLabel="All Volunteers"
                   modalTitle="Filter Roster by Volunteer"
-                  modalSubtitle="Show active matches for a specific registered penpal volunteer."
+                  modalSubtitle="Show matched detainees for a specific registered penpal volunteer."
                   defaultSort="most_active"
                 />
               </View>
@@ -665,8 +740,8 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   {(
                     [
                       { key: 'name', label: 'Name A–Z' },
-                      { key: 'least_active', label: 'Fewest Active' },
-                      { key: 'most_active', label: 'Most Active' },
+                      { key: 'least_active', label: 'Fewest Matched' },
+                      { key: 'most_active', label: 'Most Matched' },
                     ] as const
                   ).map(s => (
                     <TouchableOpacity
@@ -738,7 +813,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                       </View>
                       <View style={styles.caseloadPill}>
                         <Text style={styles.caseloadText}>
-                          {v.activeMatches} active • {v.totalMatches} total
+                          {v.activeMatches} matched • {v.totalMatches} total
                         </Text>
                       </View>
                       <TouchableOpacity
@@ -815,7 +890,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                         <View style={{ flex: 1, minWidth: 180 }}>
                           <Text style={styles.detaineeName}>{item.penpalName}</Text>
                           <Text style={styles.detaineeMeta}>
-                            {item.activeCount} active row(s) • {item.totalCount} total row(s)
+                            {item.activeCount} matched row(s) • {item.totalCount} total row(s)
                           </Text>
                         </View>
                         <View style={styles.volunteerPickerWrap}>
@@ -854,22 +929,148 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         </View>
       )}
 
-      {/* SUBTAB 4: SCOPED EXPORT CSV */}
+      {/* SUBTAB 4: COMMISSARY / SUPPORT REPORTS */}
+      {subTab === 'support' && (
+        <View style={styles.sectionCard}>
+          <View style={styles.rowTitleLine}>
+            <Text style={styles.sectionTitle}>Commissary / IC Solutions / Goldpass / Other Reports</Text>
+            <TouchableOpacity style={styles.secondaryBtn} onPress={loadSupportReports}>
+              <Text style={styles.secondaryBtnText}>↻ Refresh</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={styles.sectionHint}>
+            Track dollar amounts reported by penpal volunteers across Commissary, IC Solutions, Goldpass, and Other categories.
+          </Text>
+
+          <View style={styles.kpiRow}>
+            <View style={[styles.kpiCard, { borderColor: '#8fdce6', backgroundColor: '#e6f8fa' }]}>
+              <Text style={styles.kpiLabel}>Total Reported</Text>
+              <Text style={[styles.kpiValue, { color: '#1c576d' }]}>
+                {formatSupportCents(supportSummary.totalCents)}
+              </Text>
+            </View>
+            <View style={[styles.kpiCard, { borderColor: '#bbf7d0', backgroundColor: '#f0fdf4' }]}>
+              <Text style={styles.kpiLabel}>Commissary</Text>
+              <Text style={[styles.kpiValue, { color: '#15803d' }]}>
+                {formatSupportCents(supportSummary.byProductType.Commissary)}
+              </Text>
+            </View>
+            <View style={[styles.kpiCard, { borderColor: '#ddd6fe', backgroundColor: '#f5f3ff' }]}>
+              <Text style={styles.kpiLabel}>IC Solutions</Text>
+              <Text style={[styles.kpiValue, { color: '#6d28d9' }]}>
+                {formatSupportCents(supportSummary.byProductType['IC Solutions'])}
+              </Text>
+            </View>
+            <View style={[styles.kpiCard, { borderColor: '#fde68a', backgroundColor: '#fffbeb' }]}>
+              <Text style={styles.kpiLabel}>Goldpass</Text>
+              <Text style={[styles.kpiValue, { color: '#b45309' }]}>
+                {formatSupportCents(supportSummary.byProductType.Goldpass)}
+              </Text>
+            </View>
+            <View style={[styles.kpiCard, { borderColor: '#cbd5e1', backgroundColor: '#f8fafc' }]}>
+              <Text style={styles.kpiLabel}>Other</Text>
+              <Text style={[styles.kpiValue, { color: '#334155' }]}>
+                {formatSupportCents(supportSummary.byProductType.Other)}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.pillRow}>
+            {(['all', 'Commissary', 'IC Solutions', 'Goldpass', 'Other'] as const).map(t => (
+              <TouchableOpacity
+                key={t}
+                style={[styles.filterPill, supportTypeFilter === t && styles.filterPillActive]}
+                onPress={() => setSupportTypeFilter(t)}
+              >
+                <Text style={[styles.filterPillText, supportTypeFilter === t && styles.filterPillTextActive]}>
+                  {t === 'all' ? 'All Types' : t}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <TextInput
+            style={styles.searchInput}
+            placeholder="Search by detainee, jacket #, volunteer, or note..."
+            placeholderTextColor="#94a3b8"
+            value={supportSearch}
+            onChangeText={setSupportSearch}
+          />
+
+          <Text style={styles.mutedText}>
+            Showing {supportReports.length} of {supportTotal} report(s)
+          </Text>
+
+          {supportLoading ? (
+            <View style={styles.centered}>
+              <ActivityIndicator size="large" color="#1c576d" />
+            </View>
+          ) : supportReports.length === 0 ? (
+            <View style={styles.emptyBox}>
+              <Text style={styles.emptyText}>No support reports match the current filter.</Text>
+            </View>
+          ) : (
+            <View style={{ gap: 10 }}>
+              {supportReports.map(rep => (
+                <View key={rep.id} style={styles.detaineeRow}>
+                  <View style={{ flex: 1, minWidth: 220 }}>
+                    <View style={styles.rowTitleLine}>
+                      <Text style={styles.detaineeName}>{rep.detainee_name || rep.detainee_id}</Text>
+                      <View style={[styles.badge, styles.linkedBadge]}>
+                        <Text style={[styles.badgeText, styles.linkedText]}>
+                          {rep.product_type}
+                          {rep.product_type === 'Other' && rep.product_other_detail
+                            ? `: ${rep.product_other_detail}`
+                            : ''}
+                        </Text>
+                      </View>
+                      <View style={[styles.badge, { backgroundColor: '#dcfce7', borderColor: '#86efac' }]}>
+                        <Text style={[styles.badgeText, { color: '#166534' }]}>
+                          {formatSupportCents(rep.amount_cents)}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.detaineeMeta}>
+                      Date: {rep.report_date} • Jacket: {rep.jacket_number || 'N/A'} • Reported by{' '}
+                      {rep.submitted_by_name || rep.submitted_by_email || 'Unknown'}
+                      {rep.submitted_by_email && rep.submitted_by_name ? ` (${rep.submitted_by_email})` : ''}
+                    </Text>
+                    {rep.notes ? <Text style={styles.locNoteInline}>Note: {rep.notes}</Text> : null}
+                  </View>
+                  {isAdmin && (
+                    <TouchableOpacity
+                      style={[styles.dangerBtn, deletingSupportId === rep.id && styles.disabledBtn]}
+                      disabled={deletingSupportId === rep.id}
+                      onPress={() => handleDeleteSupportReport(rep.id)}
+                    >
+                      <Text style={styles.dangerBtnText}>
+                        {deletingSupportId === rep.id ? '...' : 'Delete'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+      )}
+
+      {/* SUBTAB 5: SCOPED EXPORT CSV */}
       {subTab === 'export' && (
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>Export Penpal & Mailing Roster CSV</Text>
           <Text style={styles.sectionHint}>
-            Exports detainee mailing details, custody status, and active penpal assignments as a formula-safe CSV. Every export is permanently recorded in the audit log.
+            Exports detainee mailing details, custody status, and current penpal matches as a formula-safe CSV. Every export is permanently recorded in the audit log.
           </Text>
 
           <Text style={styles.fieldLabel}>1. Select Export Scope</Text>
           <View style={styles.pillRow}>
             {(
               [
-                { key: 'active_matches', label: 'Active In-Custody Matches' },
+                { key: 'active_matches', label: 'Matched In Custody' },
                 { key: 'unassigned_in_custody', label: 'Unassigned In Custody' },
                 { key: 'all_in_custody', label: 'All In Custody' },
-                { key: 'all_matches', label: 'All Active Matches (Incl. Left Facility)' },
+                { key: 'all_matches', label: 'All Matched (Incl. Left Facility)' },
               ] as const
             ).map(opt => (
               <TouchableOpacity
@@ -972,7 +1173,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
               {assignMode === 'account' ? (
                 <View style={{ gap: 8 }}>
-                  <Text style={styles.fieldLabel}>Select Active Penpal Volunteer</Text>
+                  <Text style={styles.fieldLabel}>Select Penpal Volunteer</Text>
                   <PenpalVolunteerPicker
                     key={assignTarget?.id || 'assign-picker'}
                     volunteers={volunteers}

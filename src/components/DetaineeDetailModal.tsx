@@ -447,7 +447,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setToastMessage(
         resolvedPenpal
           ? `✓ Penpal updated to "${resolvedPenpal}"${resolvedUserId ? ' (linked account)' : ''}`
-          : '✓ Active penpal disabled and moved to history'
+          : '✓ Penpal match ended and moved to history'
       );
       setTimeout(() => setToastMessage(null), 3500);
       onDetaineeUpdated?.();
@@ -804,7 +804,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
               <Text style={styles.sectionTitle}>✉️ Correspondence & Penpals</Text>
               <View style={styles.grid}>
                 <View style={editingPenpal ? styles.fieldFull : styles.field}>
-                  <Text style={styles.label}>Active Penpal</Text>
+                  <Text style={styles.label}>Matched Penpal</Text>
                   {editingPenpal ? (
                     <View style={styles.penpalEditBox}>
                       <View style={styles.penpalModeRow}>

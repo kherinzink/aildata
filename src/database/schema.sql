@@ -164,6 +164,23 @@ CREATE TABLE IF NOT EXISTS penpal_change_reports (
     FOREIGN KEY(reviewed_by_user_id) REFERENCES user(id) ON DELETE SET NULL
 );
 
+-- Penpal Support / Commissary Reports (Commissary, IC Solutions, Goldpass, Other)
+CREATE TABLE IF NOT EXISTS penpal_support_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    detainee_id TEXT NOT NULL,
+    product_type TEXT NOT NULL,
+    product_other_detail TEXT,
+    amount_cents INTEGER NOT NULL,
+    report_date TEXT NOT NULL,
+    notes TEXT,
+    submitted_by_user_id TEXT,
+    submitted_by_email TEXT,
+    submitted_by_name TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
+    FOREIGN KEY(submitted_by_user_id) REFERENCES user(id) ON DELETE SET NULL
+);
+
 -- 4. Better Auth Tables (Users, Sessions, Accounts, TOTP 2FA, Passkeys, Rate Limiting)
 CREATE TABLE IF NOT EXISTS user (
     id TEXT PRIMARY KEY,

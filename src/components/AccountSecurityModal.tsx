@@ -134,7 +134,7 @@ export function AccountSecurityModal({
       setDisplayNameDraft(res.user?.name || trimmed);
       const syncNote =
         res.syncedActiveMatches > 0
-          ? ` Updated ${res.syncedActiveMatches} active penpal match${res.syncedActiveMatches === 1 ? '' : 'es'}.`
+          ? ` Updated ${res.syncedActiveMatches} matched penpal${res.syncedActiveMatches === 1 ? '' : 's'}.`
           : '';
       setStatusMessage(`Display name updated to "${res.user?.name || trimmed}".${syncNote}`);
       onSecurityChanged();
@@ -362,7 +362,7 @@ export function AccountSecurityModal({
                     <Text style={styles.helperText}>
                       Choose a friendly name shown in the header, team lists, and outreach notes.
                       {user?.role !== 'viewer'
-                        ? ' Updating your display name also updates your name on any active penpal matches.'
+                        ? ' Updating your display name also updates your name on any matched penpals.'
                         : ''}
                     </Text>
                     <View style={styles.addRow}>

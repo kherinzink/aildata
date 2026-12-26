@@ -161,6 +161,23 @@ CREATE TABLE IF NOT EXISTS penpal_change_reports (
     FOREIGN KEY(reviewed_by_user_id) REFERENCES user(id) ON DELETE SET NULL
 );
 
+-- Penpal Support / Commissary Reports (Commissary, IC Solutions, Goldpass, Other)
+CREATE TABLE IF NOT EXISTS penpal_support_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    detainee_id TEXT NOT NULL,
+    product_type TEXT NOT NULL,
+    product_other_detail TEXT,
+    amount_cents INTEGER NOT NULL,
+    report_date TEXT NOT NULL,
+    notes TEXT,
+    submitted_by_user_id TEXT,
+    submitted_by_email TEXT,
+    submitted_by_name TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
+    FOREIGN KEY(submitted_by_user_id) REFERENCES user(id) ON DELETE SET NULL
+);
+
 -- 4. Better Auth Tables (Users, Sessions, Accounts, TOTP 2FA, Passkeys, Rate Limiting)
 CREATE TABLE IF NOT EXISTS user (
     id TEXT PRIMARY KEY,
@@ -296,6 +313,9 @@ CREATE INDEX IF NOT EXISTS idx_correspondence_notes_author ON correspondence_not
 CREATE INDEX IF NOT EXISTS idx_penpal_change_reports_status ON penpal_change_reports(status, submitted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_penpal_change_reports_detainee ON penpal_change_reports(detainee_id, status, submitted_at DESC);
 CREATE INDEX IF NOT EXISTS idx_penpal_change_reports_submitter ON penpal_change_reports(submitted_by_user_id, submitted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_support_reports_detainee ON penpal_support_reports(detainee_id, report_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_support_reports_submitter ON penpal_support_reports(submitted_by_user_id, report_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_support_reports_date_type ON penpal_support_reports(report_date DESC, product_type);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_detention_id ON legal_proceedings(detention_id);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_habeus_id ON legal_proceedings(habeus_id);
 CREATE INDEX IF NOT EXISTS idx_detentions_detainee_book ON detentions(detainee_id, book_date_gcj DESC);

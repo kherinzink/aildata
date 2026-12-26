@@ -532,8 +532,8 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         columns: [
           { key: 'label', label: 'Penpal' },
           { key: 'count', label: 'Total', align: 'right' },
-          { key: 'active_count', label: 'Active', align: 'right' },
-          { key: 'disabled_count', label: 'Disabled', align: 'right' },
+          { key: 'active_count', label: 'Matched', align: 'right' },
+          { key: 'disabled_count', label: 'Ended', align: 'right' },
           { key: 'linked_count', label: 'Linked Acct', align: 'right' },
         ],
       },
@@ -553,7 +553,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         columns: [
           { key: 'label', label: 'Detainee' },
           { key: 'count', label: 'Rows', align: 'right' },
-          { key: 'active_count', label: 'Active', align: 'right' },
+          { key: 'active_count', label: 'Matched', align: 'right' },
           { key: 'disabled_count', label: 'History', align: 'right' },
         ],
       },
@@ -581,7 +581,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         COALESCE(d.name, cp.detainee_id) AS detainee_name,
         cp.penpal,
         COALESCE(u.email, 'Legacy / Unlinked') AS account_email,
-        CASE WHEN COALESCE(cp.is_active, 1) = 1 THEN 'Active' ELSE 'Disabled' END AS status,
+        CASE WHEN COALESCE(cp.is_active, 1) = 1 THEN 'Matched' ELSE 'Ended' END AS status,
         substr(COALESCE(cp.loc_note, ''), 1, 100) AS loc_note,
         substr(COALESCE(cp.assigned_at, ''), 1, 10) AS assigned_at,
         substr(COALESCE(cp.ended_at, ''), 1, 10) AS ended_at

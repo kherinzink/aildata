@@ -340,6 +340,14 @@ async function main() {
   );
 
   // Penpal A has active matches on det_1, det_2, det_3 and CAN see prior correspondence + log notes (without other emails)
+  const penpalAInCustody = await api(penpalAToken, 'GET', '/api/detainees?matchStatus=active&custody=active');
+  assert.equal(penpalAInCustody.status, 200);
+  assert.equal(penpalAInCustody.json.total, 2, 'Expected 2 in-custody matches for Penpal A (det_1, det_3)');
+  const penpalALeftFacility = await api(penpalAToken, 'GET', '/api/detainees?matchStatus=active&custody=released');
+  assert.equal(penpalALeftFacility.status, 200);
+  assert.equal(penpalALeftFacility.json.total, 1, 'Expected 1 left-facility match for Penpal A (det_2)');
+  assert.equal(penpalALeftFacility.json.results[0].id, 'det_2');
+
   const penpalADet1 = await api(penpalAToken, 'GET', '/api/detainees/det_1');
   assert.equal(penpalADet1.status, 200);
   assert.equal(penpalADet1.json.canAddCorrespondenceNote, true);
@@ -601,6 +609,128 @@ async function main() {
     'Reviewer internal emails/IDs must be redacted for penpal users'
   );
 
+  console.log('5a3. Testing Penpal Support / Commissary Reporting (Commissary, IC Solutions, Goldpass, Other)...');
+  // Viewer blocked
+  assert.equal(
+    (await api(viewerToken, 'POST', '/api/detainees/det_1/support-reports', {
+      productType: 'Commissary',
+      amount: '25.00',
+      reportDate: '2026-12-20',
+    })).status,
+    403
+  );
+  assert.equal((await api(viewerToken, 'GET', '/api/support-reports')).status, 403);
+
+  // Penpal B: 404 on non-matched det_1, 403 on former match det_3
+  assert.equal(
+    (await api(penpalBToken, 'POST', '/api/detainees/det_1/support-reports', {
+      productType: 'Commissary',
+      amount: 10,
+      reportDate: '2026-12-20',
+    })).status,
+    404
+  );
+  assert.equal(
+    (await api(penpalBToken, 'POST', '/api/detainees/det_3/support-reports', {
+      productType: 'Commissary',
+      amount: 10,
+      reportDate: '2026-12-20',
+    })).status,
+    403
+  );
+
+  // Validation checks
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+      productType: 'UnknownProduct',
+      amount: '20.00',
+      reportDate: '2026-12-20',
+    })).status,
+    400
+  );
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+      productType: 'Commissary',
+      amount: '0',
+      reportDate: '2026-12-20',
+    })).status,
+    400
+  );
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+      productType: 'Commissary',
+      amount: '25.00',
+      reportDate: '2026-02-31',
+    })).status,
+    400
+  );
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+      productType: 'Commissary',
+      amount: '25.00',
+      reportDate: '2099-01-01',
+    })).status,
+    400
+  );
+  assert.equal(
+    (await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+      productType: 'Other',
+      productOtherDetail: '=EVIL()',
+      amount: '15.00',
+      reportDate: '2026-12-20',
+    })).status,
+    400
+  );
+
+  // Penpal A logs backdated Commissary, IC Solutions, Goldpass, and Other reports
+  const supComm = await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+    productType: 'Commissary',
+    amount: '$25.50',
+    reportDate: '2026-12-18',
+    notes: 'Monthly commissary deposit',
+  });
+  assert.equal(supComm.status, 201, JSON.stringify(supComm.json));
+  assert.equal(supComm.json.report.amount_cents, 2550);
+  assert.equal(supComm.json.report.amount, 25.5);
+
+  const supIc = await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+    productType: 'IC Solutions',
+    amount: 15,
+    reportDate: '2026-12-19',
+  });
+  assert.equal(supIc.status, 201);
+
+  const supOther = await api(penpalAToken, 'POST', '/api/detainees/det_1/support-reports', {
+    productType: 'Other',
+    productOtherDetail: 'Books',
+    amount: '12.25',
+    reportDate: '2026-12-20',
+  });
+  assert.equal(supOther.status, 201);
+
+  // Scoping & aggregation
+  assert.equal((await api(penpalBToken, 'GET', '/api/support-reports')).json.total, 0);
+  const penpalASup = await api(penpalAToken, 'GET', '/api/support-reports');
+  assert.equal(penpalASup.status, 200);
+  assert.equal(penpalASup.json.total, 3);
+  assert.equal(penpalASup.json.summary.totalCents, 5275);
+  assert.equal(penpalASup.json.summary.byProductType.Commissary, 2550);
+  assert.equal(penpalASup.json.summary.byProductType['IC Solutions'], 1500);
+  assert.equal(penpalASup.json.summary.byProductType.Other, 1225);
+
+  const coordSupFiltered = await api(coordToken, 'GET', '/api/support-reports?productType=IC%20Solutions');
+  assert.equal(coordSupFiltered.status, 200);
+  assert.equal(coordSupFiltered.json.total, 1);
+  assert.equal(coordSupFiltered.json.summary.totalCents, 1500);
+
+  // Only Admin can delete support reports
+  for (const tok of [penpalAToken, coordToken, analystToken, viewerToken]) {
+    assert.equal((await api(tok, 'DELETE', `/api/support-reports/${supOther.json.report.id}`)).status, 403);
+  }
+  const delSupRes = await api(adminToken, 'DELETE', `/api/support-reports/${supOther.json.report.id}`);
+  assert.equal(delSupRes.status, 200);
+  assert.equal((await api(coordToken, 'GET', '/api/support-reports')).json.total, 2);
+
   console.log('5b. Testing Security Hardening (Passkey-only password block, blocked update-user, display-name collision & no name-based auto-link)...');
   // Blocked Better Auth /api/auth/update-user & /api/auth/delete-user
   assert.equal((await api(penpalAToken, 'POST', '/api/auth/update-user', { name: '=EVIL()' })).status, 405);
@@ -689,6 +819,8 @@ async function main() {
     'CHANGE_REPORT_SUBMITTED',
     'CHANGE_REPORT_APPROVED',
     'CHANGE_REPORT_REJECTED',
+    'SUPPORT_REPORT_SUBMITTED',
+    'SUPPORT_REPORT_DELETED',
     'PENPAL_ACCOUNT_LINKED',
     'PENPAL_ROSTER_EXPORTED',
     'CORRESPONDENCE_AUTO_ENDED',
