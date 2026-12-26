@@ -2227,6 +2227,7 @@ export default {
           habeas_notes: 'habeas_notes',
           penpal: 'penpal',
           loc_note: 'loc_note',
+          note_count: 'note_count',
           created_at: 'd.created_at'
         };
 

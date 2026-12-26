@@ -440,6 +440,9 @@ async function main() {
 
   const adminList = await api(adminToken, 'GET', '/api/detainees?search=Alice');
   assert.equal(Number(adminList.json.results.find(r => r.id === 'det_1')?.note_count), 2);
+  const sortedByNotes = await api(adminToken, 'GET', '/api/detainees?sortBy=note_count&sortOrder=desc');
+  assert.equal(sortedByNotes.status, 200);
+  assert.equal(sortedByNotes.json.results[0].id, 'det_1', 'det_1 should sort first when sorting by note_count DESC');
   const adminStats = await api(adminToken, 'GET', '/api/stats');
   assert.equal(Number(adminStats.json.counts.correspondence_notes), 2);
 

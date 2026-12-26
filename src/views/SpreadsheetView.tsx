@@ -33,10 +33,11 @@ const COLUMN_FIELD_MAP: Record<string, string> = {
   'Day Wait': 'day_wait',
   'Habeas Notes': 'habeas_notes',
   Penpal: 'penpal',
+  'Corr. Notes': 'note_count',
   'LocNote / Fmr. Penpal': 'loc_note'
 };
 
-const READ_ONLY_COLUMNS = new Set(['Days in GCJ', 'Day Wait', 'Returned?']);
+const READ_ONLY_COLUMNS = new Set(['Days in GCJ', 'Day Wait', 'Returned?', 'Corr. Notes']);
 const COORDINATOR_EDITABLE_COLUMNS = new Set(['Penpal', 'LocNote / Fmr. Penpal']);
 
 function isDateColumn(colName: string): boolean {
@@ -54,6 +55,8 @@ function getColumnWidth(colName: string): number {
     case 'Days in GCJ':
     case 'Returned?':
       return 85;
+    case 'Corr. Notes':
+      return 95;
     case 'Jacket #':
     case 'Cell':
     case 'Book Date':
@@ -231,6 +234,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       'Day Wait': d?.day_wait != null ? String(d.day_wait) : '',
       'Habeas Notes': d?.habeas_notes || '',
       Penpal: d?.penpal || '',
+      'Corr. Notes': String(Number(d?.note_count ?? 0)),
       'LocNote / Fmr. Penpal': d?.loc_note || '',
       __normalizedRecord: d
     }));
@@ -261,6 +265,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       'Day Wait',
       'Habeas Notes',
       'Penpal',
+      'Corr. Notes',
       'LocNote / Fmr. Penpal'
     ];
   }, []);
@@ -309,7 +314,15 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       setSortAsc(!sortAsc);
     } else {
       setSortField(field);
-      setSortAsc(field === 'Depart Date' || field === 'Book Date' || field === 'Decision Date' || field === 'Days in GCJ' ? false : true);
+      setSortAsc(
+        field === 'Depart Date' ||
+          field === 'Book Date' ||
+          field === 'Decision Date' ||
+          field === 'Days in GCJ' ||
+          field === 'Corr. Notes'
+          ? false
+          : true
+      );
     }
     setCurrentPage(1);
   };
