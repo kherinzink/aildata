@@ -9,7 +9,7 @@
 
 ## 1. Overview
 
-**Aildata** is a cloud-hosted workspace for desktop computers and mobile phones that manages detention, legal, transfer, and penpal records. It pairs the familiarity of a spreadsheet view with structured profiles, strict access controls, tamper-proof accountability, and automatic privacy cleanup.
+**Aildata** is a cloud-hosted workspace for desktop computers and mobile phones that manages detention, legal, transfer, and penpal records. It pairs the familiarity of a spreadsheet view with structured profiles, strict access controls, tamper-proof accountability, and automatic privacy cleanup. The app header reads **Abide In Love - Database**, and each user can switch between Light and Dark mode (a personal browser setting).
 
 ---
 
@@ -23,7 +23,7 @@ flowchart LR
     L2 --> L3["3. Cloud Database"]
 ```
 
-1. **Workspace:** The web and mobile interface (**My Penpals**, **Dashboard**, **Penpals**, **Analytics**, **Spreadsheet Grid**, **Import File**, **Add Record**, and **Admin**). Each user only sees the screens permitted by their role.
+1. **Workspace:** The web and mobile interface (**My Penpals**, **Dashboard**, **Penpals**, **Change Reports**, **Analytics**, **Spreadsheet Grid**, **Import File**, **Add Record**, and **Admin**). Each user only sees the screens permitted by their role.
 2. **Security Gatekeeper:** A private cloud server that checks the user's sign-in status, multi-factor authentication, and role before any request touches the database.
 3. **Cloud Database:** A centralized, structured vault holding case records, user accounts, and security logs—replacing scattered spreadsheet files.
 
@@ -35,8 +35,8 @@ Rather than storing everything in one wide table, the database separates data in
 
 1. **Original Import Archive:** Saves an exact copy of every imported spreadsheet row (Excel, ODS, or CSV) so unusual columns or side notes are never lost.
 2. **Connected Case Profiles:** Automatically organizes each row into linked records:
-   - **Detainee Profile:** Full name, federal **ICE A-Number** (a lifetime 7-to-9-digit identifier), local county jail **Jacket Number**, country of origin, age, sex, and race.
-   - **Detention Stays:** Arrival/booking date, departure date, housing cell, prior facility days, transfer origin/destination, and delivering agency. Multiple stays for the same person are tracked separately under one profile.
+   - **Detainee Profile:** Full name, federal **ICE A-Number** (a lifetime 7-to-9-digit identifier), country of origin, age, sex, and race.
+   - **Detention Stays:** Arrival/booking date, local county jail **Jacket Number** (assigned per stay, so it can differ between stays), departure date, housing cell, prior facility days, transfer origin/destination, and delivering agency. Multiple stays for the same person are tracked separately under one profile.
    - **Charges & Legal Outcomes:** Individual charges, immigration judge orders, decision dates, and habeas notes—with days detained and post-decision wait times calculated automatically.
    - **Penpals & Correspondence:** Active penpal assignment (linked to a registered volunteer account via searchable volunteer picker or recorded as a free-text name), former/disabled penpal history, chronological outreach check-in notes, and prior-facility notes. Reassigning or clearing a penpal preserves the previous volunteer in history rather than overwriting them. During spreadsheet imports, penpal cells containing a volunteer's verified account email auto-link automatically (plain volunteer names stay unlinked until bound by a coordinator in the Legacy Linker, preventing display-name spoofing).
 3. **Accounts, Audit Logs & Anonymous Summaries:** Stores team credentials, the permanent activity log, and anonymous daily count snapshots.
@@ -65,11 +65,11 @@ Every account has one server-enforced role:
 
 | Role | Access | Restrictions |
 | :--- | :--- | :--- |
-| **Penpal** | Dedicated **My Penpals** workspace showing only their active and former matches, logging outreach check-in notes on active matches, plus read-only aggregate **Dashboard** charts. | Cannot view unmatched detainees, Spreadsheet Grid, Analytics drill-downs, imports, or exports. |
+| **Penpal** | Dedicated **My Penpals** workspace showing only their matches (defaults to *In Custody*; filters for *Matched*, *Former*, and *All*), logging outreach check-in notes, **submitting data change reports** (A#, Country of Origin, EOIR Case Status), and **logging commissary/support amounts** (Commissary, IC Solutions, Goldpass, Other) on active matches, plus read-only aggregate **Dashboard** charts. | Cannot view unmatched detainees, Spreadsheet Grid, Analytics drill-downs, imports, or exports. |
 | **Viewer** | Read-only **Dashboard** and **Spreadsheet Grid**. | Cannot participate as a penpal, access My Penpals, edit records, log notes, import files, view raw imports, open Analytics, or run exports. |
-| **Penpal Coordinator** | **Dashboard**, **My Penpals** (if participating in outreach), **Penpal Coord** workbench (matching, volunteer caseloads with dedicated penpals listed first, legacy name linking, audited mailing CSV export), **Analytics**, and **Spreadsheet Grid** (correspondence columns editable). | Cannot import files, add records, edit legal/booking fields, manage user accounts, or view audit logs. |
-| **Analyst** | Coordinator access plus **Import File**, **Add/Edit Records** (all fields), raw imports, and full audited **Exports**. | Cannot manage users, view security audit logs, delete datasets, or reset data. |
-| **Administrator** | Full access, including **Team Directory**, **Audit Logs**, **Data Cleanup**, and **Retention Maintenance**. | Safeguards prevent deleting or locking out the last active administrator. |
+| **Penpal Coordinator** | **Dashboard**, **My Penpals** (if participating in outreach), **Penpal Coord** workbench (matching, volunteer caseloads with dedicated penpals listed first, legacy name linking, audited mailing CSV export, **Support Reports** totals; admin and analyst accounts are hidden from the volunteer list unless opted in), **Analytics**, and **Spreadsheet Grid** (correspondence columns editable). | Cannot import files, add records, edit legal/booking fields, manage user accounts, or view audit logs. |
+| **Analyst** | Coordinator access plus **Change Reports** review queue (approve and apply, or reject, penpal-submitted corrections), **Import File**, **Add/Edit Records** (all fields), raw imports, and full audited **Exports**. | Cannot manage users, view security audit logs, delete datasets, or reset data. |
+| **Administrator** | Full access, including **hiding inappropriate correspondence notes from all other users**, deleting support reports, **Team Directory**, **Audit Logs**, **Data Cleanup**, and **Retention Maintenance**. | Safeguards prevent deleting or locking out the last active administrator. |
 
 ### Mandatory Multi-Factor Authentication (MFA)
 Every user—regardless of role—must enroll a second login factor before accessing any record:
@@ -83,7 +83,7 @@ Every user—regardless of role—must enroll a second login factor before acces
 - **Active Session Controls & Instant Offboarding:** Administrators can view all active device sessions across the team (or for a specific user) and selectively or bulk-terminate sessions at any time. Suspending or deleting an account immediately ends all active sessions, cancels any unused invitation links, and automatically ends any active penpal matches linked to that account.
 
 ### Tamper-Proof Activity Log
-Aildata records sign-ins, failed login attempts, lockouts, role/status changes, exports, import overrides, and exact **before-and-after field edits**. Database rules block any modification or deletion of past log entries—even by an administrator.
+Aildata records sign-ins, failed login attempts, lockouts, role/status changes, exports, import overrides, **change-report submissions and decisions, support-amount entries, note hiding**, and exact **before-and-after field edits**. Database rules block any modification or deletion of past log entries—even by an administrator.
 
 ---
 
@@ -91,5 +91,5 @@ Aildata records sign-ins, failed login attempts, lockouts, role/status changes, 
 
 To limit how long sensitive personal data is held while supporting multi-year penpal correspondence:
 - **Daily Anonymous Rollup:** Every night at 3:00 AM UTC, Aildata saves anonymous aggregate totals (headcount, releases, active penpals, and demographic/agency breakdowns) so multi-year trends remain available for reporting.
-- **3-Year Cascading Purge:** Completed stays where the person left the facility more than three years ago—along with their charges, legal notes, penpal assignments, outreach check-in notes, raw import rows, and profiles with no remaining recent stays—are automatically deleted.
+- **3-Year Cascading Purge:** Completed stays where the person left the facility more than three years ago—along with their charges, legal notes, penpal assignments, outreach check-in notes, **support amounts, change reports**, raw import rows, and profiles with no remaining recent stays—are automatically deleted.
 - **Active Protection:** People currently in custody, or who left the facility less than three years ago, are never removed by the automated sweep.
