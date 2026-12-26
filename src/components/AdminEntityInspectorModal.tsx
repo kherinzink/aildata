@@ -13,6 +13,7 @@ import {
   EntityInspectorResponse,
   EntityTableName,
   getAdminEntityInspection,
+  setCorrespondenceNoteVisibility,
 } from '../services/dataService';
 
 interface AdminEntityInspectorModalProps {
@@ -22,6 +23,31 @@ interface AdminEntityInspectorModalProps {
 }
 
 const PAGE_SIZES = [25, 50, 100] as const;
+
+function formatTimestampCell(val: string): string {
+  const s = val.trim();
+  if (!s || /^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  let normalized = s;
+  if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?(\.\d+)?$/.test(s)) {
+    normalized = s.replace(/\s+/, 'T') + 'Z';
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?$/.test(s)) {
+    normalized = s + 'Z';
+  }
+  const d = new Date(normalized);
+  if (isNaN(d.getTime())) return s;
+  try {
+    return d.toLocaleString('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return s;
+  }
+}
 
 export function AdminEntityInspectorModal({
   visible,
@@ -41,6 +67,10 @@ export function AdminEntityInspectorModal({
   const [data, setData] = useState<EntityInspectorResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [togglingNoteId, setTogglingNoteId] = useState<number | null>(null);
+  const [pendingHideNote, setPendingHideNote] = useState<{ id: number; detaineeName: string; preview: string } | null>(null);
+  const [hideReasonDraft, setHideReasonDraft] = useState<string>('');
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const requestSeqRef = useRef<number>(0);
 
   // Reset controls whenever a different table is opened
@@ -56,6 +86,9 @@ export function AdminEntityInspectorModal({
       setPage(1);
       setError(null);
       setData(null);
+      setPendingHideNote(null);
+      setHideReasonDraft('');
+      setStatusMessage(null);
     }
   }, [visible, table]);
 
@@ -104,7 +137,30 @@ export function AdminEntityInspectorModal({
     fetchData();
   }, [fetchData]);
 
+  const handleToggleNoteVisibility = async (noteId: number, hidden: boolean, reason?: string) => {
+    setTogglingNoteId(noteId);
+    setError(null);
+    try {
+      await setCorrespondenceNoteVisibility(noteId, hidden, reason);
+      setPendingHideNote(null);
+      setHideReasonDraft('');
+      setStatusMessage(
+        hidden
+          ? `Note #${noteId} hidden from all non-admin users.`
+          : `Note #${noteId} restored to normal visibility.`
+      );
+      setTimeout(() => setStatusMessage(null), 3500);
+      await fetchData();
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update note visibility');
+    } finally {
+      setTogglingNoteId(null);
+    }
+  };
+
   if (!visible || !table) return null;
+
+  const isNotesRowsMode = table === 'correspondence_notes' && mode === 'rows';
 
   const total = data?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -115,12 +171,14 @@ export function AdminEntityInspectorModal({
   const groupOptions = data?.groupOptions || [];
 
   const getColWidth = (colKey: string, colLabel: string): number => {
-    if (colKey === 'count' || colKey === 'id' || colKey === 'age' || colKey === 'sex') return 88;
+    if (colKey === 'count' || colKey === 'id' || colKey === 'age' || colKey === 'sex' || colKey === 'hidden_count') return 88;
+    if (colKey === 'visibility') return 110;
+    if (table === 'correspondence_notes' && (colKey === 'created_at' || colKey === 'latest_at' || colKey === 'hidden_at')) return 175;
     if (colKey.endsWith('_count') || colKey.startsWith('distinct_') || colKey === 'with_habeas' || colKey === 'with_ice_case' || colKey === 'total_refs' || colKey === 'detention_refs' || colKey === 'linked_proceedings') {
       return 120;
     }
-    if (colKey === 'label' || colKey === 'notes' || colKey === 'note' || colKey === 'charge_description' || colKey === 'sample_charges' || colKey === 'sample_names' || colKey === 'habeas_notes') {
-      return 260;
+    if (colKey === 'label' || colKey === 'notes' || colKey === 'note' || colKey === 'charge_description' || colKey === 'sample_charges' || colKey === 'sample_names' || colKey === 'habeas_notes' || colKey === 'hidden_reason') {
+      return 240;
     }
     if (colLabel.length > 14) return 160;
     return 140;
@@ -283,6 +341,51 @@ export function AdminEntityInspectorModal({
             </View>
           </View>
 
+          {/* Inline status / note hide confirmation bar (correspondence_notes raw rows) */}
+          {statusMessage && (
+            <View style={styles.statusBanner}>
+              <Text style={styles.statusBannerText}>✓ {statusMessage}</Text>
+            </View>
+          )}
+          {isNotesRowsMode && pendingHideNote && (
+            <View style={styles.hideConfirmBar}>
+              <Text style={styles.hideConfirmTitle}>
+                🔒 Hide note #{pendingHideNote.id} ({pendingHideNote.detaineeName}) from all non-admin users?
+              </Text>
+              <Text style={styles.hideConfirmPreview} numberOfLines={2}>
+                “{pendingHideNote.preview}”
+              </Text>
+              <View style={styles.hideConfirmRow}>
+                <TextInput
+                  style={styles.hideReasonInput}
+                  placeholder="Optional moderation reason (admin-only)..."
+                  placeholderTextColor="#94a3b8"
+                  value={hideReasonDraft}
+                  onChangeText={setHideReasonDraft}
+                  maxLength={500}
+                />
+                <TouchableOpacity
+                  style={[styles.confirmHideBtn, togglingNoteId === pendingHideNote.id && styles.disabledBtn]}
+                  disabled={togglingNoteId === pendingHideNote.id}
+                  onPress={() => handleToggleNoteVisibility(pendingHideNote.id, true, hideReasonDraft)}
+                >
+                  <Text style={styles.confirmHideBtnText}>
+                    {togglingNoteId === pendingHideNote.id ? 'Hiding...' : 'Confirm Hide'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.cancelHideBtn}
+                  onPress={() => {
+                    setPendingHideNote(null);
+                    setHideReasonDraft('');
+                  }}
+                >
+                  <Text style={styles.cancelHideBtnText}>Cancel</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
           {/* Table Content */}
           <View style={styles.tableWrap}>
             {error ? (
@@ -322,6 +425,13 @@ export function AdminEntityInspectorModal({
                         </Text>
                       </View>
                     ))}
+                    {isNotesRowsMode && (
+                      <View style={[styles.cell, { width: 100 }, styles.cellRight]}>
+                        <Text style={styles.tableHeaderText} numberOfLines={1}>
+                          Action
+                        </Text>
+                      </View>
+                    )}
                   </View>
 
                   {/* Body rows */}
@@ -335,18 +445,30 @@ export function AdminEntityInspectorModal({
                     {rows.map((row, idx) => {
                       const countVal = typeof row.count === 'number' ? row.count : Number(row.count);
                       const isRepeatRow = mode === 'grouped' && Number.isFinite(countVal) && countVal > 1;
+                      const isHiddenNoteRow = isNotesRowsMode && Number(row.is_hidden || 0) === 1;
+                      const noteRowId = isNotesRowsMode && row.id != null ? Number(row.id) : null;
                       return (
                         <View
                           key={`${page}-${idx}`}
                           style={[
                             styles.tableRow,
                             idx % 2 === 1 && styles.tableRowAlt,
+                            isHiddenNoteRow && styles.tableRowHidden,
                           ]}
                         >
                           {columns.map(col => {
                             const raw = row[col.key];
-                            const textVal = raw === null || raw === undefined || raw === '' ? '—' : String(raw);
+                            const isNoteTimestampCol =
+                              table === 'correspondence_notes' &&
+                              (col.key === 'created_at' || col.key === 'latest_at' || col.key === 'hidden_at');
+                            const textVal =
+                              raw === null || raw === undefined || raw === ''
+                                ? '—'
+                                : isNoteTimestampCol
+                                  ? formatTimestampCell(String(raw))
+                                  : String(raw);
                             const isCountBadge = mode === 'grouped' && col.key === 'count';
+                            const isVisibilityBadge = isNotesRowsMode && col.key === 'visibility';
                             return (
                               <View
                                 key={col.key}
@@ -362,6 +484,12 @@ export function AdminEntityInspectorModal({
                                       {textVal}
                                     </Text>
                                   </View>
+                                ) : isVisibilityBadge ? (
+                                  <View style={[styles.visBadge, isHiddenNoteRow ? styles.visBadgeHidden : styles.visBadgeVisible]}>
+                                    <Text style={[styles.visBadgeText, isHiddenNoteRow ? styles.visBadgeTextHidden : styles.visBadgeTextVisible]}>
+                                      {isHiddenNoteRow ? '🔒 Hidden' : 'Visible'}
+                                    </Text>
+                                  </View>
                                 ) : (
                                   <Text style={styles.cellText} numberOfLines={3}>
                                     {textVal}
@@ -370,6 +498,38 @@ export function AdminEntityInspectorModal({
                               </View>
                             );
                           })}
+                          {isNotesRowsMode && (
+                            <View style={[styles.cell, { width: 100 }, styles.cellRight]}>
+                              {noteRowId !== null && (
+                                isHiddenNoteRow ? (
+                                  <TouchableOpacity
+                                    style={[styles.rowUnhideBtn, togglingNoteId === noteRowId && styles.disabledBtn]}
+                                    disabled={togglingNoteId === noteRowId}
+                                    onPress={() => handleToggleNoteVisibility(noteRowId, false)}
+                                  >
+                                    <Text style={styles.rowUnhideBtnText}>
+                                      {togglingNoteId === noteRowId ? '...' : 'Unhide'}
+                                    </Text>
+                                  </TouchableOpacity>
+                                ) : (
+                                  <TouchableOpacity
+                                    style={[styles.rowHideBtn, togglingNoteId === noteRowId && styles.disabledBtn]}
+                                    disabled={togglingNoteId === noteRowId}
+                                    onPress={() => {
+                                      setPendingHideNote({
+                                        id: noteRowId,
+                                        detaineeName: String(row.detainee_name || 'Detainee'),
+                                        preview: String(row.note || ''),
+                                      });
+                                      setHideReasonDraft('');
+                                    }}
+                                  >
+                                    <Text style={styles.rowHideBtnText}>Hide</Text>
+                                  </TouchableOpacity>
+                                )
+                              )}
+                            </View>
+                          )}
                         </View>
                       );
                     })}
@@ -595,6 +755,82 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   tableRowAlt: { backgroundColor: '#f2fafb' },
+  tableRowHidden: { backgroundColor: '#fef2f2' },
+  statusBanner: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: '#ecfdf5',
+    borderBottomWidth: 1,
+    borderBottomColor: '#a7f3d0',
+  },
+  statusBannerText: { fontSize: 12, fontWeight: '700', color: '#065f46' },
+  hideConfirmBar: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    backgroundColor: '#fff7ed',
+    borderBottomWidth: 1,
+    borderBottomColor: '#fed7aa',
+    gap: 6,
+  },
+  hideConfirmTitle: { fontSize: 12, fontWeight: '800', color: '#9a3412' },
+  hideConfirmPreview: { fontSize: 12, color: '#7c2d12', fontStyle: 'italic' },
+  hideConfirmRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+  hideReasonInput: {
+    flex: 1,
+    minWidth: 200,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 12,
+    color: '#0f172a',
+  },
+  confirmHideBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: '#b91c1c',
+  },
+  confirmHideBtnText: { fontSize: 12, fontWeight: '700', color: '#ffffff' },
+  cancelHideBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: '#f1f5f9',
+  },
+  cancelHideBtnText: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  visBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignSelf: 'flex-start',
+  },
+  visBadgeHidden: { backgroundColor: '#fee2e2', borderColor: '#f87171' },
+  visBadgeVisible: { backgroundColor: '#ecfdf5', borderColor: '#a7f3d0' },
+  visBadgeText: { fontSize: 10, fontWeight: '700' },
+  visBadgeTextHidden: { color: '#991b1b' },
+  visBadgeTextVisible: { color: '#065f46' },
+  rowHideBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+  },
+  rowHideBtnText: { fontSize: 11, fontWeight: '700', color: '#b91c1c' },
+  rowUnhideBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#ecfdf5',
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+  },
+  rowUnhideBtnText: { fontSize: 11, fontWeight: '700', color: '#065f46' },
   cell: { paddingHorizontal: 12, paddingVertical: 9, justifyContent: 'center' },
   cellRight: { alignItems: 'flex-end' },
   cellText: { fontSize: 12, color: '#1e293b' },

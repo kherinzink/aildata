@@ -126,10 +126,16 @@ CREATE TABLE IF NOT EXISTS correspondence_notes (
     author_name TEXT NOT NULL,
     author_email TEXT,
     note TEXT NOT NULL,
+    is_hidden INTEGER NOT NULL DEFAULT 0,
+    hidden_at DATETIME,
+    hidden_by_user_id TEXT,
+    hidden_by_email TEXT,
+    hidden_reason TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
     FOREIGN KEY(correspondence_id) REFERENCES correspondence(id) ON DELETE SET NULL,
-    FOREIGN KEY(author_user_id) REFERENCES user(id) ON DELETE SET NULL
+    FOREIGN KEY(author_user_id) REFERENCES user(id) ON DELETE SET NULL,
+    FOREIGN KEY(hidden_by_user_id) REFERENCES user(id) ON DELETE SET NULL
 );
 
 -- 4. Better Auth Tables (Users, Sessions, Accounts, TOTP 2FA, Passkeys, Rate Limiting)

@@ -123,10 +123,16 @@ CREATE TABLE IF NOT EXISTS correspondence_notes (
     author_email TEXT,
     author_name TEXT,
     note TEXT NOT NULL,
+    is_hidden INTEGER NOT NULL DEFAULT 0,
+    hidden_at DATETIME,
+    hidden_by_user_id TEXT,
+    hidden_by_email TEXT,
+    hidden_reason TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
     FOREIGN KEY(correspondence_id) REFERENCES correspondence(id) ON DELETE SET NULL,
-    FOREIGN KEY(author_user_id) REFERENCES user(id) ON DELETE SET NULL
+    FOREIGN KEY(author_user_id) REFERENCES user(id) ON DELETE SET NULL,
+    FOREIGN KEY(hidden_by_user_id) REFERENCES user(id) ON DELETE SET NULL
 );
 
 -- 4. Better Auth Tables (Users, Sessions, Accounts, TOTP 2FA, Passkeys, Rate Limiting)
@@ -259,6 +265,7 @@ CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_id ON correspondence(deta
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_active ON correspondence(detainee_id, is_active);
 CREATE INDEX IF NOT EXISTS idx_correspondence_penpal_user ON correspondence(penpal_user_id, is_active);
 CREATE INDEX IF NOT EXISTS idx_correspondence_notes_detainee ON correspondence_notes(detainee_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_correspondence_notes_detainee_hidden ON correspondence_notes(detainee_id, is_hidden, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_correspondence_notes_author ON correspondence_notes(author_user_id);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_detention_id ON legal_proceedings(detention_id);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_habeus_id ON legal_proceedings(habeus_id);

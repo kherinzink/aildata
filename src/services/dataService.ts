@@ -85,6 +85,11 @@ export interface CorrespondenceNote {
   author_email?: string | null;
   author_name?: string | null;
   note: string;
+  is_hidden?: number | boolean;
+  hidden_at?: string | null;
+  hidden_by_user_id?: string | null;
+  hidden_by_email?: string | null;
+  hidden_reason?: string | null;
   created_at: string;
 }
 
@@ -1013,6 +1018,26 @@ export async function addCorrespondenceNote(detaineeId: string, note: string): P
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Failed to add correspondence note');
+  return data.note;
+}
+
+export async function setCorrespondenceNoteVisibility(
+  noteId: number,
+  hidden: boolean,
+  reason?: string | null,
+  detaineeId?: string
+): Promise<CorrespondenceNote> {
+  const res = await apiFetch(`${API_URL}/api/admin/correspondence-notes/${encodeURIComponent(String(noteId))}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      hidden,
+      ...(hidden && reason && reason.trim() ? { reason: reason.trim() } : {}),
+      ...(detaineeId ? { detaineeId } : {}),
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, hidden ? 'Failed to hide correspondence note' : 'Failed to unhide correspondence note');
   return data.note;
 }
 

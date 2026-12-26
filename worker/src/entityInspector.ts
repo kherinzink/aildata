@@ -615,6 +615,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     groupOptions: [
       { key: 'author', label: 'Author' },
       { key: 'detainee', label: 'Detainee' },
+      { key: 'visibility', label: 'Visibility' },
     ],
     grouped: {
       author: {
@@ -625,8 +626,9 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
           COALESCE(NULLIF(TRIM(cn.author_name), ''), cn.author_email, '(Unknown)') AS label,
           COALESCE(cn.author_email, '') AS author_email,
           COUNT(*) AS count,
+          SUM(CASE WHEN COALESCE(cn.is_hidden, 0) = 1 THEN 1 ELSE 0 END) AS hidden_count,
           COUNT(DISTINCT cn.detainee_id) AS distinct_detainees,
-          substr(COALESCE(MAX(cn.created_at), ''), 1, 10) AS latest_at
+          COALESCE(MAX(cn.created_at), '') AS latest_at
         `,
         fromSql: 'FROM correspondence_notes cn',
         groupBySql: `GROUP BY LOWER(COALESCE(cn.author_email, cn.author_name, '(Unknown)'))`,
@@ -635,6 +637,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
           { key: 'label', label: 'Author' },
           { key: 'author_email', label: 'Email' },
           { key: 'count', label: 'Notes', align: 'right' },
+          { key: 'hidden_count', label: 'Hidden', align: 'right' },
           { key: 'distinct_detainees', label: 'Detainees', align: 'right' },
           { key: 'latest_at', label: 'Latest' },
         ],
@@ -646,8 +649,9 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         selectSql: `
           COALESCE(NULLIF(TRIM(d.name), ''), cn.detainee_id, '(Unknown)') AS label,
           COUNT(*) AS count,
+          SUM(CASE WHEN COALESCE(cn.is_hidden, 0) = 1 THEN 1 ELSE 0 END) AS hidden_count,
           COUNT(DISTINCT LOWER(COALESCE(cn.author_email, ''))) AS distinct_authors,
-          substr(COALESCE(MAX(cn.created_at), ''), 1, 10) AS latest_at
+          COALESCE(MAX(cn.created_at), '') AS latest_at
         `,
         fromSql: 'FROM correspondence_notes cn LEFT JOIN detainees d ON d.id = cn.detainee_id',
         groupBySql: 'GROUP BY cn.detainee_id',
@@ -655,31 +659,65 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         columns: [
           { key: 'label', label: 'Detainee' },
           { key: 'count', label: 'Notes', align: 'right' },
+          { key: 'hidden_count', label: 'Hidden', align: 'right' },
           { key: 'distinct_authors', label: 'Authors', align: 'right' },
+          { key: 'latest_at', label: 'Latest' },
+        ],
+      },
+      visibility: {
+        isAggregated: true,
+        labelExpr: `CASE WHEN COALESCE(cn.is_hidden, 0) = 1 THEN 'Hidden (Admin Only)' ELSE 'Visible' END`,
+        countExpr: 'COUNT(*)',
+        selectSql: `
+          CASE WHEN COALESCE(cn.is_hidden, 0) = 1 THEN 'Hidden (Admin Only)' ELSE 'Visible' END AS label,
+          COUNT(*) AS count,
+          COUNT(DISTINCT cn.detainee_id) AS distinct_detainees,
+          COALESCE(MAX(cn.created_at), '') AS latest_at
+        `,
+        fromSql: 'FROM correspondence_notes cn',
+        groupBySql: 'GROUP BY COALESCE(cn.is_hidden, 0)',
+        searchExprs: [
+          `LOWER(CASE WHEN COALESCE(cn.is_hidden, 0) = 1 THEN 'Hidden (Admin Only)' ELSE 'Visible' END) LIKE ?`,
+          `LOWER(COALESCE(cn.hidden_reason, '')) LIKE ?`,
+        ],
+        columns: [
+          { key: 'label', label: 'Visibility' },
+          { key: 'count', label: 'Notes', align: 'right' },
+          { key: 'distinct_detainees', label: 'Detainees', align: 'right' },
           { key: 'latest_at', label: 'Latest' },
         ],
       },
     },
     rows: {
       selectSql: `
+        cn.id,
+        COALESCE(cn.is_hidden, 0) AS is_hidden,
+        CASE WHEN COALESCE(cn.is_hidden, 0) = 1 THEN 'Hidden' ELSE 'Visible' END AS visibility,
         COALESCE(d.name, cn.detainee_id) AS detainee_name,
         COALESCE(cn.author_name, cn.author_email) AS author_name,
         cn.author_email,
         substr(cn.note, 1, 140) AS note,
-        substr(COALESCE(cn.created_at, ''), 1, 10) AS created_at
+        cn.hidden_reason,
+        cn.hidden_by_email,
+        COALESCE(cn.hidden_at, '') AS hidden_at,
+        COALESCE(cn.created_at, '') AS created_at
       `,
       fromSql: 'FROM correspondence_notes cn LEFT JOIN detainees d ON d.id = cn.detainee_id',
-      orderSql: 'ORDER BY cn.created_at DESC, cn.id DESC',
+      orderSql: 'ORDER BY COALESCE(cn.is_hidden, 0) DESC, cn.created_at DESC, cn.id DESC',
       searchExprs: [
         `LOWER(COALESCE(d.name, '')) LIKE ?`,
         `LOWER(COALESCE(cn.author_name, '')) LIKE ?`,
         `LOWER(COALESCE(cn.author_email, '')) LIKE ?`,
         `LOWER(COALESCE(cn.note, '')) LIKE ?`,
+        `LOWER(COALESCE(cn.hidden_reason, '')) LIKE ?`,
+        `LOWER(CASE WHEN COALESCE(cn.is_hidden, 0) = 1 THEN 'hidden' ELSE 'visible' END) LIKE ?`,
       ],
       columns: [
         { key: 'detainee_name', label: 'Detainee' },
         { key: 'author_name', label: 'Author' },
+        { key: 'visibility', label: 'Visibility' },
         { key: 'note', label: 'Note' },
+        { key: 'hidden_reason', label: 'Hide Reason' },
         { key: 'created_at', label: 'Logged' },
       ],
     },

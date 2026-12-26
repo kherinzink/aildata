@@ -7,6 +7,7 @@ import {
   getDetaineeDetail,
   getAuthUser,
   addCorrespondenceNote,
+  setCorrespondenceNoteVisibility,
   getPenpalVolunteers,
   CorrespondenceNote,
   PenpalVolunteer,
@@ -189,6 +190,9 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [canAddNote, setCanAddNote] = useState<boolean>(false);
   const [noteDraft, setNoteDraft] = useState<string>('');
   const [savingNote, setSavingNote] = useState<boolean>(false);
+  const [pendingHideNoteId, setPendingHideNoteId] = useState<number | null>(null);
+  const [hideReasonDraft, setHideReasonDraft] = useState<string>('');
+  const [togglingNoteId, setTogglingNoteId] = useState<number | null>(null);
   const [editingPenpal, setEditingPenpal] = useState<boolean>(false);
   const [penpalEditMode, setPenpalEditMode] = useState<'account' | 'freetext'>('account');
   const [selectedVolunteerId, setSelectedVolunteerId] = useState<string>('');
@@ -198,6 +202,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [loadingVolunteers, setLoadingVolunteers] = useState<boolean>(false);
 
   const authUser = getAuthUser();
+  const isAdmin = authUser?.role === 'admin';
   const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
   const canEditCorrespondence =
     authUser?.role === 'admin' || authUser?.role === 'analyst' || authUser?.role === 'penpal_coordinator';
@@ -230,6 +235,8 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
           : canEditCorrespondence
       );
       setNoteDraft('');
+      setPendingHideNoteId(null);
+      setHideReasonDraft('');
       setEditingPenpal(false);
       setSelectedVolunteerId(initialActiveRow?.penpal_user_id ?? detainee.penpal_user_id ?? '');
       setPenpalDraft(detainee.penpal || '');
@@ -316,6 +323,33 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     const s = String(val).trim();
     const match = s.match(/^(\d{4}-\d{2}-\d{2})/);
     return match ? match[1] : s;
+  };
+
+  const formatDateTime = (val?: string | null) => {
+    if (!val) return null;
+    const s = String(val).trim();
+    if (!s) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    let normalized = s;
+    if (/^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(:\d{2})?(\.\d+)?$/.test(s)) {
+      normalized = s.replace(/\s+/, 'T') + 'Z';
+    } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(\.\d+)?$/.test(s)) {
+      normalized = s + 'Z';
+    }
+    const d = new Date(normalized);
+    if (isNaN(d.getTime())) return s;
+    try {
+      return d.toLocaleString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      });
+    } catch {
+      return s;
+    }
   };
 
   const disabledPenpals = correspondenceHistory.filter(
@@ -425,6 +459,34 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setTimeout(() => setToastMessage(null), 4000);
     } finally {
       setSavingNote(false);
+    }
+  };
+
+  const handleToggleNoteVisibility = async (noteId: number, hidden: boolean, reason?: string) => {
+    if (!isAdmin || !detainee.id) return;
+    setTogglingNoteId(noteId);
+    try {
+      const updated = await setCorrespondenceNoteVisibility(noteId, hidden, reason, detainee.id);
+      setCorrespondenceNotes(prev => prev.map(n => (n.id === noteId ? { ...n, ...updated } : n)));
+      if (Array.isArray(detainee.correspondenceNotes)) {
+        detainee.correspondenceNotes = detainee.correspondenceNotes.map(n =>
+          n.id === noteId ? { ...n, ...updated } : n
+        );
+      }
+      setPendingHideNoteId(null);
+      setHideReasonDraft('');
+      setToastMessage(
+        hidden
+          ? '✓ Note hidden from all non-admin users'
+          : '✓ Note unhidden and visible again'
+      );
+      setTimeout(() => setToastMessage(null), 3500);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      setToastMessage(`⚠️ Failed to update note visibility: ${e.message}`);
+      setTimeout(() => setToastMessage(null), 4000);
+    } finally {
+      setTogglingNoteId(null);
     }
   };
 
@@ -856,10 +918,13 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
               )}
 
               {/* Chronological Outreach & Check-In Notes */}
-              {(correspondenceNotes.length > 0 || (canAddNote && Boolean(detainee.id))) && (
+              {(correspondenceNotes.length > 0 || (canAddNote && Boolean(detainee.id))) && (() => {
+                const hiddenNotesCount = correspondenceNotes.filter(n => Number(n.is_hidden || 0) === 1).length;
+                return (
                 <View style={styles.notesLogBox}>
                   <Text style={styles.notesLogTitle}>
-                    Correspondence Updates & Check-In Notes ({correspondenceNotes.length})
+                    Correspondence Updates & Check-In Notes ({correspondenceNotes.length}
+                    {isAdmin && hiddenNotesCount > 0 ? ` • ${hiddenNotesCount} hidden` : ''})
                   </Text>
 
                   {canAddNote && Boolean(detainee.id) && (
@@ -887,20 +952,106 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   {correspondenceNotes.length === 0 ? (
                     <Text style={styles.notesEmptyText}>No outreach notes logged yet.</Text>
                   ) : (
-                    correspondenceNotes.map((entry, idx) => (
-                      <View key={String(entry.id ?? idx)} style={styles.noteEntryRow}>
+                    correspondenceNotes.map((entry, idx) => {
+                      const isNoteHidden = Boolean(Number(entry.is_hidden || 0));
+                      const isConfirmingHide = isAdmin && pendingHideNoteId === entry.id && !isNoteHidden;
+                      const isBusy = togglingNoteId === entry.id;
+                      return (
+                      <View
+                        key={String(entry.id ?? idx)}
+                        style={[styles.noteEntryRow, isNoteHidden && styles.noteEntryRowHidden]}
+                      >
                         <View style={styles.noteEntryHeader}>
-                          <Text style={styles.noteEntryAuthor}>
-                            {entry.author_name || entry.author_email || 'Team Member'}
-                          </Text>
-                          <Text style={styles.noteEntryDate}>{formatShortDate(entry.created_at) || ''}</Text>
+                          <View style={styles.noteAuthorRow}>
+                            <Text style={styles.noteEntryAuthor}>
+                              {entry.author_name || entry.author_email || 'Team Member'}
+                            </Text>
+                            {isNoteHidden && (
+                              <View style={styles.hiddenNotePill}>
+                                <Text style={styles.hiddenNotePillText}>🔒 HIDDEN — ADMIN ONLY</Text>
+                              </View>
+                            )}
+                          </View>
+                          <View style={styles.noteHeaderRight}>
+                            <Text style={styles.noteEntryDate}>{formatDateTime(entry.created_at) || ''}</Text>
+                            {isAdmin && typeof entry.id === 'number' && (
+                              isNoteHidden ? (
+                                <TouchableOpacity
+                                  style={[styles.noteUnhideBtn, isBusy && { opacity: 0.5 }]}
+                                  disabled={isBusy}
+                                  onPress={() => handleToggleNoteVisibility(entry.id, false)}
+                                >
+                                  <Text style={styles.noteUnhideBtnText}>{isBusy ? '...' : 'Unhide'}</Text>
+                                </TouchableOpacity>
+                              ) : (
+                                <TouchableOpacity
+                                  style={[styles.noteHideBtn, isBusy && { opacity: 0.5 }]}
+                                  disabled={isBusy}
+                                  onPress={() => {
+                                    setPendingHideNoteId(isConfirmingHide ? null : entry.id);
+                                    setHideReasonDraft('');
+                                  }}
+                                >
+                                  <Text style={styles.noteHideBtnText}>Hide</Text>
+                                </TouchableOpacity>
+                              )
+                            )}
+                          </View>
                         </View>
-                        <Text style={styles.noteEntryBody}>{entry.note}</Text>
+                        <Text style={[styles.noteEntryBody, isNoteHidden && styles.noteEntryBodyHidden]}>
+                          {entry.note}
+                        </Text>
+                        {isNoteHidden && (
+                          <Text style={styles.noteHiddenMeta}>
+                            Hidden from all non-admin users
+                            {entry.hidden_by_email ? ` by ${entry.hidden_by_email}` : ''}
+                            {entry.hidden_at ? ` on ${formatDateTime(entry.hidden_at)}` : ''}
+                            {entry.hidden_reason ? ` • Reason: ${entry.hidden_reason}` : ''}
+                          </Text>
+                        )}
+                        {isConfirmingHide && (
+                          <View style={styles.hideConfirmBox}>
+                            <Text style={styles.hideConfirmLabel}>
+                              Hide this note from all non-admin users (including the author)?
+                            </Text>
+                            <TextInput
+                              style={styles.hideReasonInput}
+                              placeholder="Optional moderation reason (visible to admins only)..."
+                              placeholderTextColor="#94a3b8"
+                              value={hideReasonDraft}
+                              onChangeText={setHideReasonDraft}
+                              maxLength={500}
+                            />
+                            <View style={styles.hideConfirmActions}>
+                              <TouchableOpacity
+                                style={[styles.hideConfirmBtn, isBusy && { opacity: 0.5 }]}
+                                disabled={isBusy}
+                                onPress={() => handleToggleNoteVisibility(entry.id, true, hideReasonDraft)}
+                              >
+                                <Text style={styles.hideConfirmBtnText}>
+                                  {isBusy ? 'Hiding...' : '🔒 Confirm Hide'}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.hideCancelBtn}
+                                disabled={isBusy}
+                                onPress={() => {
+                                  setPendingHideNoteId(null);
+                                  setHideReasonDraft('');
+                                }}
+                              >
+                                <Text style={styles.hideCancelBtnText}>Cancel</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        )}
                       </View>
-                    ))
+                      );
+                    })
                   )}
                 </View>
-              )}
+                );
+              })()}
             </View>
 
             {/* Raw attributes preview if present */}
@@ -1429,9 +1580,26 @@ const styles = StyleSheet.create({
     padding: 10,
     gap: 4,
   },
+  noteEntryRowHidden: {
+    backgroundColor: '#fef2f2',
+    borderColor: '#fca5a5',
+  },
   noteEntryHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  noteAuthorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+    flexShrink: 1,
+  },
+  noteHeaderRight: {
+    flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
   },
@@ -1448,5 +1616,104 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: '#334155',
     lineHeight: 18,
+  },
+  noteEntryBodyHidden: {
+    color: '#7f1d1d',
+  },
+  hiddenNotePill: {
+    backgroundColor: '#fee2e2',
+    borderWidth: 1,
+    borderColor: '#f87171',
+    borderRadius: 10,
+    paddingHorizontal: 7,
+    paddingVertical: 1,
+  },
+  hiddenNotePillText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#991b1b',
+  },
+  noteHideBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+    backgroundColor: '#fef2f2',
+    borderWidth: 1,
+    borderColor: '#fecaca',
+  },
+  noteHideBtnText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#b91c1c',
+  },
+  noteUnhideBtn: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 5,
+    backgroundColor: '#ecfdf5',
+    borderWidth: 1,
+    borderColor: '#a7f3d0',
+  },
+  noteUnhideBtnText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#065f46',
+  },
+  noteHiddenMeta: {
+    fontSize: 11,
+    color: '#991b1b',
+    fontStyle: 'italic',
+    marginTop: 2,
+  },
+  hideConfirmBox: {
+    marginTop: 6,
+    padding: 10,
+    backgroundColor: '#fff7ed',
+    borderWidth: 1,
+    borderColor: '#fed7aa',
+    borderRadius: 6,
+    gap: 6,
+  },
+  hideConfirmLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#9a3412',
+  },
+  hideReasonInput: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    fontSize: 12,
+    color: '#0f172a',
+  },
+  hideConfirmActions: {
+    flexDirection: 'row',
+    gap: 8,
+    justifyContent: 'flex-end',
+  },
+  hideConfirmBtn: {
+    backgroundColor: '#b91c1c',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  hideConfirmBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  hideCancelBtn: {
+    backgroundColor: '#f1f5f9',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+  },
+  hideCancelBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#475569',
   },
 });

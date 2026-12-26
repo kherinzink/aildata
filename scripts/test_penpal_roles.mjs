@@ -156,6 +156,12 @@ async function main() {
     name: 'Root Admin',
     role: 'admin',
   });
+  const analystToken = seedSession(db, {
+    id: 'usr_analyst',
+    email: 'analyst@test.org',
+    name: 'Alex Analyst',
+    role: 'analyst',
+  });
   const coordToken = seedSession(db, {
     id: 'usr_coord',
     email: 'coord@test.org',
@@ -357,6 +363,106 @@ async function main() {
   assert.ok(viewerDet1.json.correspondence.every(c => c.penpal_user_email === null && c.penpal_user_id === null));
   assert.ok(viewerDet1.json.correspondenceNotes.every(n => n.author_email === null && n.author_user_id === null));
 
+  console.log('5a. Testing Admin-only Correspondence Note Hiding across all 5 roles...');
+  // Add a second visible note by Coordinator on det_1
+  const coordNoteRes = await api(coordToken, 'POST', '/api/detainees/det_1/correspondence-notes', {
+    note: 'Coordinator follow-up check.',
+  });
+  assert.equal(coordNoteRes.status, 201);
+  const dangerousNoteId = noteRes.json.note.id;
+
+  // All non-admin roles must receive 403 when attempting to hide a note
+  for (const [label, tok] of [
+    ['analyst', analystToken],
+    ['penpal_coordinator', coordToken],
+    ['viewer', viewerToken],
+    ['penpal', penpalAToken],
+  ]) {
+    const denyRes = await api(tok, 'PATCH', `/api/admin/correspondence-notes/${dangerousNoteId}`, {
+      hidden: true,
+      reason: 'Unauthorized attempt',
+    });
+    assert.equal(denyRes.status, 403, `Expected 403 for ${label}, got ${denyRes.status}`);
+  }
+
+  // Validation checks for admin
+  assert.equal((await api(adminToken, 'PATCH', '/api/admin/correspondence-notes/not-a-number', { hidden: true })).status, 400);
+  assert.equal((await api(adminToken, 'PATCH', `/api/admin/correspondence-notes/${dangerousNoteId}`, { hidden: 'yes' })).status, 400);
+  assert.equal((await api(adminToken, 'PATCH', '/api/admin/correspondence-notes/999999', { hidden: true })).status, 404);
+
+  // Admin hides penpalA's note with a moderation reason
+  const hideRes = await api(adminToken, 'PATCH', `/api/admin/correspondence-notes/${dangerousNoteId}`, {
+    hidden: true,
+    reason: 'Contains unsafe personal information',
+    detaineeId: 'det_1',
+  });
+  assert.equal(hideRes.status, 200, JSON.stringify(hideRes.json));
+  assert.equal(Number(hideRes.json.note.is_hidden), 1);
+  assert.equal(hideRes.json.note.hidden_by_email, 'admin@test.org');
+  assert.equal(hideRes.json.note.hidden_reason, 'Contains unsafe personal information');
+  assert.ok(hideRes.json.note.hidden_at, 'Expected hidden_at timestamp');
+
+  // Verify ALL non-admin roles (including the original author penpalA!) cannot see the hidden note,
+  // cannot see moderation metadata, and do not have it counted in note_count or /api/stats
+  for (const [label, tok] of [
+    ['penpal (author)', penpalAToken],
+    ['viewer', viewerToken],
+    ['penpal_coordinator', coordToken],
+    ['analyst', analystToken],
+  ]) {
+    const detail = await api(tok, 'GET', '/api/detainees/det_1');
+    assert.equal(detail.status, 200);
+    assert.equal(
+      detail.json.correspondenceNotes.length,
+      1,
+      `Expected only 1 visible note for ${label}, got ${detail.json.correspondenceNotes.length}`
+    );
+    assert.equal(detail.json.correspondenceNotes[0].id, coordNoteRes.json.note.id);
+    assert.equal(detail.json.correspondenceNotes[0].is_hidden, undefined, `Moderation metadata must be stripped for ${label}`);
+    assert.equal(detail.json.correspondenceNotes[0].hidden_reason, undefined);
+
+    const list = await api(tok, 'GET', '/api/detainees?search=Alice');
+    const det1Summary = list.json.results.find(r => r.id === 'det_1');
+    assert.equal(Number(det1Summary?.note_count), 1, `Hidden note must be excluded from note_count for ${label}`);
+
+    const stats = await api(tok, 'GET', '/api/stats');
+    assert.equal(Number(stats.json.counts.correspondence_notes), 1, `Hidden note must be excluded from /api/stats for ${label}`);
+  }
+
+  // Verify Admin still sees BOTH notes (including the hidden note with metadata), total note_count=2, stats=2, and entity inspector visibility
+  const adminDet1 = await api(adminToken, 'GET', '/api/detainees/det_1');
+  assert.equal(adminDet1.status, 200);
+  assert.equal(adminDet1.json.correspondenceNotes.length, 2);
+  const adminHiddenNote = adminDet1.json.correspondenceNotes.find(n => n.id === dangerousNoteId);
+  assert.ok(adminHiddenNote, 'Admin must still see hidden note');
+  assert.equal(Number(adminHiddenNote.is_hidden), 1);
+  assert.equal(adminHiddenNote.hidden_reason, 'Contains unsafe personal information');
+
+  const adminList = await api(adminToken, 'GET', '/api/detainees?search=Alice');
+  assert.equal(Number(adminList.json.results.find(r => r.id === 'det_1')?.note_count), 2);
+  const adminStats = await api(adminToken, 'GET', '/api/stats');
+  assert.equal(Number(adminStats.json.counts.correspondence_notes), 2);
+
+  const entityVis = await api(adminToken, 'GET', '/api/admin/entities/correspondence_notes?mode=grouped&groupBy=visibility');
+  assert.equal(entityVis.status, 200);
+  assert.ok(entityVis.json.rows.some(r => r.label === 'Hidden (Admin Only)' && Number(r.count) === 1));
+  const entityRows = await api(adminToken, 'GET', '/api/admin/entities/correspondence_notes?mode=rows');
+  assert.equal(entityRows.status, 200);
+  assert.ok(entityRows.json.rows.some(r => Number(r.id) === dangerousNoteId && Number(r.is_hidden) === 1 && r.visibility === 'Hidden'));
+
+  // Admin unhides the note and verifies restoration
+  const unhideRes = await api(adminToken, 'PATCH', `/api/admin/correspondence-notes/${dangerousNoteId}`, {
+    hidden: false,
+  });
+  assert.equal(unhideRes.status, 200);
+  assert.equal(Number(unhideRes.json.note.is_hidden), 0);
+  assert.equal(unhideRes.json.note.hidden_at, null);
+  assert.equal(unhideRes.json.note.hidden_by_email, null);
+  assert.equal(unhideRes.json.note.hidden_reason, null);
+
+  const penpalAfterUnhide = await api(penpalAToken, 'GET', '/api/detainees/det_1');
+  assert.equal(penpalAfterUnhide.json.correspondenceNotes.length, 2, 'Unhidden note should be visible again');
+
   console.log('5b. Testing Security Hardening (Passkey-only password block, blocked update-user, display-name collision & no name-based auto-link)...');
   // Blocked Better Auth /api/auth/update-user & /api/auth/delete-user
   assert.equal((await api(penpalAToken, 'POST', '/api/auth/update-user', { name: '=EVIL()' })).status, 405);
@@ -440,6 +546,8 @@ async function main() {
   for (const expected of [
     'CORRESPONDENCE_MODIFIED',
     'CORRESPONDENCE_NOTE_ADDED',
+    'CORRESPONDENCE_NOTE_HIDDEN',
+    'CORRESPONDENCE_NOTE_UNHIDDEN',
     'PENPAL_ACCOUNT_LINKED',
     'PENPAL_ROSTER_EXPORTED',
     'CORRESPONDENCE_AUTO_ENDED',

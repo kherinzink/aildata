@@ -1319,6 +1319,103 @@ export default {
         return new Response(JSON.stringify(inspection), { status: 200, headers: corsHeaders });
       }
 
+      // 6h2b. Admin: Hide or Unhide a Correspondence Note (strictly Admin-only; hidden notes are invisible to all non-admin roles)
+      if (path.startsWith('/api/admin/correspondence-notes/') && (method === 'PATCH' || method === 'PUT')) {
+        if (authUser.role !== 'admin') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
+        }
+
+        const rawNoteId = decodeURIComponent(path.slice('/api/admin/correspondence-notes/'.length)).trim();
+        if (!/^\d+$/.test(rawNoteId)) {
+          return new Response(JSON.stringify({ error: 'Valid numeric correspondence note ID is required' }), { status: 400, headers: corsHeaders });
+        }
+        const noteId = Number(rawNoteId);
+        if (!Number.isSafeInteger(noteId) || noteId <= 0) {
+          return new Response(JSON.stringify({ error: 'Valid numeric correspondence note ID is required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        if (typeof body?.hidden !== 'boolean') {
+          return new Response(JSON.stringify({ error: 'Boolean "hidden" field is required' }), { status: 400, headers: corsHeaders });
+        }
+        const shouldHide = body.hidden;
+
+        let cleanedReason: string | null = null;
+        if (shouldHide && body?.reason !== undefined && body?.reason !== null) {
+          if (typeof body.reason !== 'string') {
+            return new Response(JSON.stringify({ error: 'Reason must be a string' }), { status: 400, headers: corsHeaders });
+          }
+          const trimmedReason = body.reason.trim();
+          if (trimmedReason.length > 500) {
+            return new Response(JSON.stringify({ error: 'Reason must be 500 characters or fewer' }), { status: 400, headers: corsHeaders });
+          }
+          cleanedReason = trimmedReason || null;
+        }
+
+        const existingNote = await env.DB.prepare(
+          `SELECT id, detainee_id, author_user_id, author_email, is_hidden, hidden_reason
+           FROM correspondence_notes
+           WHERE id = ?`
+        ).bind(noteId).first<{
+          id: number;
+          detainee_id: string;
+          author_user_id: string | null;
+          author_email: string | null;
+          is_hidden: number | null;
+          hidden_reason: string | null;
+        }>();
+
+        if (!existingNote) {
+          return new Response(JSON.stringify({ error: 'Correspondence note not found' }), { status: 404, headers: corsHeaders });
+        }
+        if (body?.detaineeId && String(body.detaineeId) !== existingNote.detainee_id) {
+          return new Response(JSON.stringify({ error: 'Correspondence note not found for detainee' }), { status: 404, headers: corsHeaders });
+        }
+
+        const updatedNote = shouldHide
+          ? await env.DB.prepare(
+              `UPDATE correspondence_notes
+               SET is_hidden = 1,
+                   hidden_at = CURRENT_TIMESTAMP,
+                   hidden_by_user_id = ?,
+                   hidden_by_email = ?,
+                   hidden_reason = ?
+               WHERE id = ?
+               RETURNING id, detainee_id, correspondence_id, author_user_id, author_email, author_name, note,
+                         is_hidden, hidden_at, hidden_by_user_id, hidden_by_email, hidden_reason, created_at`
+            ).bind(authUser.id, authUser.email, cleanedReason, noteId).first<any>()
+          : await env.DB.prepare(
+              `UPDATE correspondence_notes
+               SET is_hidden = 0,
+                   hidden_at = NULL,
+                   hidden_by_user_id = NULL,
+                   hidden_by_email = NULL,
+                   hidden_reason = NULL
+               WHERE id = ?
+               RETURNING id, detainee_id, correspondence_id, author_user_id, author_email, author_name, note,
+                         is_hidden, hidden_at, hidden_by_user_id, hidden_by_email, hidden_reason, created_at`
+            ).bind(noteId).first<any>();
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          shouldHide ? 'CORRESPONDENCE_NOTE_HIDDEN' : 'CORRESPONDENCE_NOTE_UNHIDDEN',
+          existingNote.detainee_id,
+          {
+            noteId,
+            detaineeId: existingNote.detainee_id,
+            previousHidden: Number(existingNote.is_hidden || 0) === 1,
+            hidden: shouldHide,
+            reason: shouldHide ? cleanedReason : null,
+            authorUserId: existingNote.author_user_id || null,
+            authorEmail: existingNote.author_email || null
+          },
+          request
+        );
+
+        return new Response(JSON.stringify({ success: true, note: updatedNote }), { status: 200, headers: corsHeaders });
+      }
+
       // 6h3. Admin: Per-Row Staging Import Report (inspect merges, skips, inserts & diffs stored on dynamic_records)
       if (path.startsWith('/api/admin/import-reports/') && method === 'GET') {
         if (authUser.role !== 'admin') {
@@ -2200,6 +2297,7 @@ export default {
             (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
             (SELECT COUNT(*) FROM correspondence_notes cn LEFT JOIN user cu ON cu.id = cn.author_user_id
              WHERE cn.detainee_id = d.id
+               AND COALESCE(cn.is_hidden, 0) = 0
                AND (
                  cn.author_user_id = ?
                  OR (
@@ -2217,7 +2315,9 @@ export default {
               ? '(SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_user_id'
               : 'NULL as penpal_user_id'},
             (SELECT loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
-            (SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count`;
+            ${authUser.role === 'admin'
+              ? '(SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count'
+              : '(SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id AND COALESCE(cn.is_hidden, 0) = 0) as note_count'}`;
         if (isPenpalRole) {
           selectParams.push(authUser.id, authUser.id, authUser.id, authUser.id, authUser.id, authUser.id);
         }
@@ -2543,7 +2643,8 @@ export default {
         `).bind(detaineeId).all()).results || [];
 
         const rawCorrespondenceNotes = (await env.DB.prepare(`
-          SELECT cn.id, cn.detainee_id, cn.correspondence_id, cn.author_user_id, cn.author_email, cn.author_name, cn.note, cn.created_at,
+          SELECT cn.id, cn.detainee_id, cn.correspondence_id, cn.author_user_id, cn.author_email, cn.author_name, cn.note,
+                 cn.is_hidden, cn.hidden_at, cn.hidden_by_user_id, cn.hidden_by_email, cn.hidden_reason, cn.created_at,
                  u.role AS author_role
           FROM correspondence_notes cn
           LEFT JOIN user u ON u.id = cn.author_user_id
@@ -2551,9 +2652,20 @@ export default {
           ORDER BY cn.created_at DESC, cn.id DESC
         `).bind(detaineeId).all()).results || [];
 
+        const isAdminRole = authUser.role === 'admin';
         const canViewVolunteerEmails = canManagePenpals(authUser.role);
         let correspondence: any[];
         let correspondenceNotes: any[];
+
+        const stripHiddenMeta = ({
+          author_role: _role,
+          is_hidden: _isHidden,
+          hidden_at: _hiddenAt,
+          hidden_by_user_id: _hiddenByUserId,
+          hidden_by_email: _hiddenByEmail,
+          hidden_reason: _hiddenReason,
+          ...rest
+        }: any) => rest;
 
         if (authUser.role === 'penpal') {
           correspondence = rawCorrespondence
@@ -2575,6 +2687,8 @@ export default {
 
           correspondenceNotes = rawCorrespondenceNotes
             .filter((n: any) => {
+              // Admin-hidden notes are invisible to all non-admin roles (including the original author)
+              if (Number(n.is_hidden || 0) === 1) return false;
               if (n.author_user_id === authUser.id) return true;
               // Never expose another penpal volunteer's notes
               if (n.author_role === 'penpal') return false;
@@ -2584,24 +2698,33 @@ export default {
               }
               return true;
             })
-            .map(({ author_role: _role, ...n }: any) => ({
-              ...n,
+            .map((n: any) => ({
+              ...stripHiddenMeta(n),
               author_user_id: n.author_user_id === authUser.id ? n.author_user_id : null,
               author_email: null
             }));
         } else if (!canViewVolunteerEmails) {
-          // Viewer role: redact internal user emails and IDs
+          // Viewer role: redact internal user emails/IDs and exclude admin-hidden notes
           correspondence = rawCorrespondence.map((c: any) => ({
             ...c,
             penpal_user_id: null,
             penpal_user_email: null
           }));
-          correspondenceNotes = rawCorrespondenceNotes.map(({ author_role: _role, ...n }: any) => ({
-            ...n,
-            author_user_id: null,
-            author_email: null
-          }));
+          correspondenceNotes = rawCorrespondenceNotes
+            .filter((n: any) => Number(n.is_hidden || 0) === 0)
+            .map((n: any) => ({
+              ...stripHiddenMeta(n),
+              author_user_id: null,
+              author_email: null
+            }));
+        } else if (!isAdminRole) {
+          // Coordinator / Analyst: exclude admin-hidden notes and strip moderation metadata
+          correspondence = rawCorrespondence;
+          correspondenceNotes = rawCorrespondenceNotes
+            .filter((n: any) => Number(n.is_hidden || 0) === 0)
+            .map((n: any) => stripHiddenMeta(n));
         } else {
+          // Admin: full visibility including hidden notes & moderation metadata
           correspondence = rawCorrespondence;
           correspondenceNotes = rawCorrespondenceNotes.map(({ author_role: _role, ...n }: any) => n);
         }
@@ -3122,7 +3245,13 @@ export default {
         const totalCharges = (await env.DB.prepare('SELECT COUNT(*) as c FROM charges').first<{ c: number }>())?.c ?? 0;
         const totalLegal = (await env.DB.prepare('SELECT COUNT(*) as c FROM legal_proceedings').first<{ c: number }>())?.c ?? 0;
         const totalCorrespondence = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence').first<{ c: number }>())?.c ?? 0;
-        const totalCorrespondenceNotes = (await env.DB.prepare('SELECT COUNT(*) as c FROM correspondence_notes').first<{ c: number }>())?.c ?? 0;
+        const totalCorrespondenceNotes = (
+          await env.DB.prepare(
+            authUser.role === 'admin'
+              ? 'SELECT COUNT(*) as c FROM correspondence_notes'
+              : 'SELECT COUNT(*) as c FROM correspondence_notes WHERE COALESCE(is_hidden, 0) = 0'
+          ).first<{ c: number }>()
+        )?.c ?? 0;
         const totalFacilities = (await env.DB.prepare('SELECT COUNT(*) as c FROM facilities').first<{ c: number }>())?.c ?? 0;
         const totalAgencies = (await env.DB.prepare('SELECT COUNT(*) as c FROM agencies').first<{ c: number }>())?.c ?? 0;
         const totalHabeas = (await env.DB.prepare('SELECT COUNT(*) as c FROM habeas').first<{ c: number }>())?.c ?? 0;
