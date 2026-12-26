@@ -209,8 +209,8 @@ function AppWorkspace({
       {/* Header */}
       <View style={styles.header}>
         <View style={styles.titleContainer}>
-          <Text style={styles.title}>Aildata Workspace</Text>
-          <Text style={styles.subtitle}>Secure Relational Database & Ingestion Framework</Text>
+          <Text style={styles.title}>Abide In Love - Database</Text>
+          <Text style={styles.subtitle}>Uplifting Immigrants</Text>
         </View>
         <View style={styles.headerRight}>
           {currentUser?.email && (
