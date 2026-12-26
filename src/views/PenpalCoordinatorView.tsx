@@ -443,6 +443,11 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const totalPages = Math.max(1, Math.ceil(rosterTotal / PAGE_SIZE));
   const activeVolunteerFilterObj = volunteers.find(v => v.id === filterVolunteerId);
 
+  const activePenpalCount = useMemo(
+    () => volunteers.filter(v => (v.role || '').toLowerCase() === 'penpal').length,
+    [volunteers]
+  );
+
   const staffVolunteerCount = useMemo(
     () =>
       volunteers.filter(v => {
@@ -547,7 +552,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         {(
           [
             { key: 'roster', label: '📋 Roster & Matching' },
-            { key: 'volunteers', label: `👥 Volunteers (${volunteers.length})` },
+            { key: 'volunteers', label: `👥 Volunteers (${activePenpalCount})` },
             { key: 'legacy', label: `🔗 Legacy Linker (${unlinkedNames.length})` },
             { key: 'support', label: '💳 Support Reports' },
             { key: 'export', label: '⬇️ Export CSV' },
