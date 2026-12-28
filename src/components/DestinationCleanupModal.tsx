@@ -260,6 +260,7 @@ export function DestinationCleanupModal({
   const [mergeAliasDraft, setMergeAliasDraft] = useState<string>('');
   const [convertOutcome, setConvertOutcome] = useState<string>('Released / Bond');
   const [convertNoteDraft, setConvertNoteDraft] = useState<string>('');
+  const [unmapIncludeCameFrom, setUnmapIncludeCameFrom] = useState<boolean>(false);
 
   useEffect(() => {
     if (visible) {
@@ -609,10 +610,16 @@ export function DestinationCleanupModal({
           text: `Converted "${res.facilityName}" to ${res.exitOutcome}${res.savedNote ? ` + note "${res.savedNote}"` : ''} across ${res.updatedStays} stay(s)${res.deletedFacilityRow ? ' and removed it from facilities' : ' (kept in facilities because Came From still references it)'}.`,
         });
       } else if (activeFacAction.type === 'unmap') {
-        const res = await unmapFacility(activeFacAction.facility.id);
+        const isCameFromOnly =
+          activeFacAction.facility.sentToCount === 0 && activeFacAction.facility.cameFromCount > 0;
+        const includeCameFrom = isCameFromOnly || unmapIncludeCameFrom;
+        const res = await unmapFacility(activeFacAction.facility.id, { includeCameFrom });
         const details: string[] = [];
         if (res.unmappedSentToStays > 0) {
           details.push(`${res.unmappedSentToStays} Sent To stay(s) returned to Unmapped Destinations`);
+        }
+        if ((res.clearedCameFromStays || 0) > 0) {
+          details.push(`${res.clearedCameFromStays} Came From stay(s) cleared to blank`);
         }
         if (res.removedAliases > 0) {
           details.push(`${res.removedAliases} alias(es) removed`);
@@ -624,7 +631,7 @@ export function DestinationCleanupModal({
         );
         setBanner({
           type: 'success',
-          text: `Unmapped "${res.facilityName}": ${details.join(' • ')}.`,
+          text: `${isCameFromOnly ? 'Cleared & removed' : 'Unmapped'} "${res.facilityName}": ${details.join(' • ')}.`,
           jumpToUnmappedSearch: res.unmappedSentToStays > 0 ? res.facilityName : undefined,
         });
       } else if (activeFacAction.type === 'remove_alias') {
@@ -1064,34 +1071,51 @@ export function DestinationCleanupModal({
                           <Text style={s.btnWarnText}>🏷️ Convert to Outcome + Note</Text>
                         </TouchableOpacity>
                       )}
-                      {(f.sentToCount > 0 || f.cameFromCount === 0) && (
-                        <TouchableOpacity
-                          style={s.btnDanger}
-                          onPress={() => setActiveFacAction({ type: 'unmap', facility: f })}
-                        >
-                          <Text style={s.btnDangerText}>↩️ Unmap</Text>
-                        </TouchableOpacity>
-                      )}
+                      <TouchableOpacity
+                        style={s.btnDanger}
+                        onPress={() => {
+                          setActiveFacAction({ type: 'unmap', facility: f });
+                          setUnmapIncludeCameFrom(f.sentToCount === 0 && f.cameFromCount > 0);
+                        }}
+                      >
+                        <Text style={s.btnDangerText}>
+                          {f.sentToCount === 0 && f.cameFromCount > 0 ? '🗑️ Clear & Remove' : '↩️ Unmap'}
+                        </Text>
+                      </TouchableOpacity>
                     </View>
 
                     {isOpen && activeFacAction && (
                       <View style={activeFacAction.type === 'unmap' || activeFacAction.type === 'remove_alias' ? s.dangerBox : s.actionBox}>
                         {activeFacAction.type === 'unmap' ? (
                           <>
-                            <Text style={s.dangerTitle}>⚠️ Confirm Unmapping "{f.name}"</Text>
+                            <Text style={s.dangerTitle}>
+                              {f.sentToCount === 0 && f.cameFromCount > 0
+                                ? `⚠️ Confirm Clearing & Removing "${f.name}"`
+                                : `⚠️ Confirm Unmapping "${f.name}"`}
+                            </Text>
                             <Text style={s.dangerText}>
                               Review the ramifications before confirming:
                             </Text>
-                            {f.sentToCount > 0 ? (
+                            {f.sentToCount > 0 && (
                               <Text style={s.dangerText}>
                                 • {f.sentToCount} Sent To stay(s) will be unlinked (Sent To Facility & Exit Outcome cleared) and returned to Unmapped Destinations with "{f.name}" preserved in Destination Note (combined with any existing note).
                               </Text>
-                            ) : (
-                              <Text style={s.dangerText}>
-                                • 0 Sent To stays currently reference this facility.
-                              </Text>
                             )}
-                            {f.cameFromCount === 0 ? (
+                            {f.sentToCount === 0 && f.cameFromCount > 0 ? (
+                              <>
+                                <Text style={s.dangerText}>
+                                  • Came From will be cleared to blank on {f.cameFromCount} stay(s) (Came From has no separate note queue; use Merge instead if you want to reassign them to another facility).
+                                </Text>
+                                {f.aliases.length > 0 && (
+                                  <Text style={s.dangerText}>
+                                    • {f.aliases.length} saved alias(es) ({f.aliases.join(', ')}) will be deleted.
+                                  </Text>
+                                )}
+                                <Text style={s.dangerText}>
+                                  • "{f.name}" will be permanently removed from Canonical Facilities.
+                                </Text>
+                              </>
+                            ) : f.cameFromCount === 0 ? (
                               <>
                                 {f.aliases.length > 0 && (
                                   <Text style={s.dangerText}>
@@ -1103,14 +1127,31 @@ export function DestinationCleanupModal({
                                 </Text>
                               </>
                             ) : (
-                              <Text style={s.dangerText}>
-                                • {f.cameFromCount} Came From stay(s) still reference "{f.name}", so the canonical row{f.aliases.length > 0 ? ' and its saved aliases' : ''} will be kept to protect Came From history. To retire or rename "{f.name}" across both Came From and Sent To, use Merge instead (or click individual alias ✕ chips).
-                              </Text>
+                              <>
+                                <TouchableOpacity onPress={() => setUnmapIncludeCameFrom(prev => !prev)}>
+                                  <Text style={[s.dangerText, { fontWeight: '700' }]}>
+                                    {unmapIncludeCameFrom ? '☑' : '☐'} Also clear Came From on {f.cameFromCount} stay(s), remove saved aliases, and delete "{f.name}"
+                                  </Text>
+                                </TouchableOpacity>
+                                {!unmapIncludeCameFrom ? (
+                                  <Text style={s.dangerText}>
+                                    • Unchecked (default): {f.cameFromCount} Came From stay(s) and the canonical row{f.aliases.length > 0 ? ' + saved aliases' : ''} will stay intact (use Merge to reassign Came From stays instead).
+                                  </Text>
+                                ) : (
+                                  <Text style={s.dangerText}>
+                                    • Checked: Came From will be cleared to blank on {f.cameFromCount} stay(s){f.aliases.length > 0 ? `, ${f.aliases.length} saved alias(es) deleted,` : ''} and "{f.name}" permanently removed from Canonical Facilities.
+                                  </Text>
+                                )}
+                              </>
                             )}
                             <View style={s.row}>
                               <TouchableOpacity style={s.btnDanger} disabled={busy} onPress={handleFacilityAction}>
                                 <Text style={s.btnDangerText}>
-                                  {busy ? 'Unmapping...' : '⚠️ Yes, Confirm Unmap'}
+                                  {busy
+                                    ? 'Applying...'
+                                    : f.sentToCount === 0 && f.cameFromCount > 0
+                                      ? '⚠️ Yes, Clear & Remove'
+                                      : '⚠️ Yes, Confirm Unmap'}
                                 </Text>
                               </TouchableOpacity>
                               <TouchableOpacity style={s.btnGhost} disabled={busy} onPress={() => setActiveFacAction(null)}>

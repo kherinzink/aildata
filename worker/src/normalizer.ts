@@ -440,6 +440,20 @@ const NON_CITY_WORDS = new Set([
   'confirmed', 'confirm', 'released', 'release', 'bond', 'bonded', 'deported', 'deportation',
   'removed', 'removal', 'transferred', 'transfer', 'custody', 'went', 'left', 'yes', 'no',
   'maybe', 'not', 'check', 'ask', 'see', 'note', 'notes', 'pending', 'unclear', 'unsure',
+  'in', 'to', 'at', 'of', 'from', 'for', 'by', 'on', 'the', 'and', 'or', 'a', 'an', 'with',
+  'via', 'near', 'was', 'is', 'are', 'be', 'has', 'had', 'his', 'her', 'their', 'our', 'my',
+  'bus', 'van', 'flight', 'plane', 'court', 'judge', 'ice', 'another', 'back', 'still',
+]);
+
+const EXPLICIT_FACILITY_TYPE_RE = /\b(?:detention\s+(?:center|facility|complex)|processing\s+center|correctional\s+(?:center|facility|institution|complex)|county\s+jail|regional\s+jail|staging\s+facility|holding\s+facility|ice\s+facility|service\s+processing\s+center|jail|ipc|spc|cdf|fdc|mcc|mdc|fci|usp)\b/i;
+
+const NARRATIVE_START_RE = /^(?:per|called|call|mom|dad|wife|husband|family|attorney|lawyer|waiting|still|left|went|sent|said|told|asked|check|maybe|possibly|probably|think|heard|not|no|never|unknown|unsure|unclear|if|when|after|before|due|because)\b/i;
+
+const GENERIC_FACILITY_FILLER_WORDS = new Set([
+  'the', 'a', 'an', 'other', 'another', 'ice', 'local', 'federal', 'county', 'state', 'regional',
+  'new', 'old', 'unknown', 'detention', 'processing', 'correctional', 'staging', 'holding',
+  'service', 'center', 'facility', 'complex', 'institution', 'jail', 'ipc', 'spc', 'cdf',
+  'fdc', 'mcc', 'mdc', 'fci', 'usp', 'of', 'in', 'at', 'for', 'and',
 ]);
 
 function resolveUsStateCode(rawToken: string): string | null {
@@ -455,18 +469,35 @@ function resolveUsStateCode(rawToken: string): string | null {
   return US_STATE_NAMES_TO_CODE[cleaned.toLowerCase()] || null;
 }
 
-function isPlausibleCityName(rawCity: string): boolean {
+function isPlausibleCityName(rawCity: string, maxWords = 4): boolean {
   const city = rawCity.replace(/\s+/g, ' ').trim();
   if (city.length < 2 || city.length > 45) return false;
   // Letters, spaces, periods (St., Ste., Mt.), hyphens, apostrophes only (no digits or sentence punctuation)
   if (!/^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ.\-'\s]*[A-Za-zÀ-ÖØ-öø-ÿ.]$/.test(city)) return false;
   const words = city.split(/\s+/).filter(Boolean);
-  if (words.length < 1 || words.length > 4) return false;
+  if (words.length < 1 || words.length > maxWords) return false;
   if (normalizeExitOutcome(city)) return false;
   for (const w of words) {
     if (NON_CITY_WORDS.has(w.toLowerCase().replace(/[.'-]/g, ''))) return false;
   }
   return true;
+}
+
+function isPlausibleExplicitFacilityName(rawFac: string): boolean {
+  const fac = rawFac.replace(/\s+/g, ' ').trim();
+  if (fac.length < 4 || fac.length > 90) return false;
+  if (/[?!]/.test(fac)) return false;
+  if (NARRATIVE_START_RE.test(fac)) return false;
+  if (normalizeExitOutcome(fac)) return false;
+  if (!EXPLICIT_FACILITY_TYPE_RE.test(fac)) return false;
+  const words = fac.split(/\s+/).filter(Boolean);
+  if (words.length < 1 || words.length > 8) return false;
+  // Must include at least one specific proper/location token beyond generic words like "County Jail" or "ICE Detention Center"
+  const specificTokens = words.filter(w => {
+    const clean = w.toLowerCase().replace(/[^a-zà-öø-ÿ]/g, '');
+    return clean.length >= 2 && !GENERIC_FACILITY_FILLER_WORDS.has(clean);
+  });
+  return specificTokens.length >= 1;
 }
 
 /**
@@ -480,11 +511,16 @@ function startsWithCommaUsState(after: string): boolean {
 }
 
 /**
- * Parses standard "City, ST" (or "City, State") locations, optionally paired with a leading/trailing note:
- * - "Alvarado, TX" -> { facility: "Alvarado, TX" }
- * - "Alvarado, TX - mom called 4/12" -> { facility: "Alvarado, TX", remainder: "mom called 4/12" }
+ * Parses standard "City, ST" (or "City, State") and space-separated "City ST" locations,
+ * plus parenthetical facility qualifiers like "Chase (KS)" or "Prairieland (Alvarado, TX)",
+ * optionally paired with a leading/trailing note:
+ * - "Alvarado, TX" / "Alvarado TX" -> { facility: "Alvarado, TX" }
+ * - "Alvarado, TX - mom called 4/12" / "Alvarado TX - mom called 4/12" -> { facility: "Alvarado, TX", remainder: "mom called 4/12" }
  * - "Alvarado, TX (confirmed)" -> { facility: "Alvarado, TX", remainder: "confirmed" }
  * - "Alvarado, TX, confirmed 4/12" -> { facility: "Alvarado, TX", remainder: "confirmed 4/12" }
+ * - "Chase (KS)" / "Chase (KS) - mom called" -> { facility: "Chase (KS)", remainder? }
+ * - "Prairieland (Alvarado, TX)" -> { facility: "Prairieland (Alvarado, TX)" }
+ * - "confirmed (Alvarado, TX)" -> { facility: "Alvarado, TX", remainder: "confirmed" }
  * - "per family 4/12 - Alexandria, LA" -> { facility: "Alexandria, LA", remainder: "per family 4/12" }
  * - "Bonded out from El Paso, TX" -> { facility: "El Paso, TX", remainder: "Bonded out" }
  */
@@ -493,6 +529,43 @@ export function parseCityStateDestination(
 ): { facility: string; remainder?: string } | null {
   const text = rawText.replace(/\s+/g, ' ').trim();
   if (!text || text.length < 5) return null;
+
+  // 0a. Parenthetical state qualifier: "<Place> (<ST>)" with optional trailing note (e.g. "Chase (KS)", "Winn (LA) - bus 4/12")
+  const parenState = text.match(
+    /^([^()\-–—:,;/]{2,60}?)\s*\(([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)\)(?:$|\s*[-–—:,;/]\s*(.+)$)/
+  );
+  if (parenState) {
+    const place = parenState[1].trim();
+    const stateCode = resolveUsStateCode(parenState[2]);
+    const rem = parenState[3]?.trim();
+    if (stateCode && (isPlausibleCityName(place) || isPlausibleExplicitFacilityName(place))) {
+      return { facility: `${place} (${stateCode})`, ...(rem ? { remainder: rem } : {}) };
+    }
+  }
+
+  // 0b. Parenthetical city/state qualifier: "<Place> (<City, ST>)" vs "<note> (<City, ST>)"
+  const parenCityState = text.match(
+    /^(.+?)\s*\(([^()]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)\)(?:$|\s*[-–—:,;/]\s*(.+)$)/
+  );
+  if (parenCityState) {
+    const before = parenCityState[1].replace(/[\s\-–—:,;/]+$/, '').trim();
+    const city = parenCityState[2].trim();
+    const stateCode = resolveUsStateCode(parenCityState[3]);
+    const trailingRem = parenCityState[4]?.trim();
+    if (stateCode && isPlausibleCityName(city) && before) {
+      if (isPlausibleCityName(before) || isPlausibleExplicitFacilityName(before)) {
+        // Facility name with parenthetical location: "Prairieland (Alvarado, TX)" [+ optional trailing note]
+        return {
+          facility: `${before} (${city}, ${stateCode})`,
+          ...(trailingRem ? { remainder: trailingRem } : {}),
+        };
+      }
+      if (!trailingRem) {
+        // Narrative note + parenthetical location: "confirmed (Alvarado, TX)"
+        return { facility: `${city}, ${stateCode}`, remainder: before };
+      }
+    }
+  }
 
   // 1. Exact "City, ST" or "City, State"
   const exact = text.match(/^([^,;\-–—:()/]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)$/);
@@ -520,27 +593,44 @@ export function parseCityStateDestination(
     }
   }
 
-  // 3. Trailing "(City, ST)" (e.g. "confirmed (Alvarado, TX)")
-  const trailingParen = text.match(/^(.+?)\s*\(([^()]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)\)\s*$/);
-  if (trailingParen) {
-    const rem = trailingParen[1].replace(/[\s\-–—:,;/]+$/, '').trim();
-    const city = trailingParen[2].trim();
-    const stateCode = resolveUsStateCode(trailingParen[3]);
-    if (stateCode && isPlausibleCityName(city) && rem) {
+  // 3. Space-separated "City ST" (exact or leading + separator/parens + note, e.g. "Alvarado TX", "El Paso TX - mom called")
+  const exactSpace = text.match(/^([^,;\-–—:()/]+?)\s+([A-Za-z]{2})$/);
+  if (exactSpace) {
+    const city = exactSpace[1].trim();
+    const stateCode = resolveUsStateCode(exactSpace[2]);
+    if (stateCode && isPlausibleCityName(city, 3)) {
+      return { facility: `${city}, ${stateCode}` };
+    }
+  }
+
+  const leadingSpace = text.match(
+    /^([^,;\-–—:()/]+?)\s+([A-Za-z]{2})(?:\s*[-–—:,;/]\s*|\s*\()(.+)$/
+  );
+  if (leadingSpace) {
+    const city = leadingSpace[1].trim();
+    const stateCode = resolveUsStateCode(leadingSpace[2]);
+    let rem = leadingSpace[3].trim();
+    if (text.includes('(') && rem.endsWith(')') && !rem.includes('(')) {
+      rem = rem.slice(0, -1).trim();
+    }
+    if (stateCode && isPlausibleCityName(city, 3) && rem) {
       return { facility: `${city}, ${stateCode}`, remainder: rem };
     }
   }
 
-  // 4. Trailing "<note> - City, ST" / "<note> transferred to City, ST" / "<outcome> from City, ST"
+  // 4. Trailing "<note> - City, ST" / "<note> - City ST" / "<note> transferred to City, ST" / "<outcome> from City, ST"
   const trailing = text.match(
-    /^(.+?)(?:\s*[-–—:;]\s*|\s+(?:transferred|transfer|sent|moved)\s+to\s+|\s+(?:from|at)\s+)([^,;\-–—:()/]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)$/i
+    /^(.+?)(?:\s*[-–—:;]\s*|\s+(?:transferred|transfer|sent|moved)\s+to\s+|\s+(?:from|at)\s+)([^,;\-–—:()/]+?)(?:\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)|\s+([A-Za-z]{2}))$/i
   );
   if (trailing) {
     const rem = trailing[1].replace(/[\s\-–—:,;/]+$/, '').trim();
     const city = trailing[2].trim();
-    const stateCode = resolveUsStateCode(trailing[3]);
-    const matchedFromAt = /\s+(?:from|at)\s+$/i.test(text.slice(0, text.length - `${trailing[2]}, ${trailing[3]}`.length));
-    if (stateCode && isPlausibleCityName(city) && rem) {
+    const rawState = trailing[3] || trailing[4] || '';
+    const isSpaceForm = !trailing[3] && Boolean(trailing[4]);
+    const stateCode = resolveUsStateCode(rawState);
+    const tailLen = trailing[2].length + rawState.length + (isSpaceForm ? 1 : 2);
+    const matchedFromAt = /\s+(?:from|at)\s+$/i.test(text.slice(0, Math.max(0, text.length - tailLen)));
+    if (stateCode && isPlausibleCityName(city, isSpaceForm ? 3 : 4) && rem) {
       // If joined by "from/at", require an outcome hint in the remainder (e.g. "Bonded out from El Paso, TX")
       if (!matchedFromAt || (normalizeExitOutcome(rem) && normalizeExitOutcome(rem) !== 'Transferred')) {
         return { facility: `${city}, ${stateCode}`, remainder: rem };
@@ -552,12 +642,71 @@ export function parseCityStateDestination(
 }
 
 /**
+ * Recognizes explicit detention/correctional facility names (e.g. "Prairieland Detention Center",
+ * "Alexandria Staging Facility - bus 4/12", "Kay County Jail (confirmed)",
+ * "per family - Pine Prairie ICE Processing Center") without creating facilities from generic/outcome phrases.
+ */
+export function parseExplicitFacilityDestination(
+  rawText: string
+): { facility: string; remainder?: string } | null {
+  const text = rawText.replace(/\s+/g, ' ').trim();
+  if (!text || text.length < 4 || !EXPLICIT_FACILITY_TYPE_RE.test(text)) return null;
+
+  // 1. Leading "<Explicit Facility> <sep|parens> <note>"
+  const leadParen = text.match(/^([^()]{4,90}?)\s*\(([^()]+)\)\s*$/);
+  if (leadParen) {
+    const left = leadParen[1].trim();
+    const inside = leadParen[2].trim();
+    if (isPlausibleExplicitFacilityName(left)) {
+      return { facility: left, remainder: inside };
+    }
+  }
+
+  const leadSep = text.match(/^(.{4,90}?)\s*(?:[-–—:;]|\/)\s*(.+)$/);
+  if (leadSep) {
+    const left = leadSep[1].trim();
+    const right = leadSep[2].trim();
+    if (isPlausibleExplicitFacilityName(left) && right) {
+      return { facility: left, remainder: right };
+    }
+    if (isPlausibleExplicitFacilityName(right) && left) {
+      return { facility: right, remainder: left };
+    }
+  }
+
+  // 2. Trailing "<note> transferred/sent/moved to <Explicit Facility>" or "<outcome> from/at <Explicit Facility>"
+  const verbSplit = text.match(
+    /^(.+?)\s+(?:(?:transferred|transfer|sent|moved)\s+to|(from|at))\s+(.{4,90})$/i
+  );
+  if (verbSplit) {
+    const rem = verbSplit[1].replace(/[\s\-–—:,;/]+$/, '').trim();
+    const usedFromAt = Boolean(verbSplit[2]);
+    const right = verbSplit[3].trim();
+    if (isPlausibleExplicitFacilityName(right) && rem) {
+      if (!usedFromAt || (normalizeExitOutcome(rem) && normalizeExitOutcome(rem) !== 'Transferred')) {
+        return { facility: right, remainder: rem };
+      }
+    }
+  }
+
+  // 3. Whole string is an explicit facility name (e.g. "Prairieland Detention Center")
+  if (isPlausibleExplicitFacilityName(text)) {
+    return { facility: text };
+  }
+
+  return null;
+}
+
+/**
  * Deterministically inspects a raw "Sent To (or note)" string against known canonical
- * facilities + aliases, standard "City, ST" locations, and exit-outcome rules.
+ * facilities + aliases, explicit facility names, standard US "City, ST" / "City ST" /
+ * parenthetical state/city locations, and exit-outcome rules.
  * - Known facility / alias (or "<facility> - <note>" / "<note> - <facility>" / "transferred to <facility> ...")
  *   -> exit_outcome = 'Transferred' (or detected outcome), sent_to = canonical name, optional sent_to_note
- * - Standard US "City, ST" location (e.g. "Alvarado, TX", "El Paso, TX - mom called 4/12")
- *   -> assumed as a physical destination facility ("City, ST") with any trailing/leading note preserved in sent_to_note
+ * - Explicit facility-type name (e.g. "Prairieland Detention Center", "Alexandria Staging Facility - bus 4/12")
+ *   -> assumed as a physical destination facility with any split note preserved in sent_to_note
+ * - Standard US "City, ST" / "City ST" / "Facility (ST)" / "Facility (City, ST)" location
+ *   -> assumed as a physical destination facility with any trailing/leading note preserved in sent_to_note
  * - Known outcome keyword (Released, Bond, ISAP, Removed, Deported, VolDep)
  *   -> exit_outcome = canonical outcome, sent_to = undefined, detail kept in sent_to_note
  * - Anything unrecognized
@@ -568,9 +717,12 @@ export function classifyDestinationText(
   knownFacilitiesByNorm: Map<string, { id: number; name: string }>,
   explicitOutcome?: string | null,
   explicitNote?: string | null,
-  options?: { allowCityState?: boolean }
+  options?: { allowCityState?: boolean; allowAutoFacility?: boolean }
 ): DestinationAttribution {
-  const allowCityState = options?.allowCityState !== false;
+  const allowAutoFacility =
+    options?.allowAutoFacility !== undefined
+      ? options.allowAutoFacility
+      : options?.allowCityState !== false;
   const normExplicitOutcome = normalizeExitOutcome(explicitOutcome);
   const normExplicitNote = normalizeSentToNote(explicitNote);
   const cleaned = normalizeFacilityName(rawSentTo);
@@ -651,8 +803,13 @@ export function classifyDestinationText(
     const sepMatch = after.match(/^(?:\s*[-–—:,;/]\s*|\s*\()(.+)$/);
     if (sepMatch) {
       let rem = sepMatch[1].trim();
-      if (after.trimStart().startsWith('(') && rem.endsWith(')')) {
+      const wasParen = after.trimStart().startsWith('(');
+      if (wasParen && rem.endsWith(')')) {
         rem = rem.slice(0, -1).trim();
+      }
+      // Do NOT treat "(ST)" or "(City, ST)" location qualifiers (e.g. "Chase (KS)", "Prairieland (Alvarado, TX)") as a note
+      if (wasParen && (resolveUsStateCode(rem) !== null || /^[^,()]+,\s*[A-Za-z]{2,}\.?$/.test(rem))) {
+        continue;
       }
       if (!bestPrefix || aliasKey.length > bestPrefix.aliasLen) {
         bestPrefix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: rem };
@@ -719,9 +876,8 @@ export function classifyDestinationText(
     };
   }
 
-  // 3c. Standard US "City, ST" (or "City, State") location — assume as a physical destination facility
-  // Always checks knownFacilitiesByNorm after normalizing "City, State" -> "City, ST" so saved aliases still apply
-  // even when `allowCityState` is false; only invents a brand-new "City, ST" facility when `allowCityState` is true.
+  // 3c. Standard US "City, ST" / "City ST" / "Facility (ST)" / "Facility (City, ST)" locations
+  // Always checks knownFacilitiesByNorm after normalizing so saved aliases still apply even when `allowAutoFacility` is false.
   const cityState = parseCityStateDestination(normalizedCandidate);
   if (cityState) {
     const cityStateKey = normalizeFacilityAliasKey(cityState.facility);
@@ -735,12 +891,36 @@ export function classifyDestinationText(
         matched_key: cityStateKey,
       };
     }
-    if (allowCityState) {
+    if (allowAutoFacility) {
       return {
         exit_outcome: resolveOutcomeWithFacility(cityState.remainder),
         sent_to: cityState.facility,
         sent_to_id: undefined,
         sent_to_note: combineNotes(cityState.remainder),
+      };
+    }
+  }
+
+  // 3d. Explicit facility-type names (e.g. "Prairieland Detention Center", "Alexandria Staging Facility - bus 4/12")
+  const explicitFac = parseExplicitFacilityDestination(normalizedCandidate);
+  if (explicitFac) {
+    const facKey = normalizeFacilityAliasKey(explicitFac.facility);
+    const normalizedHit = knownFacilitiesByNorm.get(facKey);
+    if (normalizedHit) {
+      return {
+        exit_outcome: resolveOutcomeWithFacility(explicitFac.remainder),
+        sent_to: normalizedHit.name,
+        sent_to_id: normalizedHit.id,
+        sent_to_note: combineNotes(explicitFac.remainder),
+        matched_key: facKey,
+      };
+    }
+    if (allowAutoFacility) {
+      return {
+        exit_outcome: resolveOutcomeWithFacility(explicitFac.remainder),
+        sent_to: explicitFac.facility,
+        sent_to_id: undefined,
+        sent_to_note: combineNotes(explicitFac.remainder),
       };
     }
   }

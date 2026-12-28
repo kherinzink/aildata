@@ -5373,11 +5373,15 @@ export default {
       const reapplyUnmappedDestinations = async (options?: {
         allowedKeys?: Set<string>;
         allowCityState?: boolean;
+        allowAutoFacility?: boolean;
       }): Promise<{
         autoMatchedDistinct: number;
         autoMatchedStays: number;
       }> => {
-        const allowCityState = options?.allowCityState === true;
+        const allowAutoFacility =
+          options?.allowAutoFacility !== undefined
+            ? options.allowAutoFacility
+            : options?.allowCityState === true;
         const allowedKeys = options?.allowedKeys;
         if (allowedKeys && allowedKeys.size === 0) {
           return { autoMatchedDistinct: 0, autoMatchedStays: 0 };
@@ -5412,7 +5416,7 @@ export default {
           if (!sqlKey || seenSqlKey.has(sqlKey)) continue;
           seenSqlKey.add(sqlKey);
 
-          const classified = classifyDestinationText(raw, aliasMap, undefined, undefined, { allowCityState });
+          const classified = classifyDestinationText(raw, aliasMap, undefined, undefined, { allowAutoFacility });
           if (!classified.sent_to) continue;
 
           if (allowedKeys) {
@@ -6023,15 +6027,15 @@ export default {
           return new Response(JSON.stringify({ error: 'Facility not found' }), { status: 404, headers: corsHeaders });
         }
 
+        const includeCameFrom = body?.includeCameFrom === true;
         const [cameFromRow, aliasCountRow] = await Promise.all([
           env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE came_from = ?').bind(fac.id).first<{ c: number }>(),
           env.DB.prepare('SELECT COUNT(*) AS c FROM facility_aliases WHERE facility_id = ?').bind(fac.id).first<{ c: number }>(),
         ]);
-        const keptForCameFromCount = Number(cameFromRow?.c || 0);
-        const stillUsedByCameFrom = keptForCameFromCount > 0;
-        // Only delete saved aliases when the canonical facility row itself is removed (`Came From === 0`);
-        // if `Came From > 0` keeps the facility row, preserve its aliases so Came From normalization stays intact.
-        const removedAliases = stillUsedByCameFrom ? 0 : Number(aliasCountRow?.c || 0);
+        const existingCameFromCount = Number(cameFromRow?.c || 0);
+        const stillUsedByCameFrom = existingCameFromCount > 0;
+        const shouldDeleteFacility = !stillUsedByCameFrom || includeCameFrom;
+        const removedAliases = shouldDeleteFacility ? Number(aliasCountRow?.c || 0) : 0;
 
         const batchStmts: D1PreparedStatement[] = [
           env.DB.prepare(
@@ -6046,13 +6050,20 @@ export default {
              WHERE sent_to = ?`
           ).bind(fac.name, fac.name, fac.name, fac.id),
         ];
-        if (!stillUsedByCameFrom) {
+        const cameFromStmtIdx = includeCameFrom && stillUsedByCameFrom ? batchStmts.length : -1;
+        if (cameFromStmtIdx !== -1) {
+          batchStmts.push(env.DB.prepare('UPDATE detentions SET came_from = NULL WHERE came_from = ?').bind(fac.id));
+        }
+        if (shouldDeleteFacility) {
           batchStmts.push(env.DB.prepare('DELETE FROM facility_aliases WHERE facility_id = ?').bind(fac.id));
           batchStmts.push(env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(fac.id));
         }
 
         const results = await env.DB.batch(batchStmts);
         const unmappedSentToStays = Number((results[0] as any)?.meta?.changes || 0);
+        const clearedCameFromStays =
+          cameFromStmtIdx !== -1 ? Number((results[cameFromStmtIdx] as any)?.meta?.changes || 0) : 0;
+        const keptForCameFromCount = shouldDeleteFacility ? 0 : existingCameFromCount;
 
         await recordAuditLog(
           env.DB,
@@ -6061,9 +6072,11 @@ export default {
           String(fac.id),
           {
             facilityName: fac.name,
+            includeCameFrom,
             unmappedSentToStays,
+            clearedCameFromStays,
             removedAliases,
-            deletedFacilityRow: !stillUsedByCameFrom,
+            deletedFacilityRow: shouldDeleteFacility,
             keptForCameFromCount,
           },
           request
@@ -6074,8 +6087,9 @@ export default {
             success: true,
             facilityName: fac.name,
             unmappedSentToStays,
+            clearedCameFromStays,
             removedAliases,
-            deletedFacilityRow: !stillUsedByCameFrom,
+            deletedFacilityRow: shouldDeleteFacility,
             keptForCameFromCount,
           }),
           { status: 200, headers: corsHeaders }

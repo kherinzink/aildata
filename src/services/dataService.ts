@@ -1552,11 +1552,13 @@ export async function convertFacilityToOutcome(
 }
 
 export async function unmapFacility(
-  facilityId: number
+  facilityId: number,
+  options?: { includeCameFrom?: boolean }
 ): Promise<{
   success: boolean;
   facilityName: string;
   unmappedSentToStays: number;
+  clearedCameFromStays?: number;
   removedAliases: number;
   deletedFacilityRow: boolean;
   keptForCameFromCount: number;
@@ -1564,7 +1566,10 @@ export async function unmapFacility(
   const res = await apiFetch(`${API_URL}/api/facilities/${encodeURIComponent(String(facilityId))}/unmap`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ confirm: true }),
+    body: JSON.stringify({
+      confirm: true,
+      ...(options?.includeCameFrom ? { includeCameFrom: true } : {}),
+    }),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to unmap facility');
