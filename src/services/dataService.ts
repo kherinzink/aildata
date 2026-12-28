@@ -58,6 +58,7 @@ export interface DetaineeSummary {
   cell?: string;
   days_prior_facility?: number | null;
   came_from?: string;
+  came_from_note?: string;
   sent_to?: string;
   exit_outcome?: string;
   sent_to_note?: string;
@@ -304,6 +305,7 @@ export interface ExistingDetentionRef {
   days_in_gcj?: string | null;
   days_prior_facility?: number | string | null;
   came_from?: string | null;
+  came_from_note?: string | null;
   sent_to?: string | null;
   exit_outcome?: string | null;
   sent_to_note?: string | null;
@@ -1430,6 +1432,9 @@ export interface UnmappedDestinationsResponse {
   unmapped: UnmappedDestinationItem[];
   totalUnmappedStays: number;
   totalDistinctUnmapped: number;
+  unmappedOrigins?: UnmappedDestinationItem[];
+  totalUnmappedOriginStays?: number;
+  totalDistinctUnmappedOrigins?: number;
   facilities: CanonicalFacilitySummary[];
   exitOutcomes: string[];
 }
@@ -1452,6 +1457,7 @@ export async function getUnmappedDestinations(params?: {
 
 export async function resolveUnmappedDestination(payload: {
   rawText: string;
+  direction?: 'sent_to' | 'came_from';
   mode?: 'resolve' | 'map_alias' | 'create_facility' | 'set_outcome';
   targetFacilityId?: number | null;
   newFacilityName?: string | null;
@@ -1462,6 +1468,7 @@ export async function resolveUnmappedDestination(payload: {
   aliasText?: string | null;
 }): Promise<{
   success: boolean;
+  direction?: 'sent_to' | 'came_from';
   updatedStays: number;
   facilityId?: number | null;
   facilityName?: string | null;
@@ -1553,22 +1560,25 @@ export async function convertFacilityToOutcome(
 
 export async function unmapFacility(
   facilityId: number,
-  options?: { includeCameFrom?: boolean }
+  options?: { unmapSentTo?: boolean; unmapCameFrom?: boolean; includeCameFrom?: boolean }
 ): Promise<{
   success: boolean;
   facilityName: string;
   unmappedSentToStays: number;
-  clearedCameFromStays?: number;
+  unmappedCameFromStays?: number;
   removedAliases: number;
   deletedFacilityRow: boolean;
   keptForCameFromCount: number;
+  keptForSentToCount?: number;
 }> {
   const res = await apiFetch(`${API_URL}/api/facilities/${encodeURIComponent(String(facilityId))}/unmap`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       confirm: true,
-      ...(options?.includeCameFrom ? { includeCameFrom: true } : {}),
+      ...(options?.unmapSentTo !== undefined ? { unmapSentTo: options.unmapSentTo } : {}),
+      ...(options?.unmapCameFrom !== undefined ? { unmapCameFrom: options.unmapCameFrom } : {}),
+      ...(options?.includeCameFrom !== undefined ? { includeCameFrom: options.includeCameFrom } : {}),
     }),
   });
   const data = await res.json().catch(() => ({}));
@@ -1640,6 +1650,7 @@ export interface AnalyticsDrilldownSlice {
   sentTo?: string;
   exitOutcome?: string;
   unmappedDestination?: boolean;
+  unmappedOrigin?: boolean;
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -1707,7 +1718,8 @@ export interface AnalyticsSummary {
     exitOutcomes?: { outcome: string; count: number; percentage: number }[];
     attributedExitCount?: number;
     unmappedDestinationCount?: number;
-    topOrigins: { facility: string; count: number; avgDaysPrior: number | null }[];
+    unmappedOriginCount?: number;
+    topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount?: number }[];
     topDestinations: { facility: string; count: number; withNoteCount?: number }[];
     topPairs: { from: string; to: string; count: number }[];
   };

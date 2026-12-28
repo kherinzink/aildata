@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS detentions (
     cell TEXT,
     days_prior_facility INTEGER,
     came_from INTEGER,
+    came_from_note TEXT,
+    came_from_note_reviewed INTEGER NOT NULL DEFAULT 0,
     sent_to INTEGER,
     exit_outcome TEXT,
     sent_to_note TEXT,

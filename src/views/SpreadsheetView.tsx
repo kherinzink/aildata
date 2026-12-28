@@ -26,6 +26,7 @@ const COLUMN_FIELD_MAP: Record<string, string> = {
   Cell: 'cell',
   'Days Prior': 'days_prior_facility',
   'Came From': 'came_from',
+  'Came From Note': 'came_from_note',
   'Exit Outcome': 'exit_outcome',
   'Sent To': 'sent_to',
   'Sent To Note': 'sent_to_note',
@@ -153,7 +154,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     if (!isFullEditor) return;
     try {
       const res = await getUnmappedDestinations({ limit: 1, offset: 0 });
-      setUnmappedDestCount(res.totalDistinctUnmapped || 0);
+      setUnmappedDestCount((res.totalDistinctUnmapped || 0) + (res.totalDistinctUnmappedOrigins || 0));
     } catch {
       // Non-fatal badge fetch
     }
@@ -248,6 +249,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       Cell: d?.cell || '',
       'Days Prior': d?.days_prior_facility != null ? String(d.days_prior_facility) : '',
       'Came From': d?.came_from || '',
+      'Came From Note': d?.came_from_note || '',
       'Exit Outcome': d?.exit_outcome || '',
       'Sent To': d?.sent_to || '',
       'Sent To Note': d?.sent_to_note || '',
@@ -517,6 +519,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           updated.days_prior_facility = trimmed && !Number.isNaN(parsed) ? parsed : null;
         }
         else if (fieldKey === 'came_from') updated.came_from = trimmed;
+        else if (fieldKey === 'came_from_note') updated.came_from_note = trimmed;
         else if (fieldKey === 'exit_outcome') updated.exit_outcome = trimmed;
         else if (fieldKey === 'sent_to') updated.sent_to = trimmed;
         else if (fieldKey === 'sent_to_note') updated.sent_to_note = trimmed;
@@ -559,6 +562,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
             reverted.days_prior_facility = originalValue && !Number.isNaN(parsed) ? parsed : null;
           }
           else if (fieldKey === 'came_from') reverted.came_from = originalValue;
+          else if (fieldKey === 'came_from_note') reverted.came_from_note = originalValue;
           else if (fieldKey === 'exit_outcome') reverted.exit_outcome = originalValue;
           else if (fieldKey === 'sent_to') reverted.sent_to = originalValue;
           else if (fieldKey === 'sent_to_note') reverted.sent_to_note = originalValue;
@@ -597,6 +601,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         days_prior_facility: d.days_prior_facility != null ? String(d.days_prior_facility) : undefined,
         cell: d.cell,
         came_from: d.came_from,
+        came_from_note: d.came_from_note,
         sent_to: d.sent_to,
         exit_outcome: d.exit_outcome,
         sent_to_note: d.sent_to_note,
@@ -637,6 +642,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 cell: latestStay?.cell ?? prev.cell,
                 days_prior_facility: latestStay?.days_prior_facility != null ? String(latestStay.days_prior_facility) : prev.days_prior_facility,
                 came_from: latestStay?.came_from ?? prev.came_from,
+                came_from_note: latestStay?.came_from_note ?? prev.came_from_note,
                 sent_to: latestStay?.sent_to ?? prev.sent_to,
                 exit_outcome: latestStay?.exit_outcome ?? prev.exit_outcome,
                 sent_to_note: latestStay?.sent_to_note ?? prev.sent_to_note,
@@ -698,6 +704,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       days_in_gcj: getVal(['Days in GCJ', 'Days GCJ']),
       days_prior_facility: getVal(['Days Prior Facility']),
       came_from: getVal(['Came From']),
+      came_from_note: getVal(['Came From Note', 'Origin Note']),
       sent_to_note: getVal(['Sent To (or note)', 'Sent To', 'Sent To Note']),
       delivering_agency: getVal(['Delivering Agency', 'Agency']),
       duplicate_jacket_returned: getVal(['Duplicate Jacket # (came back?)', 'Duplicate Jacket Returned']),
@@ -743,7 +750,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
               onPress={() => setDestCleanupVisible(true)}
             >
               <Text style={[styles.refreshButtonText, { color: theme.warningText }]}>
-                🏷️ Unmapped Destinations ({unmappedDestCount})
+                🏷️ Unmapped Facilities ({unmappedDestCount})
               </Text>
             </TouchableOpacity>
           )}

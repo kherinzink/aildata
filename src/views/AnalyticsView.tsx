@@ -209,7 +209,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
 
   // Destination & Facility Cleanup Modal
   const [cleanupModalVisible, setCleanupModalVisible] = useState<boolean>(false);
-  const [cleanupInitialTab, setCleanupInitialTab] = useState<'unmapped' | 'facilities'>('unmapped');
+  const [cleanupInitialTab, setCleanupInitialTab] = useState<'unmapped' | 'origins' | 'facilities'>('unmapped');
 
   const refreshOptions = () => {
     getAnalyticsOptions()
@@ -375,6 +375,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
       days_prior_facility: d.days_prior_facility != null ? String(d.days_prior_facility) : undefined,
       cell: d.cell,
       came_from: d.came_from,
+      came_from_note: d.came_from_note,
       sent_to: d.sent_to,
       exit_outcome: d.exit_outcome,
       sent_to_note: d.sent_to_note,
@@ -408,6 +409,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               ...prev,
               stays,
               came_from: stay?.came_from ?? prev.came_from,
+              came_from_note: stay?.came_from_note ?? prev.came_from_note,
               sent_to: stay?.sent_to ?? prev.sent_to,
               exit_outcome: stay?.exit_outcome ?? prev.exit_outcome,
               sent_to_note: stay?.sent_to_note ?? prev.sent_to_note,
@@ -1035,6 +1037,25 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   </Text>
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  {(summary.facilityFlows.unmappedOriginCount || 0) > 0 && (
+                    <TouchableOpacity
+                      style={{
+                        backgroundColor: theme.warningBg,
+                        borderColor: theme.warningBorder,
+                        borderWidth: 1,
+                        borderRadius: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                      }}
+                      onPress={() =>
+                        openDrilldown('Unmapped Origin Notes', { unmappedOrigin: true })
+                      }
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: theme.warningText }}>
+                        ⚠️ {(summary.facilityFlows.unmappedOriginCount || 0).toLocaleString()} Unmapped Origin Stay(s)
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   {(summary.facilityFlows.unmappedDestinationCount || 0) > 0 && (
                     <TouchableOpacity
                       style={{
@@ -1050,7 +1071,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                       }
                     >
                       <Text style={{ fontSize: 12, fontWeight: '700', color: theme.warningText }}>
-                        ⚠️ {(summary.facilityFlows.unmappedDestinationCount || 0).toLocaleString()} Unmapped Note Stay(s)
+                        ⚠️ {(summary.facilityFlows.unmappedDestinationCount || 0).toLocaleString()} Unmapped Dest Stay(s)
                       </Text>
                     </TouchableOpacity>
                   )}
@@ -1065,13 +1086,17 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     }}
                     onPress={() => {
                       setCleanupInitialTab(
-                        (summary.facilityFlows.unmappedDestinationCount || 0) > 0 ? 'unmapped' : 'facilities'
+                        (summary.facilityFlows.unmappedDestinationCount || 0) > 0
+                          ? 'unmapped'
+                          : (summary.facilityFlows.unmappedOriginCount || 0) > 0
+                            ? 'origins'
+                            : 'facilities'
                       );
                       setCleanupModalVisible(true);
                     }}
                   >
                     <Text style={{ fontSize: 12, fontWeight: '700', color: theme.primaryText }}>
-                      🏷️ Clean Up Destinations
+                      🏷️ Clean Up Facilities
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1148,8 +1173,15 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                       >
                         <View style={{ flex: 1, paddingRight: 8 }}>
                           <Text style={styles.listRowTitle} numberOfLines={1}>{item.facility}</Text>
-                          {item.avgDaysPrior !== null && (
-                            <Text style={styles.listRowSub}>Avg prior stay: {item.avgDaysPrior}d</Text>
+                          {(item.avgDaysPrior !== null || (item.withNoteCount || 0) > 0) && (
+                            <Text style={styles.listRowSub}>
+                              {[
+                                item.avgDaysPrior !== null ? `Avg prior: ${item.avgDaysPrior}d` : null,
+                                (item.withNoteCount || 0) > 0 ? `${item.withNoteCount} with note` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' • ')}
+                            </Text>
                           )}
                         </View>
                         <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
@@ -1803,7 +1835,13 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                         : r.departure_date}
                     </Text>
                     <Text style={styles.ddColXs} numberOfLines={1}>{r.days_in_gcj != null ? `${r.days_in_gcj}d` : '—'}</Text>
-                    <Text style={styles.ddColMd} numberOfLines={1}>{r.came_from || '—'}</Text>
+                    <Text style={styles.ddColMd} numberOfLines={1}>
+                      {r.came_from
+                        ? r.came_from_note
+                          ? `${r.came_from} • ${r.came_from_note}`
+                          : r.came_from
+                        : r.came_from_note || '—'}
+                    </Text>
                     <Text style={styles.ddColMd} numberOfLines={1}>
                       {r.sent_to
                         ? r.sent_to_note

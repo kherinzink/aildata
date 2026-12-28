@@ -1,7 +1,7 @@
 # Relational Layer Reference: Current Schema & Ingestion Mapping
 
 ## Objective
-Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0026_destination_and_facility_aliases.sql`) and spreadsheet normalization rules in the Aildata repository.
+Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0027_came_from_note.sql`) and spreadsheet normalization rules in the Aildata repository.
 
 ---
 
@@ -59,7 +59,9 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | `departure_date` | `TEXT` | Departure / release date (`YYYY-MM-DD`, or `NULL` if currently in custody) |
 | `cell` | `TEXT` | Housing / cell / pod |
 | `days_prior_facility` | `INTEGER` | Days held in prior facility before GCJ |
-| `came_from` | `INTEGER` | FK → `facilities(id)` (`ON DELETE SET NULL`) |
+| `came_from` | `INTEGER` | FK → `facilities(id)` (`ON DELETE SET NULL`) — physical origin facilities only |
+| `came_from_note` | `TEXT` | Free-text origin / transfer-from context or quarantined unmapped origin text (`migrations/0027_came_from_note.sql`) |
+| `came_from_note_reviewed` | `INTEGER NOT NULL DEFAULT 0` | `1` when an analyst explicitly marks an unmapped `came_from_note` as Note-Only (`came_from = NULL`), removing it from the Unmapped Origins queue (`migrations/0027_came_from_note.sql`) |
 | `sent_to` | `INTEGER` | FK → `facilities(id)` (`ON DELETE SET NULL`) — physical destination facilities only |
 | `exit_outcome` | `TEXT` | Controlled departure outcome (`Transferred`, `Released / Bond`, `Removed / Deported`, `Voluntary Departure`, `Other`; `migrations/0026_destination_and_facility_aliases.sql`) |
 | `sent_to_note` | `TEXT` | Free-text destination / exit note or quarantined unmapped destination text (`migrations/0026_destination_and_facility_aliases.sql`) |
@@ -155,7 +157,7 @@ Provide a clean, comprehensive reference of the **current** relational database 
 
 The Worker uses `ALIAS_MAP`, lookup resolution (`worker/src/lookupResolver.ts`), and Excel formula sanitizers:
 - **Detainee aliases:** `name`, `age`, `race`, `sex`, `country` (strips `"Unclear: ..."`, `0`, `FALSE`, `#...`), `ice_case_number` (includes `A-num`, strips `#...` / `FALSE`).
-- **Detention aliases:** `jacket_number` (excludes `Duplicate Jacket #`), `book_date_gcj`, `departure_date` (`=TODAY()` stripped client-side as active custody), `cell`, `days_prior_facility`, `came_from` (strips cross-sheet `A#match w/...` / `FullMatch` / `PartMatch` / `"Unclear: ..."` suffixes and resolves canonical-first through `facilities` + `facility_aliases`), `sent_to` / `exit_outcome` / `sent_to_note` (classified via `classifyDestinationText()` against `facilities` + `facility_aliases`, compound prefix/suffix Facility + Note splits, explicit facility-type names, US `"City, ST"` / `"City ST"` / `"Facility (ST)"` locations, and outcome keywords; unrecognized text quarantined in `sent_to_note` for curation in `DestinationCleanupModal`), `delivering_agency` (resolves to `agencies.id`).
+- **Detention aliases:** `jacket_number` (excludes `Duplicate Jacket #`), `book_date_gcj`, `departure_date` (`=TODAY()` stripped client-side as active custody), `cell`, `days_prior_facility`, `came_from` / `came_from_note` (strips cross-sheet `A#match w/...` / `FullMatch` / `PartMatch` / `"Unclear: ..."` suffixes and classifies via `classifyOriginText()` against `facilities` + `facility_aliases`, compound Facility + Note splits, explicit facility-type names, and US `"City, ST"` / `"City ST"` / `"Facility (ST)"` locations; unrecognized text quarantined in `came_from_note` for curation in `DestinationCleanupModal`), `sent_to` / `exit_outcome` / `sent_to_note` (classified via `classifyDestinationText()` with the same 4 physical facility formats plus outcome keywords; unrecognized text quarantined in `sent_to_note`), `delivering_agency` (resolves to `agencies.id`).
 - **Charges:** `charges` (split on `;` and newlines).
 - **Legal & Habeas aliases:** `judge_ordered` (rejects A-numbers, `"Enter dec date:"`, `"Unclear: ..."`, `FALSE`, `#...`), `decision_date` (strict `YYYY-MM-DD` calendar dates only), `habeas_notes` (includes `Habeas/addl info`, strips `#...`/`0`/`FALSE`, stored in `habeas` and linked via `legal_proceedings.habeus_id`).
 - **Correspondence aliases:** `penpal`, `loc_note` (`locnote/former penpal`, `LocNote & Fmr. Penpal`, `Existing Note or former penpal`, strips `"Unclear: ..."`, `0`, `FALSE`, `#...`).

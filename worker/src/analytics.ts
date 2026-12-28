@@ -75,6 +75,7 @@ export interface AnalyticsDrilldownSlice {
   sentTo?: string;
   exitOutcome?: string;
   unmappedDestination?: boolean;
+  unmappedOrigin?: boolean;
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -144,7 +145,8 @@ export interface AnalyticsSummary {
     exitOutcomes: { outcome: string; count: number; percentage: number }[];
     attributedExitCount: number;
     unmappedDestinationCount: number;
-    topOrigins: { facility: string; count: number; avgDaysPrior: number | null }[];
+    unmappedOriginCount: number;
+    topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount: number }[];
     topDestinations: { facility: string; count: number; withNoteCount: number }[];
     topPairs: { from: string; to: string; count: number }[];
   };
@@ -260,6 +262,8 @@ interface CohortRow {
   cell: string | null;
   days_prior_facility: number | null;
   came_from: string | null;
+  came_from_note: string | null;
+  came_from_note_reviewed: number | null;
   sent_to: string | null;
   exit_outcome: string | null;
   sent_to_note: string | null;
@@ -475,6 +479,8 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
       dt.cell,
       dt.days_prior_facility,
       f_from.name AS came_from,
+      dt.came_from_note,
+      COALESCE(dt.came_from_note_reviewed, 0) AS came_from_note_reviewed,
       f_to.name AS sent_to,
       dt.exit_outcome,
       dt.sent_to_note,
@@ -642,12 +648,13 @@ export async function runAnalyticsSummary(
   const stayByCharged = new Map<string, number[]>();
 
   // Facility Flow & Exit Outcome accumulators
-  const originMap = new Map<string, { label: string; count: number; priorSum: number; priorCount: number }>();
+  const originMap = new Map<string, { label: string; count: number; priorSum: number; priorCount: number; withNoteCount: number }>();
   const destMap = new Map<string, { label: string; count: number; withNoteCount: number }>();
   const pairMap = new Map<string, { from: string; to: string; count: number }>();
   const exitOutcomeMap = new Map<string, { label: string; count: number }>();
   let attributedExitCount = 0;
   let unmappedDestinationCount = 0;
+  let unmappedOriginCount = 0;
 
   // Legal / Charges / Habeas accumulators
   const agencyChargedMap = new Map<string, { label: string; charged: number; uncharged: number }>();
@@ -735,6 +742,8 @@ export async function runAnalyticsSummary(
 
     // 3. Facility Flows & Exit Outcomes
     const fromName = row.came_from?.trim();
+    const originNote = row.came_from_note?.trim();
+    const originReviewed = Number(row.came_from_note_reviewed || 0) === 1;
     const toName = row.sent_to?.trim();
     const outcomeName = row.exit_outcome?.trim();
     const destNote = row.sent_to_note?.trim();
@@ -749,14 +758,19 @@ export async function runAnalyticsSummary(
       unmappedDestinationCount++;
     }
 
+    if (!fromName && !originReviewed && originNote) {
+      unmappedOriginCount++;
+    }
+
     if (fromName) {
       const key = fromName.toLowerCase();
-      const entry = originMap.get(key) || { label: fromName, count: 0, priorSum: 0, priorCount: 0 };
+      const entry = originMap.get(key) || { label: fromName, count: 0, priorSum: 0, priorCount: 0, withNoteCount: 0 };
       entry.count++;
       if (priorDays !== null) {
         entry.priorSum += priorDays;
         entry.priorCount++;
       }
+      if (originNote) entry.withNoteCount++;
       originMap.set(key, entry);
     }
     if (toName) {
@@ -868,7 +882,8 @@ export async function runAnalyticsSummary(
     .map(e => ({
       facility: e.label,
       count: e.count,
-      avgDaysPrior: e.priorCount > 0 ? Number((e.priorSum / e.priorCount).toFixed(1)) : null
+      avgDaysPrior: e.priorCount > 0 ? Number((e.priorSum / e.priorCount).toFixed(1)) : null,
+      withNoteCount: e.withNoteCount
     }));
 
   const topDestinations = Array.from(destMap.values())
@@ -953,6 +968,7 @@ export async function runAnalyticsSummary(
       exitOutcomes,
       attributedExitCount,
       unmappedDestinationCount,
+      unmappedOriginCount,
       topOrigins,
       topDestinations,
       topPairs
@@ -1093,6 +1109,11 @@ export async function runAnalyticsDrilldown(
       r => !r.sent_to?.trim() && !r.exit_outcome?.trim() && Boolean(r.sent_to_note?.trim())
     );
   }
+  if (slice.unmappedOrigin) {
+    rows = rows.filter(
+      r => !r.came_from?.trim() && Number(r.came_from_note_reviewed || 0) === 0 && Boolean(r.came_from_note?.trim())
+    );
+  }
   if (slice.agency) {
     const target = slice.agency.trim().toLowerCase();
     rows = rows.filter(r => (r.delivering_agency?.trim().toLowerCase() || 'unknown') === target);
@@ -1168,7 +1189,7 @@ export async function runAnalyticsDrilldown(
         primary = compareNullableNumber(a.days_in_gcj, b.days_in_gcj, dir);
         break;
       case 'came_from':
-        primary = compareNullableText(a.came_from, b.came_from, dir);
+        primary = compareNullableText(a.came_from || a.came_from_note, b.came_from || b.came_from_note, dir);
         break;
       case 'sent_to':
         primary = compareNullableText(
@@ -1215,6 +1236,7 @@ export async function runAnalyticsDrilldown(
     days_in_gcj: r.days_in_gcj,
     days_prior_facility: r.days_prior_facility,
     came_from: r.came_from,
+    came_from_note: r.came_from_note,
     sent_to: r.sent_to,
     exit_outcome: r.exit_outcome,
     sent_to_note: r.sent_to_note,

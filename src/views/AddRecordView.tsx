@@ -199,6 +199,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
   const [cell, setCell] = useState('');
   const [deliveringAgency, setDeliveringAgency] = useState('');
   const [cameFrom, setCameFrom] = useState('');
+  const [cameFromNote, setCameFromNote] = useState('');
   const [daysPrior, setDaysPrior] = useState('');
   const [exitOutcome, setExitOutcome] = useState('');
   const [sentTo, setSentTo] = useState('');
@@ -305,8 +306,11 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     setCell('');
     setDeliveringAgency('');
     setCameFrom('');
+    setCameFromNote('');
     setDaysPrior('');
+    setExitOutcome('');
     setSentTo('');
+    setSentToNote('');
     setChargeInput('');
     setCharges([]);
     setJudgeOrdered('');
@@ -346,6 +350,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     if (cell.trim()) payload['Cell'] = cell.trim();
     if (deliveringAgency.trim()) payload['Delivering Agency'] = deliveringAgency.trim();
     if (cameFrom.trim()) payload['Came From'] = cameFrom.trim();
+    if (cameFromNote.trim()) payload['Origin Note'] = cameFromNote.trim();
     if (daysPrior.trim()) payload['Days Prior Facility'] = daysPrior.trim();
     if (exitOutcome.trim()) payload['Exit Outcome'] = exitOutcome.trim();
     if (sentTo.trim()) payload['Sent To'] = sentTo.trim();
@@ -950,6 +955,32 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                       suggestions={allFacilities}
                     />
                   </View>
+                </View>
+
+                <View style={{ gap: 4, marginTop: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: theme.textSecondary }}>
+                    Origin / Came From Note (Optional)
+                  </Text>
+                  <TextInput
+                    style={{
+                      backgroundColor: theme.inputBg,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      color: theme.textPrimary,
+                      fontSize: 13,
+                    }}
+                    value={cameFromNote}
+                    onChangeText={setCameFromNote}
+                    placeholder="e.g. Held 3 days prior, direct local arrest..."
+                    placeholderTextColor={theme.placeholder}
+                    maxLength={500}
+                  />
+                  <Text style={{ fontSize: 11, color: theme.textMuted }}>
+                    Can be saved alongside a Came From facility or on its own when there was no prior transfer facility.
+                  </Text>
                 </View>
 
                 <View style={{ gap: 6, marginTop: 8 }}>

@@ -41,11 +41,11 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
 > **Do NOT set `ALLOW_LOCALHOST_CORS`** in production. Keep `ALLOW_LOCALHOST_CORS=true` strictly inside your local gitignored `.dev.vars` (see `.dev.vars.example`).
 
 ### Step 3: Initialize or Migrate the Remote D1 Database
-- **Fresh D1 database:** Execute the consolidated schema (includes all tables, indexes, triggers, and Better Auth schema through `0026`):
+- **Fresh D1 database:** Execute the consolidated schema (includes all tables, indexes, triggers, and Better Auth schema through `0027`):
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
   ```
-- **Existing D1 database:** Check applied migrations (`npx wrangler d1 execute aildata-db --remote --command="SELECT migration_name FROM schema_migrations ORDER BY migration_name;"`) and run any pending files in `migrations/` (`0002_indexes_and_lifecycle.sql` through `0026_destination_and_facility_aliases.sql`) in numeric order *(note: for zero-downtime deployment, run `0023_add_detentions_jacket_number.sql` before `wrangler deploy`, then `0024_drop_detainees_jacket_number.sql` after)*:
+- **Existing D1 database:** Check applied migrations (`npx wrangler d1 execute aildata-db --remote --command="SELECT migration_name FROM schema_migrations ORDER BY migration_name;"`) and run any pending files in `migrations/` (`0002_indexes_and_lifecycle.sql` through `0027_came_from_note.sql`) in numeric order *(note: for zero-downtime deployment, run `0023_add_detentions_jacket_number.sql` before `wrangler deploy`, then `0024_drop_detainees_jacket_number.sql` after)*:
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./migrations/<next_migration>.sql
   ```

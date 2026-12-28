@@ -1,4 +1,4 @@
-import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizeJudgeOrdered, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, normalizeExitOutcome, normalizeSentToNote, normalizeFacilityAliasKey, classifyDestinationText, NormalizedEntity, ExtractedDetainee, ExtractedDetention, ExtractedLegal, ExtractedCorrespondence } from './normalizer';
+import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizeJudgeOrdered, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, normalizeExitOutcome, normalizeSentToNote, normalizeFacilityAliasKey, classifyDestinationText, classifyOriginText, NormalizedEntity, ExtractedDetainee, ExtractedDetention, ExtractedLegal, ExtractedCorrespondence } from './normalizer';
 import { resolveLookupIds, loadFacilityAliasMap, lookupId, parseOptionalInt, insertHabeasRecords } from './lookupResolver';
 
 export { normalizeDateString };
@@ -55,6 +55,7 @@ export interface ExistingDetentionRef {
   days_in_gcj?: string | null;
   days_prior_facility?: number | string | null;
   came_from?: string | null;
+  came_from_note?: string | null;
   sent_to?: string | null;
   exit_outcome?: string | null;
   sent_to_note?: string | null;
@@ -569,6 +570,7 @@ function computeFieldDiffs(
   addField('days_prior_facility', 'Days Prior Facility', existingDetention?.days_prior_facility, incomingDetention.days_prior_facility);
   addField('cell', 'Cell / Pod', existingDetention?.cell, incomingDetention.cell);
   addField('came_from', 'Came From', existingDetention?.came_from, incomingDetention.came_from);
+  addField('came_from_note', 'Origin Note', existingDetention?.came_from_note, incomingDetention.came_from_note);
   addField('exit_outcome', 'Exit Outcome', existingDetention?.exit_outcome, incomingDetention.exit_outcome);
   addField('sent_to', 'Sent To Facility', existingDetention?.sent_to, incomingDetention.sent_to);
   addField('sent_to_note', 'Destination Note', existingDetention?.sent_to_note, incomingDetention.sent_to_note);
@@ -713,6 +715,7 @@ async function fetchCandidateDetentions(
       .prepare(`
         SELECT d.id, d.detainee_id, d.jacket_number, d.book_date_gcj, d.departure_date, d.cell, d.days_prior_facility,
                f_from.name AS came_from,
+               d.came_from_note,
                f_to.name AS sent_to,
                d.exit_outcome,
                d.sent_to_note,
@@ -789,14 +792,15 @@ export async function analyzeSpreadsheetRows(
     const row = rawRows[i];
     const entity = normalizeSpreadsheetRow(row);
 
-    // Canonicalize origin facility via saved aliases and classify destination into exit_outcome / sent_to / sent_to_note
-    if (entity.detention.came_from) {
-      const originHit = facilityAliasMap.get(normalizeFacilityAliasKey(entity.detention.came_from));
-      if (originHit) entity.detention.came_from = originHit.name;
-    }
+    // Classify origin (came_from / came_from_note) and destination (exit_outcome / sent_to / sent_to_note)
     if (category === 'manual_entry') {
-      // Manual Entry already captures Sent To Facility, Exit Outcome, and Destination Note in separate explicit inputs.
-      // Canonicalize any known facility/alias without swallowing a newly entered facility name into sent_to_note.
+      // Manual Entry already captures facilities and notes in separate explicit inputs.
+      // Canonicalize any known facility/alias without swallowing a newly entered facility name into notes.
+      if (entity.detention.came_from) {
+        const originHit = facilityAliasMap.get(normalizeFacilityAliasKey(entity.detention.came_from));
+        if (originHit) entity.detention.came_from = originHit.name;
+      }
+      entity.detention.came_from_note = normalizeSentToNote(entity.detention.came_from_note);
       if (entity.detention.sent_to) {
         const hit = facilityAliasMap.get(normalizeFacilityAliasKey(entity.detention.sent_to));
         if (hit) entity.detention.sent_to = hit.name;
@@ -805,6 +809,14 @@ export async function analyzeSpreadsheetRows(
       entity.detention.exit_outcome = normalizeExitOutcome(entity.detention.exit_outcome);
       entity.detention.sent_to_note = normalizeSentToNote(entity.detention.sent_to_note);
     } else {
+      const origin = classifyOriginText(
+        entity.detention.came_from,
+        facilityAliasMap,
+        entity.detention.came_from_note
+      );
+      entity.detention.came_from = origin.came_from;
+      entity.detention.came_from_note = origin.came_from_note;
+
       const dest = classifyDestinationText(
         entity.detention.sent_to,
         facilityAliasMap,
@@ -1289,6 +1301,7 @@ const ALLOWED_OVERRIDE_FIELDS = new Set<string>([
   'days_prior_facility',
   'cell',
   'came_from',
+  'came_from_note',
   'sent_to',
   'exit_outcome',
   'sent_to_note',
@@ -1406,6 +1419,11 @@ function applyCuratedOverrides(
         beforeVal = next.detention.came_from ?? null;
         next.detention.came_from = rawVal ? (normalizeFacilityName(rawVal) ?? rawVal) : undefined;
         afterVal = next.detention.came_from ?? null;
+        break;
+      case 'came_from_note':
+        beforeVal = next.detention.came_from_note ?? null;
+        next.detention.came_from_note = rawVal ? (normalizeSentToNote(rawVal) ?? undefined) : undefined;
+        afterVal = next.detention.came_from_note ?? null;
         break;
       case 'sent_to':
         beforeVal = next.detention.sent_to ?? null;
@@ -1619,10 +1637,27 @@ export async function commitCuratedIngestion(
     entity: NormalizedEntity,
     overriddenFields?: Set<string>
   ) => {
-    if (entity.detention.came_from) {
-      const originHit = facilityAliasMap.get(normalizeFacilityAliasKey(entity.detention.came_from));
-      if (originHit) entity.detention.came_from = originHit.name;
+    // Origin classification (respect explicit manual_entry or came_from override)
+    if (category === 'manual_entry' || overriddenFields?.has('came_from')) {
+      if (entity.detention.came_from) {
+        const originHit = facilityAliasMap.get(normalizeFacilityAliasKey(entity.detention.came_from));
+        if (originHit) entity.detention.came_from = originHit.name;
+      }
+      if (!overriddenFields?.has('came_from_note')) {
+        entity.detention.came_from_note = normalizeSentToNote(entity.detention.came_from_note);
+      }
+    } else {
+      const origin = classifyOriginText(
+        entity.detention.came_from,
+        facilityAliasMap,
+        entity.detention.came_from_note
+      );
+      entity.detention.came_from = origin.came_from;
+      if (!overriddenFields?.has('came_from_note')) {
+        entity.detention.came_from_note = origin.came_from_note;
+      }
     }
+
     // If analyst explicitly overrode sent_to, keep their facility name (still canonicalized via alias map if matched)
     if (category === 'manual_entry' || overriddenFields?.has('sent_to')) {
       if (entity.detention.sent_to) {
@@ -1688,6 +1723,7 @@ export async function commitCuratedIngestion(
         book_date_gcj: normalizeDateString(dt.book_date_gcj) ?? undefined,
         departure_date: normalizeDateString(dt.departure_date) ?? undefined,
         came_from: normalizeFacilityName(dt.came_from),
+        came_from_note: normalizeSentToNote(dt.came_from_note),
         sent_to: normalizeFacilityName(dt.sent_to),
         exit_outcome: normalizeExitOutcome(dt.exit_outcome),
         sent_to_note: normalizeSentToNote(dt.sent_to_note),
@@ -2353,6 +2389,7 @@ export async function commitCuratedIngestion(
               cell = COALESCE(?, cell),
               days_prior_facility = COALESCE(?, days_prior_facility),
               came_from = COALESCE(?, came_from),
+              came_from_note = COALESCE(?, came_from_note),
               sent_to = COALESCE(?, sent_to),
               exit_outcome = COALESCE(?, exit_outcome),
               sent_to_note = COALESCE(?, sent_to_note),
@@ -2365,6 +2402,7 @@ export async function commitCuratedIngestion(
             dt.cell || null,
             parseOptionalInt(dt.days_prior_facility),
             lookupId(facilityMap, dt.came_from),
+            dt.came_from_note || null,
             lookupId(facilityMap, dt.sent_to),
             dt.exit_outcome || null,
             dt.sent_to_note || null,
@@ -2416,8 +2454,8 @@ export async function commitCuratedIngestion(
 
         statements.push(
           db.prepare(`
-            INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, came_from_note, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           `).bind(
             repeatDetentionId,
             existingBatchDetaineeId,
@@ -2428,6 +2466,7 @@ export async function commitCuratedIngestion(
             dt.cell || null,
             parseOptionalInt(dt.days_prior_facility),
             lookupId(facilityMap, dt.came_from),
+            dt.came_from_note || null,
             lookupId(facilityMap, dt.sent_to),
             dt.exit_outcome || null,
             dt.sent_to_note || null,
@@ -2548,8 +2587,8 @@ export async function commitCuratedIngestion(
     // Insert detention stay
     statements.push(
       db.prepare(`
-        INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, came_from_note, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
       `).bind(
         detentionId,
         detaineeId,
@@ -2560,6 +2599,7 @@ export async function commitCuratedIngestion(
         dt.cell || null,
         parseOptionalInt(dt.days_prior_facility),
         lookupId(facilityMap, dt.came_from),
+        dt.came_from_note || null,
         lookupId(facilityMap, dt.sent_to),
         dt.exit_outcome || null,
         dt.sent_to_note || null,
@@ -2733,8 +2773,8 @@ export async function commitCuratedIngestion(
 
       statements.push(
         db.prepare(`
-          INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+          INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, came_from_note, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         `).bind(
           newDetentionId,
           newDetaineeId,
@@ -2745,6 +2785,7 @@ export async function commitCuratedIngestion(
           dt.cell || null,
           parseOptionalInt(dt.days_prior_facility),
           lookupId(facilityMap, dt.came_from),
+          dt.came_from_note || null,
           lookupId(facilityMap, dt.sent_to),
           dt.exit_outcome || null,
           dt.sent_to_note || null,
@@ -2855,6 +2896,7 @@ export async function commitCuratedIngestion(
           ['cell', dt.cell || null],
           ['days_prior_facility', parseOptionalInt(dt.days_prior_facility)],
           ['came_from', lookupId(facilityMap, dt.came_from)],
+          ['came_from_note', dt.came_from_note || null],
           ['sent_to', lookupId(facilityMap, dt.sent_to)],
           ['exit_outcome', dt.exit_outcome || null],
           ['sent_to_note', dt.sent_to_note || null],
@@ -2956,8 +2998,8 @@ export async function commitCuratedIngestion(
         finalDetentionId = newDetentionId;
         statements.push(
           db.prepare(`
-            INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, came_from_note, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
           `).bind(
             newDetentionId,
             targetDetaineeId,
@@ -2968,6 +3010,7 @@ export async function commitCuratedIngestion(
             dt.cell || null,
             parseOptionalInt(dt.days_prior_facility),
             lookupId(facilityMap, dt.came_from),
+            dt.came_from_note || null,
             lookupId(facilityMap, dt.sent_to),
             dt.exit_outcome || null,
             dt.sent_to_note || null,

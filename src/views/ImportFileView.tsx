@@ -112,7 +112,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
   const loadUnmappedDestCount = async () => {
     try {
       const res = await getUnmappedDestinations({ limit: 1, offset: 0 });
-      setUnmappedDestCount(res.totalDistinctUnmapped || 0);
+      setUnmappedDestCount((res.totalDistinctUnmapped || 0) + (res.totalDistinctUnmappedOrigins || 0));
     } catch {
       // Non-fatal
     }
@@ -384,7 +384,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
               onPress={() => setDestCleanupVisible(true)}
             >
               <Text style={{ color: theme.warningText, fontSize: 12, fontWeight: '700' }}>
-                🏷️ Unmapped Destinations ({unmappedDestCount})
+                🏷️ Unmapped Facilities ({unmappedDestCount})
               </Text>
             </TouchableOpacity>
           )}

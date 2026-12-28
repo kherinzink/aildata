@@ -420,6 +420,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       days_in_gcj: item.days_in_gcj != null ? String(item.days_in_gcj) : undefined,
       days_prior_facility: item.days_prior_facility != null ? String(item.days_prior_facility) : undefined,
       came_from: item.came_from,
+      came_from_note: item.came_from_note,
       sent_to: item.sent_to,
       exit_outcome: item.exit_outcome,
       sent_to_note: item.sent_to_note,

@@ -39,6 +39,7 @@ export interface DetentionStayDetail {
   cell?: string | null;
   days_prior_facility?: string | number | null;
   came_from?: string | null;
+  came_from_note?: string | null;
   sent_to?: string | null;
   exit_outcome?: string | null;
   sent_to_note?: string | null;
@@ -81,6 +82,7 @@ export function buildDetentionStays(
       cell: st.cell ?? null,
       days_prior_facility: st.days_prior_facility ?? null,
       came_from: st.came_from ?? null,
+      came_from_note: st.came_from_note ?? null,
       sent_to: st.sent_to ?? null,
       exit_outcome: st.exit_outcome ?? null,
       sent_to_note: st.sent_to_note ?? null,
@@ -139,6 +141,7 @@ export interface DetaineeDetailRecord {
   days_in_gcj?: string;
   days_prior_facility?: string;
   came_from?: string;
+  came_from_note?: string;
   sent_to?: string;
   exit_outcome?: string;
   sent_to_note?: string;
@@ -389,6 +392,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     : detainee.days_prior_facility;
   const displayAgency = activeStay ? activeStay.delivering_agency : detainee.delivering_agency;
   const displayCameFrom = activeStay ? activeStay.came_from : detainee.came_from;
+  const displayCameFromNote = activeStay ? activeStay.came_from_note : detainee.came_from_note;
   const displayExitOutcome = activeStay ? activeStay.exit_outcome : detainee.exit_outcome;
   const displaySentToFacility = activeStay ? activeStay.sent_to : detainee.sent_to;
   const displaySentToNote = activeStay ? activeStay.sent_to_note : detainee.sent_to_note;
@@ -814,6 +818,12 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   <Text style={styles.label}>Came From</Text>
                   <Text style={styles.value}>{displayCameFrom || 'N/A'}</Text>
                 </View>
+                {Boolean(displayCameFromNote) && (
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Origin / Came From Note</Text>
+                    <Text style={styles.value}>{displayCameFromNote}</Text>
+                  </View>
+                )}
                 <View style={styles.field}>
                   <Text style={styles.label}>Exit Outcome</Text>
                   <Text style={styles.value}>{displayExitOutcome || 'N/A'}</Text>

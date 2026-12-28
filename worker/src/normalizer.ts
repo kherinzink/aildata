@@ -24,6 +24,7 @@ export interface ExtractedDetention {
   cell?: string;
   days_prior_facility?: string;
   came_from?: string;
+  came_from_note?: string;
   sent_to?: string;
   exit_outcome?: string;
   sent_to_note?: string;
@@ -86,6 +87,7 @@ const ALIAS_MAP: Record<string, string[]> = {
   cell: ['cell', 'housing', 'cell / pod', 'unit'],
   days_prior_facility: ['days prior facility', 'days prior'],
   came_from: ['came from', 'prior facility', 'transfer from'],
+  came_from_note: ['came_from_note', 'came from note', 'origin note', 'prior facility note'],
   sent_to: ['sent to', 'sent to note', 'sent to (or note)', 'destination'],
   exit_outcome: ['exit outcome', 'exit_outcome', 'disposition', 'departure outcome'],
   sent_to_note: ['sent_to_note', 'destination note', 'exit note', 'transfer note'],
@@ -947,6 +949,200 @@ export function classifyDestinationText(
   };
 }
 
+export interface OriginAttribution {
+  came_from?: string;
+  came_from_id?: number;
+  came_from_note?: string;
+  matched_key?: string;
+}
+
+/**
+ * Deterministically inspects a raw "Came From" string against known canonical
+ * facilities + aliases, explicit facility names, and standard US location formats.
+ * Mirrors `classifyDestinationText()` without departure-only `exit_outcome` rules:
+ * - Known facility / alias (or "<facility> - <note>" / "<note> - <facility>")
+ *   -> came_from = canonical name, optional came_from_note
+ * - Explicit facility-type name / US "City, ST" / "City ST" / "Facility (ST)" / "Facility (City, ST)"
+ *   -> came_from = facility name, optional came_from_note
+ * - Unrecognized string
+ *   -> quarantined safely in came_from_note (came_from = undefined) for triage in Unmapped Origins
+ */
+export function classifyOriginText(
+  rawCameFrom: string | null | undefined,
+  knownFacilitiesByNorm: Map<string, { id: number; name: string }>,
+  explicitNote?: string | null,
+  options?: { allowAutoFacility?: boolean }
+): OriginAttribution {
+  const allowAutoFacility = options?.allowAutoFacility !== false;
+  const normExplicitNote = normalizeSentToNote(explicitNote);
+  const cleaned = normalizeFacilityName(rawCameFrom);
+
+  if (!cleaned) {
+    return {
+      came_from: undefined,
+      came_from_id: undefined,
+      came_from_note: normExplicitNote,
+    };
+  }
+
+  const combineNotes = (extracted?: string): string | undefined => {
+    const a = extracted?.trim();
+    const b = normExplicitNote?.trim();
+    if (a && b) {
+      if (a.toLowerCase() === b.toLowerCase()) return b;
+      return `${a} — ${b}`.slice(0, 500);
+    }
+    return a || b || undefined;
+  };
+
+  // 1. Exact match against canonical facilities or saved aliases
+  const exactKey = normalizeFacilityAliasKey(cleaned);
+  const exactHit = knownFacilitiesByNorm.get(exactKey);
+  if (exactHit) {
+    return {
+      came_from: exactHit.name,
+      came_from_id: exactHit.id,
+      came_from_note: normExplicitNote,
+      matched_key: exactKey,
+    };
+  }
+
+  // 2. Strip optional leading origin verb ("transferred from ", "came from ", "from ") and retry exact match
+  const strippedOrigin = cleaned.replace(/^(?:transferred|transfer|came|moved|sent)\s+from\s+|^from\s+/i, '').trim();
+  const hadOriginPrefix = strippedOrigin.length > 0 && strippedOrigin.length < cleaned.length;
+  if (hadOriginPrefix) {
+    const afterPrefixKey = normalizeFacilityAliasKey(strippedOrigin);
+    const afterPrefixHit = knownFacilitiesByNorm.get(afterPrefixKey);
+    if (afterPrefixHit) {
+      return {
+        came_from: afterPrefixHit.name,
+        came_from_id: afterPrefixHit.id,
+        came_from_note: normExplicitNote,
+        matched_key: afterPrefixKey,
+      };
+    }
+  }
+
+  const candidateText = hadOriginPrefix ? strippedOrigin : cleaned;
+  const normalizedCandidate = candidateText.replace(/\s+/g, ' ').trim();
+  const candidateLower = normalizedCandidate.toLowerCase();
+
+  // 3. Compound "<Known Facility> <separator> <note>" (longest alias prefix wins)
+  let bestPrefix: { aliasKey: string; aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
+  for (const [aliasKey, hit] of knownFacilitiesByNorm.entries()) {
+    if (!aliasKey || aliasKey.length < 2) continue;
+    if (!candidateLower.startsWith(aliasKey)) continue;
+    if (candidateLower.length <= aliasKey.length) continue;
+    const after = normalizedCandidate.slice(aliasKey.length);
+    if (startsWithCommaUsState(after)) continue;
+    const sepMatch = after.match(/^(?:\s*[-–—:,;/]\s*|\s*\()(.+)$/);
+    if (sepMatch) {
+      let rem = sepMatch[1].trim();
+      const wasParen = after.trimStart().startsWith('(');
+      if (wasParen && rem.endsWith(')')) {
+        rem = rem.slice(0, -1).trim();
+      }
+      if (wasParen && (resolveUsStateCode(rem) !== null || /^[^,()]+,\s*[A-Za-z]{2,}\.?$/.test(rem))) {
+        continue;
+      }
+      if (!bestPrefix || aliasKey.length > bestPrefix.aliasLen) {
+        bestPrefix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: rem };
+      }
+    }
+  }
+  if (bestPrefix) {
+    return {
+      came_from: bestPrefix.hit.name,
+      came_from_id: bestPrefix.hit.id,
+      came_from_note: combineNotes(bestPrefix.remainder),
+      matched_key: bestPrefix.aliasKey,
+    };
+  }
+
+  // 3b. Compound "<note> <separator|from|parens> <Known Facility>" (longest alias suffix wins)
+  let bestSuffix: { aliasKey: string; aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
+  for (const [aliasKey, hit] of knownFacilitiesByNorm.entries()) {
+    if (!aliasKey || aliasKey.length < 2) continue;
+
+    if (candidateLower.endsWith(`(${aliasKey})`) && candidateLower.length > aliasKey.length + 2) {
+      const before = normalizedCandidate.slice(0, normalizedCandidate.length - aliasKey.length - 2).replace(/[\s\-–—:,;/]+$/, '').trim();
+      if (before && (!bestSuffix || aliasKey.length > bestSuffix.aliasLen)) {
+        bestSuffix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: before };
+      }
+      continue;
+    }
+
+    if (!candidateLower.endsWith(aliasKey) || candidateLower.length <= aliasKey.length) continue;
+    const beforeRaw = normalizedCandidate.slice(0, normalizedCandidate.length - aliasKey.length);
+    const sepSuffixMatch = beforeRaw.match(/^(.+?)(?:\s*[-–—:,;/]\s*|\s+(?:transferred|transfer|came|moved|sent)\s+from\s+)$/i);
+    if (sepSuffixMatch) {
+      const rem = sepSuffixMatch[1].replace(/[\s\-–—:,;/]+$/, '').trim();
+      if (rem && (!bestSuffix || aliasKey.length > bestSuffix.aliasLen)) {
+        bestSuffix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: rem };
+      }
+    }
+  }
+  if (bestSuffix) {
+    return {
+      came_from: bestSuffix.hit.name,
+      came_from_id: bestSuffix.hit.id,
+      came_from_note: combineNotes(bestSuffix.remainder),
+      matched_key: bestSuffix.aliasKey,
+    };
+  }
+
+  // 3c. US "City, ST" / "City ST" / "Facility (ST)" / "Facility (City, ST)"
+  const cityState = parseCityStateDestination(normalizedCandidate);
+  if (cityState) {
+    const cityStateKey = normalizeFacilityAliasKey(cityState.facility);
+    const normalizedHit = knownFacilitiesByNorm.get(cityStateKey);
+    if (normalizedHit) {
+      return {
+        came_from: normalizedHit.name,
+        came_from_id: normalizedHit.id,
+        came_from_note: combineNotes(cityState.remainder),
+        matched_key: cityStateKey,
+      };
+    }
+    if (allowAutoFacility) {
+      return {
+        came_from: cityState.facility,
+        came_from_id: undefined,
+        came_from_note: combineNotes(cityState.remainder),
+      };
+    }
+  }
+
+  // 3d. Explicit facility-type names (e.g. "Clay County Jail", "Alexandria Staging Facility - 3 days")
+  const explicitFac = parseExplicitFacilityDestination(normalizedCandidate);
+  if (explicitFac) {
+    const facKey = normalizeFacilityAliasKey(explicitFac.facility);
+    const normalizedHit = knownFacilitiesByNorm.get(facKey);
+    if (normalizedHit) {
+      return {
+        came_from: normalizedHit.name,
+        came_from_id: normalizedHit.id,
+        came_from_note: combineNotes(explicitFac.remainder),
+        matched_key: facKey,
+      };
+    }
+    if (allowAutoFacility) {
+      return {
+        came_from: explicitFac.facility,
+        came_from_id: undefined,
+        came_from_note: combineNotes(explicitFac.remainder),
+      };
+    }
+  }
+
+  // 4. Unrecognized string -> quarantine safely into came_from_note without creating a facility row
+  return {
+    came_from: undefined,
+    came_from_id: undefined,
+    came_from_note: combineNotes(cleaned),
+  };
+}
+
 export function normalizeAgencyName(raw: any): string | undefined {
   if (raw === null || raw === undefined) return undefined;
   const val = String(raw).trim();
@@ -1071,6 +1267,7 @@ export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEnt
     cell: sanitizeSimpleField(getField(row, 'cell')),
     days_prior_facility: sanitizeSimpleField(getField(row, 'days_prior_facility')),
     came_from: normalizeFacilityName(getField(row, 'came_from')),
+    came_from_note: normalizeSentToNote(getField(row, 'came_from_note')),
     sent_to: normalizeFacilityName(getField(row, 'sent_to')),
     exit_outcome: normalizeExitOutcome(getField(row, 'exit_outcome')),
     sent_to_note: normalizeSentToNote(getField(row, 'sent_to_note')),

@@ -1,4 +1,4 @@
-import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, normalizeExitOutcome, normalizeSentToNote, normalizeFacilityAliasKey, classifyDestinationText, EXIT_OUTCOMES, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
+import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, normalizeExitOutcome, normalizeSentToNote, normalizeFacilityAliasKey, classifyDestinationText, classifyOriginText, EXIT_OUTCOMES, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
 import { runRetentionJob } from './src/retention';
 import {
   analyzeSpreadsheetRows,
@@ -2263,6 +2263,7 @@ export default {
           cell: 'dt.cell',
           days_prior_facility: 'dt.days_prior_facility',
           came_from: 'f_from.name',
+          came_from_note: 'dt.came_from_note',
           sent_to: 'f_to.name',
           exit_outcome: 'dt.exit_outcome',
           sent_to_note: 'dt.sent_to_note',
@@ -2378,7 +2379,7 @@ export default {
           SELECT 
             d.id, dt.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
             dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
-            f_from.name as came_from, f_to.name as sent_to, dt.exit_outcome, dt.sent_to_note,
+            f_from.name as came_from, dt.came_from_note, f_to.name as sent_to, dt.exit_outcome, dt.sent_to_note,
             a.name as delivering_agency,
             ${stayCountSql},
             CASE
@@ -2487,6 +2488,7 @@ export default {
             `LOWER(COALESCE(dt.cell, '')) LIKE ?`,
             `CAST(COALESCE(dt.days_prior_facility, '') AS TEXT) LIKE ?`,
             `LOWER(COALESCE(f_from.name, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.came_from_note, '')) LIKE ?`,
             `LOWER(COALESCE(f_to.name, '')) LIKE ?`,
             `LOWER(COALESCE(dt.exit_outcome, '')) LIKE ?`,
             `LOWER(COALESCE(dt.sent_to_note, '')) LIKE ?`,
@@ -2500,7 +2502,7 @@ export default {
               ? `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND ${penpalStayVisibilitySql('d_jk')} AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
               : `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
           ];
-          for (let i = 0; i < 19; i++) whereParams.push(likePattern);
+          for (let i = 0; i < 20; i++) whereParams.push(likePattern);
           if (isPenpalScopedList) {
             whereParams.push(authUser.id, likePattern, likePattern);
             whereParams.push(authUser.id, authUser.id, authUser.id, likePattern);
@@ -3647,6 +3649,7 @@ export default {
               SELECT dt.id, dt.detainee_id, dt.category, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell,
                      dt.days_prior_facility,
                      f_from.name AS came_from,
+                     dt.came_from_note,
                      f_to.name AS sent_to,
                      dt.exit_outcome,
                      dt.sent_to_note,
@@ -3670,6 +3673,7 @@ export default {
               SELECT dt.id, dt.detainee_id, dt.category, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell,
                      dt.days_prior_facility,
                      f_from.name AS came_from,
+                     dt.came_from_note,
                      f_to.name AS sent_to,
                      dt.exit_outcome,
                      dt.sent_to_note,
@@ -3896,6 +3900,7 @@ export default {
           ? await env.DB.prepare(`
               SELECT dt.id, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
                      f_from.name AS came_from,
+                     dt.came_from_note,
                      f_to.name AS sent_to,
                      dt.exit_outcome,
                      dt.sent_to_note,
@@ -3968,6 +3973,7 @@ export default {
           cell: 'cell',
           days_prior_facility: 'days_prior_facility',
           came_from: 'came_from',
+          came_from_note: 'came_from_note',
           sent_to: 'sent_to',
           exit_outcome: 'exit_outcome',
           sent_to_note: 'sent_to_note',
@@ -4012,7 +4018,7 @@ export default {
                     } else {
                       newVal = null;
                     }
-                  } else if (col === 'sent_to_note') {
+                  } else if (col === 'sent_to_note' || col === 'came_from_note') {
                     newVal = rawNewVal ? (normalizeSentToNote(rawNewVal) ?? null) : null;
                   } else if (col === 'delivering_agency') {
                     newVal = normalizeAgencyName(rawNewVal) ?? null;
@@ -5180,6 +5186,8 @@ export default {
             dt.cell,
             dt.book_date_gcj,
             dt.departure_date,
+            f_from.name as came_from,
+            dt.came_from_note,
             f_to.name as sent_to,
             dt.exit_outcome,
             dt.sent_to_note,
@@ -5192,6 +5200,7 @@ export default {
           LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
             SELECT id FROM detentions WHERE detainee_id = d.id ORDER BY book_date_gcj DESC LIMIT 1
           )
+          LEFT JOIN facilities f_from ON f_from.id = dt.came_from
           LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
           ${whereSql}
           ORDER BY COALESCE(d.name, '') ASC
@@ -5209,6 +5218,8 @@ export default {
           'Cell',
           'Book Date',
           'Departure Date',
+          'Came From',
+          'Came From Note',
           'Exit Outcome',
           'Sent To',
           'Sent To Note',
@@ -5233,6 +5244,8 @@ export default {
               (!r.departure_date || ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(r.departure_date).trim().toLowerCase()))
                 ? 'In Custody'
                 : r.departure_date,
+              r.came_from,
+              r.came_from_note,
               r.exit_outcome,
               r.sent_to,
               r.sent_to_note,
@@ -5299,7 +5312,19 @@ export default {
         }
         const unmappedWhereSql = `WHERE ${unmappedWhereParts.join(' AND ')}`;
 
-        const [unmappedRes, totalsRow, facilitiesRes] = await Promise.all([
+        const unmappedOriginWhereParts = [
+          'came_from IS NULL',
+          'COALESCE(came_from_note_reviewed, 0) = 0',
+          "came_from_note IS NOT NULL AND TRIM(came_from_note) != ''",
+        ];
+        const unmappedOriginParams: any[] = [];
+        if (searchParam) {
+          unmappedOriginWhereParts.push("LOWER(TRIM(came_from_note)) LIKE ?");
+          unmappedOriginParams.push(`%${searchParam}%`);
+        }
+        const unmappedOriginWhereSql = `WHERE ${unmappedOriginWhereParts.join(' AND ')}`;
+
+        const [unmappedRes, totalsRow, unmappedOriginsRes, originTotalsRow, facilitiesRes] = await Promise.all([
           env.DB.prepare(`
             SELECT
               MIN(TRIM(sent_to_note)) AS rawText,
@@ -5322,6 +5347,28 @@ export default {
               AND sent_to_note IS NOT NULL
               AND TRIM(sent_to_note) != ''
           `).first<{ totalUnmappedStays: number; totalDistinctUnmapped: number }>(),
+          env.DB.prepare(`
+            SELECT
+              MIN(TRIM(came_from_note)) AS rawText,
+              LOWER(TRIM(came_from_note)) AS normText,
+              COUNT(*) AS stayCount,
+              COUNT(DISTINCT detainee_id) AS detaineeCount
+            FROM detentions
+            ${unmappedOriginWhereSql}
+            GROUP BY LOWER(TRIM(came_from_note))
+            ORDER BY stayCount DESC, rawText ASC
+            LIMIT ? OFFSET ?
+          `).bind(...unmappedOriginParams, limit, offset).all<any>(),
+          env.DB.prepare(`
+            SELECT
+              COUNT(*) AS totalUnmappedOriginStays,
+              COUNT(DISTINCT LOWER(TRIM(came_from_note))) AS totalDistinctUnmappedOrigins
+            FROM detentions
+            WHERE came_from IS NULL
+              AND COALESCE(came_from_note_reviewed, 0) = 0
+              AND came_from_note IS NOT NULL
+              AND TRIM(came_from_note) != ''
+          `).first<{ totalUnmappedOriginStays: number; totalDistinctUnmappedOrigins: number }>(),
           env.DB.prepare(`
             SELECT
               f.id,
@@ -5353,11 +5400,21 @@ export default {
           detaineeCount: Number(u.detaineeCount || 0),
         }));
 
+        const unmappedOrigins = (unmappedOriginsRes.results || []).map((u: any) => ({
+          rawText: u.rawText,
+          normText: u.normText,
+          stayCount: Number(u.stayCount || 0),
+          detaineeCount: Number(u.detaineeCount || 0),
+        }));
+
         return new Response(
           JSON.stringify({
             unmapped,
             totalUnmappedStays: Number(totalsRow?.totalUnmappedStays || 0),
             totalDistinctUnmapped: Number(totalsRow?.totalDistinctUnmapped || 0),
+            unmappedOrigins,
+            totalUnmappedOriginStays: Number(originTotalsRow?.totalUnmappedOriginStays || 0),
+            totalDistinctUnmappedOrigins: Number(originTotalsRow?.totalDistinctUnmappedOrigins || 0),
             facilities,
             exitOutcomes: EXIT_OUTCOMES,
           }),
@@ -5388,39 +5445,55 @@ export default {
         }
 
         const aliasMap = await loadFacilityAliasMap(env.DB);
-        const unmappedRows = await env.DB.prepare(
-          `SELECT DISTINCT TRIM(sent_to_note) AS rawText
-           FROM detentions
-           WHERE sent_to IS NULL
-             AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
-             AND sent_to_note IS NOT NULL
-             AND TRIM(sent_to_note) != ''
-           LIMIT 2000`
-        ).all<{ rawText: string }>();
+        const [unmappedDestRows, unmappedOriginRows] = await Promise.all([
+          env.DB.prepare(
+            `SELECT DISTINCT TRIM(sent_to_note) AS rawText
+             FROM detentions
+             WHERE sent_to IS NULL
+               AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
+               AND sent_to_note IS NOT NULL
+               AND TRIM(sent_to_note) != ''
+             LIMIT 2000`
+          ).all<{ rawText: string }>(),
+          env.DB.prepare(
+            `SELECT DISTINCT TRIM(came_from_note) AS rawText
+             FROM detentions
+             WHERE came_from IS NULL
+               AND COALESCE(came_from_note_reviewed, 0) = 0
+               AND came_from_note IS NOT NULL
+               AND TRIM(came_from_note) != ''
+             LIMIT 2000`
+          ).all<{ rawText: string }>(),
+        ]);
 
-        const seenSqlKey = new Set<string>();
-        const matchedItems: Array<{
+        const seenDestSqlKey = new Set<string>();
+        const matchedDestItems: Array<{
           sqlKey: string;
           sentToId?: number;
           sentToName: string;
           exitOutcome: string;
           note: string | null;
         }> = [];
+        const seenOriginSqlKey = new Set<string>();
+        const matchedOriginItems: Array<{
+          sqlKey: string;
+          cameFromId?: number;
+          cameFromName: string;
+          note: string | null;
+        }> = [];
         const newFacilityNames: string[] = [];
 
-        for (const row of unmappedRows.results || []) {
+        for (const row of unmappedDestRows.results || []) {
           const raw = typeof row.rawText === 'string' ? row.rawText.trim() : '';
           if (!raw) continue;
-          // Exact match to SQL `LOWER(TRIM(sent_to_note))` (preserves internal spacing so double-space notes still update)
           const sqlKey = raw.toLowerCase();
-          if (!sqlKey || seenSqlKey.has(sqlKey)) continue;
-          seenSqlKey.add(sqlKey);
+          if (!sqlKey || seenDestSqlKey.has(sqlKey)) continue;
+          seenDestSqlKey.add(sqlKey);
 
           const classified = classifyDestinationText(raw, aliasMap, undefined, undefined, { allowAutoFacility });
           if (!classified.sent_to) continue;
 
           if (allowedKeys) {
-            // Scoped sweep: ONLY auto-apply rows that specifically matched one of the newly confirmed keys
             if (!classified.sent_to_id || !classified.matched_key || !allowedKeys.has(classified.matched_key)) {
               continue;
             }
@@ -5429,7 +5502,7 @@ export default {
           if (!classified.sent_to_id) {
             newFacilityNames.push(classified.sent_to);
           }
-          matchedItems.push({
+          matchedDestItems.push({
             sqlKey,
             sentToId: classified.sent_to_id,
             sentToName: classified.sent_to,
@@ -5438,7 +5511,34 @@ export default {
           });
         }
 
-        if (matchedItems.length === 0) {
+        for (const row of unmappedOriginRows.results || []) {
+          const raw = typeof row.rawText === 'string' ? row.rawText.trim() : '';
+          if (!raw) continue;
+          const sqlKey = raw.toLowerCase();
+          if (!sqlKey || seenOriginSqlKey.has(sqlKey)) continue;
+          seenOriginSqlKey.add(sqlKey);
+
+          const classified = classifyOriginText(raw, aliasMap, undefined, { allowAutoFacility });
+          if (!classified.came_from) continue;
+
+          if (allowedKeys) {
+            if (!classified.came_from_id || !classified.matched_key || !allowedKeys.has(classified.matched_key)) {
+              continue;
+            }
+          }
+
+          if (!classified.came_from_id) {
+            newFacilityNames.push(classified.came_from);
+          }
+          matchedOriginItems.push({
+            sqlKey,
+            cameFromId: classified.came_from_id,
+            cameFromName: classified.came_from,
+            note: classified.came_from_note ?? null,
+          });
+        }
+
+        if (matchedDestItems.length === 0 && matchedOriginItems.length === 0) {
           return { autoMatchedDistinct: 0, autoMatchedStays: 0 };
         }
 
@@ -5448,7 +5548,7 @@ export default {
             : new Map<string, number>();
 
         const updateStmts: D1PreparedStatement[] = [];
-        for (const item of matchedItems) {
+        for (const item of matchedDestItems) {
           const facId = item.sentToId ?? resolvedNewFacMap.get(item.sentToName);
           if (!facId) continue;
           updateStmts.push(
@@ -5461,6 +5561,21 @@ export default {
                  AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
                  AND LOWER(TRIM(sent_to_note)) = ?`
             ).bind(facId, item.exitOutcome, item.note, item.sqlKey)
+          );
+        }
+        for (const item of matchedOriginItems) {
+          const facId = item.cameFromId ?? resolvedNewFacMap.get(item.cameFromName);
+          if (!facId) continue;
+          updateStmts.push(
+            env.DB.prepare(
+              `UPDATE detentions
+               SET came_from = ?,
+                   came_from_note = ?,
+                   came_from_note_reviewed = 1
+               WHERE came_from IS NULL
+                 AND COALESCE(came_from_note_reviewed, 0) = 0
+                 AND LOWER(TRIM(came_from_note)) = ?`
+            ).bind(facId, item.note, item.sqlKey)
           );
         }
 
@@ -5494,7 +5609,7 @@ export default {
         }
 
         const { autoMatchedDistinct, autoMatchedStays } = await reapplyUnmappedDestinations({
-          allowCityState: true,
+          allowAutoFacility: true,
         });
         await recordAuditLog(
           env.DB,
@@ -5522,6 +5637,7 @@ export default {
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         const rawText = typeof body?.rawText === 'string' ? body.rawText.trim() : '';
         const mode = typeof body?.mode === 'string' ? body.mode.trim() : 'resolve';
+        const direction: 'sent_to' | 'came_from' = body?.direction === 'came_from' ? 'came_from' : 'sent_to';
         if (!rawText) {
           return new Response(JSON.stringify({ error: 'rawText is required' }), { status: 400, headers: corsHeaders });
         }
@@ -5587,25 +5703,27 @@ export default {
           }
         }
 
-        // Resolve Exit Outcome (composable with facility; defaults to 'Transferred' when a facility is set)
+        // Resolve Exit Outcome (applies to sent_to only; came_from has no exit_outcome)
         let exitOutcome: string | undefined;
-        if (body?.exitOutcome !== undefined && body?.exitOutcome !== null && String(body.exitOutcome).trim() !== '') {
-          exitOutcome = normalizeExitOutcome(body.exitOutcome);
-          if (!exitOutcome) {
+        if (direction === 'sent_to') {
+          if (body?.exitOutcome !== undefined && body?.exitOutcome !== null && String(body.exitOutcome).trim() !== '') {
+            exitOutcome = normalizeExitOutcome(body.exitOutcome);
+            if (!exitOutcome) {
+              return new Response(
+                JSON.stringify({ error: `Valid exitOutcome is required (${EXIT_OUTCOMES.join(', ')})` }),
+                { status: 400, headers: corsHeaders }
+              );
+            }
+          } else if (facilityId !== null) {
+            exitOutcome = 'Transferred';
+          }
+
+          if (facilityId === null && !exitOutcome) {
             return new Response(
-              JSON.stringify({ error: `Valid exitOutcome is required (${EXIT_OUTCOMES.join(', ')})` }),
+              JSON.stringify({ error: 'Select a facility, an exit outcome, or both' }),
               { status: 400, headers: corsHeaders }
             );
           }
-        } else if (facilityId !== null) {
-          exitOutcome = 'Transferred';
-        }
-
-        if (facilityId === null && !exitOutcome) {
-          return new Response(
-            JSON.stringify({ error: 'Select a facility, an exit outcome, or both' }),
-            { status: 400, headers: corsHeaders }
-          );
         }
 
         // Resolve editable Destination Note (fully independent of facility!)
@@ -5659,15 +5777,25 @@ export default {
         }
 
         const batchStmts: D1PreparedStatement[] = [
-          env.DB.prepare(
-            `UPDATE detentions
-             SET sent_to = ?,
-                 exit_outcome = ?,
-                 sent_to_note = ?
-             WHERE sent_to IS NULL
-               AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
-               AND LOWER(TRIM(sent_to_note)) = ?`
-          ).bind(facilityId, exitOutcome || null, finalNote, exactLowerTrim),
+          direction === 'came_from'
+            ? env.DB.prepare(
+                `UPDATE detentions
+                 SET came_from = ?,
+                     came_from_note = ?,
+                     came_from_note_reviewed = 1
+                 WHERE came_from IS NULL
+                   AND COALESCE(came_from_note_reviewed, 0) = 0
+                   AND LOWER(TRIM(came_from_note)) = ?`
+              ).bind(facilityId, finalNote, exactLowerTrim)
+            : env.DB.prepare(
+                `UPDATE detentions
+                 SET sent_to = ?,
+                     exit_outcome = ?,
+                     sent_to_note = ?
+                 WHERE sent_to IS NULL
+                   AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
+                   AND LOWER(TRIM(sent_to_note)) = ?`
+              ).bind(facilityId, exitOutcome || null, finalNote, exactLowerTrim),
         ];
         if (savedAliasNorm && facilityId !== null) {
           batchStmts.push(
@@ -5682,8 +5810,8 @@ export default {
         const results = await env.DB.batch(batchStmts);
         const updatedStays = Number((results[0] as any)?.meta?.changes || 0);
 
-        // Scoped auto-rescan: ONLY sweep remaining unmapped notes that match the newly created
-        // facility name and/or newly saved alias (never touches unrelated or recently unmapped entries).
+        // Scoped auto-rescan: ONLY sweep remaining unmapped notes (both destinations & origins) that match
+        // the newly created facility name and/or newly saved alias (never touches unrelated or recently unmapped entries).
         let autoMatchedDistinct = 0;
         let autoMatchedStays = 0;
         if (facilityId !== null && facilityName !== null && (createdNewFacility || savedAliasNorm !== null)) {
@@ -5692,7 +5820,7 @@ export default {
           if (savedAliasNorm) allowedKeys.add(savedAliasNorm);
           const sweep = await reapplyUnmappedDestinations({
             allowedKeys,
-            allowCityState: false,
+            allowAutoFacility: false,
           });
           autoMatchedDistinct = sweep.autoMatchedDistinct;
           autoMatchedStays = sweep.autoMatchedStays;
@@ -5710,6 +5838,7 @@ export default {
           auditAction,
           facilityId !== null ? String(facilityId) : null,
           {
+            direction,
             rawText,
             facilityId,
             facilityName,
@@ -5726,6 +5855,7 @@ export default {
         return new Response(
           JSON.stringify({
             success: true,
+            direction,
             mode,
             facilityId,
             facilityName,
@@ -5821,6 +5951,19 @@ export default {
           }
         }
 
+        const updateCameFromStmt = extractedNote
+          ? env.DB.prepare(
+              `UPDATE detentions
+               SET came_from = ?,
+                   came_from_note = CASE
+                     WHEN came_from_note IS NULL OR TRIM(came_from_note) = '' THEN ?
+                     WHEN LOWER(TRIM(came_from_note)) = LOWER(TRIM(?)) THEN came_from_note
+                     ELSE substr(TRIM(came_from_note) || ' — ' || ?, 1, 500)
+                   END
+               WHERE came_from = ?`
+            ).bind(targetFac.id, extractedNote, extractedNote, extractedNote, sourceFac.id)
+          : env.DB.prepare('UPDATE detentions SET came_from = ? WHERE came_from = ?').bind(targetFac.id, sourceFac.id);
+
         const updateSentToStmt = extractedNote
           ? env.DB.prepare(
               `UPDATE detentions
@@ -5840,7 +5983,7 @@ export default {
             : env.DB.prepare('UPDATE detentions SET sent_to = ? WHERE sent_to = ?').bind(targetFac.id, sourceFac.id);
 
         const mergeStmts: D1PreparedStatement[] = [
-          env.DB.prepare('UPDATE detentions SET came_from = ? WHERE came_from = ?').bind(targetFac.id, sourceFac.id),
+          updateCameFromStmt,
           updateSentToStmt,
           env.DB.prepare('UPDATE facility_aliases SET facility_id = ? WHERE facility_id = ?').bind(targetFac.id, sourceFac.id),
           env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(sourceFac.id),
@@ -5864,7 +6007,7 @@ export default {
         if (savedAliasNorm) {
           const sweep = await reapplyUnmappedDestinations({
             allowedKeys: new Set([savedAliasNorm]),
-            allowCityState: false,
+            allowAutoFacility: false,
           });
           autoMatchedDistinct = sweep.autoMatchedDistinct;
           autoMatchedStays = sweep.autoMatchedStays;
@@ -6027,43 +6170,80 @@ export default {
           return new Response(JSON.stringify({ error: 'Facility not found' }), { status: 404, headers: corsHeaders });
         }
 
-        const includeCameFrom = body?.includeCameFrom === true;
-        const [cameFromRow, aliasCountRow] = await Promise.all([
+        const [cameFromRow, sentToRow, aliasCountRow] = await Promise.all([
           env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE came_from = ?').bind(fac.id).first<{ c: number }>(),
+          env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE sent_to = ?').bind(fac.id).first<{ c: number }>(),
           env.DB.prepare('SELECT COUNT(*) AS c FROM facility_aliases WHERE facility_id = ?').bind(fac.id).first<{ c: number }>(),
         ]);
         const existingCameFromCount = Number(cameFromRow?.c || 0);
-        const stillUsedByCameFrom = existingCameFromCount > 0;
-        const shouldDeleteFacility = !stillUsedByCameFrom || includeCameFrom;
+        const existingSentToCount = Number(sentToRow?.c || 0);
+
+        // Lossless unmap: callers can choose `unmapSentTo` and/or `unmapCameFrom` (both default to true unless explicitly false).
+        // Backward-compatible with `includeCameFrom: boolean`.
+        const unmapSentTo =
+          typeof body?.unmapSentTo === 'boolean' ? body.unmapSentTo : true;
+        const unmapCameFrom =
+          typeof body?.unmapCameFrom === 'boolean'
+            ? body.unmapCameFrom
+            : typeof body?.includeCameFrom === 'boolean'
+              ? body.includeCameFrom
+              : true;
+
+        if (!unmapSentTo && !unmapCameFrom) {
+          return new Response(
+            JSON.stringify({ error: 'Select at least one side (Sent To and/or Came From) to unmap' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const remainingSentTo = unmapSentTo ? 0 : existingSentToCount;
+        const remainingCameFrom = unmapCameFrom ? 0 : existingCameFromCount;
+        const shouldDeleteFacility = remainingSentTo === 0 && remainingCameFrom === 0;
         const removedAliases = shouldDeleteFacility ? Number(aliasCountRow?.c || 0) : 0;
 
-        const batchStmts: D1PreparedStatement[] = [
-          env.DB.prepare(
-            `UPDATE detentions
-             SET sent_to = NULL,
-                 exit_outcome = NULL,
-                 sent_to_note = CASE
-                   WHEN sent_to_note IS NULL OR TRIM(sent_to_note) = '' THEN ?
-                   WHEN LOWER(TRIM(sent_to_note)) = LOWER(TRIM(?)) THEN sent_to_note
-                   ELSE substr(? || ' - ' || TRIM(sent_to_note), 1, 500)
-                 END
-             WHERE sent_to = ?`
-          ).bind(fac.name, fac.name, fac.name, fac.id),
-        ];
-        const cameFromStmtIdx = includeCameFrom && stillUsedByCameFrom ? batchStmts.length : -1;
+        const batchStmts: D1PreparedStatement[] = [];
+        const sentToStmtIdx = unmapSentTo ? batchStmts.length : -1;
+        if (sentToStmtIdx !== -1) {
+          batchStmts.push(
+            env.DB.prepare(
+              `UPDATE detentions
+               SET sent_to = NULL,
+                   exit_outcome = NULL,
+                   sent_to_note = CASE
+                     WHEN sent_to_note IS NULL OR TRIM(sent_to_note) = '' THEN ?
+                     WHEN LOWER(TRIM(sent_to_note)) = LOWER(TRIM(?)) THEN sent_to_note
+                     ELSE substr(? || ' - ' || TRIM(sent_to_note), 1, 500)
+                   END
+               WHERE sent_to = ?`
+            ).bind(fac.name, fac.name, fac.name, fac.id)
+          );
+        }
+        const cameFromStmtIdx = unmapCameFrom ? batchStmts.length : -1;
         if (cameFromStmtIdx !== -1) {
-          batchStmts.push(env.DB.prepare('UPDATE detentions SET came_from = NULL WHERE came_from = ?').bind(fac.id));
+          batchStmts.push(
+            env.DB.prepare(
+              `UPDATE detentions
+               SET came_from = NULL,
+                   came_from_note_reviewed = 0,
+                   came_from_note = CASE
+                     WHEN came_from_note IS NULL OR TRIM(came_from_note) = '' THEN ?
+                     WHEN LOWER(TRIM(came_from_note)) = LOWER(TRIM(?)) THEN came_from_note
+                     ELSE substr(? || ' - ' || TRIM(came_from_note), 1, 500)
+                   END
+               WHERE came_from = ?`
+            ).bind(fac.name, fac.name, fac.name, fac.id)
+          );
         }
         if (shouldDeleteFacility) {
           batchStmts.push(env.DB.prepare('DELETE FROM facility_aliases WHERE facility_id = ?').bind(fac.id));
           batchStmts.push(env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(fac.id));
         }
 
-        const results = await env.DB.batch(batchStmts);
-        const unmappedSentToStays = Number((results[0] as any)?.meta?.changes || 0);
-        const clearedCameFromStays =
+        const results = batchStmts.length > 0 ? await env.DB.batch(batchStmts) : [];
+        const unmappedSentToStays =
+          sentToStmtIdx !== -1 ? Number((results[sentToStmtIdx] as any)?.meta?.changes || 0) : 0;
+        const unmappedCameFromStays =
           cameFromStmtIdx !== -1 ? Number((results[cameFromStmtIdx] as any)?.meta?.changes || 0) : 0;
-        const keptForCameFromCount = shouldDeleteFacility ? 0 : existingCameFromCount;
 
         await recordAuditLog(
           env.DB,
@@ -6072,12 +6252,14 @@ export default {
           String(fac.id),
           {
             facilityName: fac.name,
-            includeCameFrom,
+            unmapSentTo,
+            unmapCameFrom,
             unmappedSentToStays,
-            clearedCameFromStays,
+            unmappedCameFromStays,
             removedAliases,
             deletedFacilityRow: shouldDeleteFacility,
-            keptForCameFromCount,
+            remainingSentTo,
+            remainingCameFrom,
           },
           request
         );
@@ -6087,10 +6269,11 @@ export default {
             success: true,
             facilityName: fac.name,
             unmappedSentToStays,
-            clearedCameFromStays,
+            unmappedCameFromStays,
             removedAliases,
             deletedFacilityRow: shouldDeleteFacility,
-            keptForCameFromCount,
+            keptForCameFromCount: remainingCameFrom,
+            keptForSentToCount: remainingSentTo,
           }),
           { status: 200, headers: corsHeaders }
         );
@@ -6282,6 +6465,7 @@ export default {
             SELECT dt.id, dt.detainee_id, dt.category, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell,
                    dt.days_prior_facility,
                    f_from.name AS came_from,
+                   dt.came_from_note,
                    f_to.name AS sent_to,
                    dt.exit_outcome,
                    dt.sent_to_note,
@@ -6322,11 +6506,12 @@ export default {
         const facilityAliasMap = await loadFacilityAliasMap(env.DB);
         const normalizedRows = rows.map((row: any) => {
           const norm = normalizeSpreadsheetRow(row);
-          if (norm.detention.came_from) {
-            const originHit = facilityAliasMap.get(normalizeFacilityAliasKey(norm.detention.came_from));
-            if (originHit) norm.detention.came_from = originHit.name;
-          }
           if (category === 'manual_entry') {
+            if (norm.detention.came_from) {
+              const originHit = facilityAliasMap.get(normalizeFacilityAliasKey(norm.detention.came_from));
+              if (originHit) norm.detention.came_from = originHit.name;
+            }
+            norm.detention.came_from_note = normalizeSentToNote(norm.detention.came_from_note);
             if (norm.detention.sent_to) {
               const hit = facilityAliasMap.get(normalizeFacilityAliasKey(norm.detention.sent_to));
               if (hit) norm.detention.sent_to = hit.name;
@@ -6335,6 +6520,14 @@ export default {
             norm.detention.exit_outcome = normalizeExitOutcome(norm.detention.exit_outcome);
             norm.detention.sent_to_note = normalizeSentToNote(norm.detention.sent_to_note);
           } else {
+            const origin = classifyOriginText(
+              norm.detention.came_from,
+              facilityAliasMap,
+              norm.detention.came_from_note
+            );
+            norm.detention.came_from = origin.came_from;
+            norm.detention.came_from_note = origin.came_from_note;
+
             const dest = classifyDestinationText(
               norm.detention.sent_to,
               facilityAliasMap,
@@ -6445,8 +6638,8 @@ export default {
           // Insert detention
           statements.push(
             env.DB.prepare(`
-              INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
+              INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, came_from_note, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
             `).bind(
               detentionId,
               detaineeId,
@@ -6457,6 +6650,7 @@ export default {
               dt.cell || null,
               parseOptionalInt(dt.days_prior_facility),
               lookupId(facilityMap, dt.came_from),
+              dt.came_from_note || null,
               lookupId(facilityMap, dt.sent_to),
               dt.exit_outcome || null,
               dt.sent_to_note || null,
