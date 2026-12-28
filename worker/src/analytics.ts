@@ -152,8 +152,8 @@ export interface AnalyticsSummary {
     attributedExitCount: number;
     unmappedDestinationCount: number;
     unmappedOriginCount: number;
-    topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount: number }[];
-    topDestinations: { facility: string; count: number; withNoteCount: number }[];
+    topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount: number; maxCapacity: number | null }[];
+    topDestinations: { facility: string; count: number; withNoteCount: number; maxCapacity: number | null }[];
     topPairs: { from: string; to: string; count: number }[];
   };
   legalAndCharges: {
@@ -268,9 +268,11 @@ interface CohortRow {
   cell: string | null;
   days_prior_facility: number | null;
   came_from: string | null;
+  came_from_max_capacity: number | null;
   came_from_note: string | null;
   came_from_note_reviewed: number | null;
   sent_to: string | null;
+  sent_to_max_capacity: number | null;
   exit_outcome: string | null;
   sent_to_note: string | null;
   delivering_agency: string | null;
@@ -485,9 +487,11 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
       dt.cell,
       dt.days_prior_facility,
       f_from.name AS came_from,
+      f_from.max_capacity AS came_from_max_capacity,
       dt.came_from_note,
       COALESCE(dt.came_from_note_reviewed, 0) AS came_from_note_reviewed,
       f_to.name AS sent_to,
+      f_to.max_capacity AS sent_to_max_capacity,
       dt.exit_outcome,
       dt.sent_to_note,
       a.name AS delivering_agency,
@@ -654,8 +658,8 @@ export async function runAnalyticsSummary(
   const stayByCharged = new Map<string, number[]>();
 
   // Facility Flow & Exit Outcome accumulators
-  const originMap = new Map<string, { label: string; count: number; priorSum: number; priorCount: number; withNoteCount: number }>();
-  const destMap = new Map<string, { label: string; count: number; withNoteCount: number }>();
+  const originMap = new Map<string, { label: string; count: number; priorSum: number; priorCount: number; withNoteCount: number; maxCapacity: number | null }>();
+  const destMap = new Map<string, { label: string; count: number; withNoteCount: number; maxCapacity: number | null }>();
   const pairMap = new Map<string, { from: string; to: string; count: number }>();
   const exitOutcomeMap = new Map<string, { label: string; count: number }>();
   let attributedExitCount = 0;
@@ -770,20 +774,26 @@ export async function runAnalyticsSummary(
 
     if (fromName) {
       const key = fromName.toLowerCase();
-      const entry = originMap.get(key) || { label: fromName, count: 0, priorSum: 0, priorCount: 0, withNoteCount: 0 };
+      const entry = originMap.get(key) || { label: fromName, count: 0, priorSum: 0, priorCount: 0, withNoteCount: 0, maxCapacity: null };
       entry.count++;
       if (priorDays !== null) {
         entry.priorSum += priorDays;
         entry.priorCount++;
       }
       if (originNote) entry.withNoteCount++;
+      if (row.came_from_max_capacity != null && entry.maxCapacity === null) {
+        entry.maxCapacity = Number(row.came_from_max_capacity);
+      }
       originMap.set(key, entry);
     }
     if (toName) {
       const key = toName.toLowerCase();
-      const entry = destMap.get(key) || { label: toName, count: 0, withNoteCount: 0 };
+      const entry = destMap.get(key) || { label: toName, count: 0, withNoteCount: 0, maxCapacity: null };
       entry.count++;
       if (destNote) entry.withNoteCount++;
+      if (row.sent_to_max_capacity != null && entry.maxCapacity === null) {
+        entry.maxCapacity = Number(row.sent_to_max_capacity);
+      }
       destMap.set(key, entry);
     }
     if (fromName && toName) {
@@ -889,13 +899,14 @@ export async function runAnalyticsSummary(
       facility: e.label,
       count: e.count,
       avgDaysPrior: e.priorCount > 0 ? Number((e.priorSum / e.priorCount).toFixed(1)) : null,
-      withNoteCount: e.withNoteCount
+      withNoteCount: e.withNoteCount,
+      maxCapacity: e.maxCapacity,
     }));
 
   const topDestinations = Array.from(destMap.values())
     .sort((a, b) => b.count - a.count)
     .slice(0, 10)
-    .map(e => ({ facility: e.label, count: e.count, withNoteCount: e.withNoteCount }));
+    .map(e => ({ facility: e.label, count: e.count, withNoteCount: e.withNoteCount, maxCapacity: e.maxCapacity }));
 
   const topPairs = Array.from(pairMap.values())
     .sort((a, b) => b.count - a.count)

@@ -1177,10 +1177,13 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                           >
                             <Text style={styles.listRowTitle} numberOfLines={1}>{item.facility}</Text>
                           </TouchableOpacity>
-                          {(item.avgDaysPrior !== null || (item.withNoteCount || 0) > 0) && (
+                          {(item.avgDaysPrior !== null || item.maxCapacity != null || (item.withNoteCount || 0) > 0) && (
                             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 }}>
                               {item.avgDaysPrior !== null && (
                                 <Text style={styles.listRowSub}>Avg prior: {item.avgDaysPrior}d</Text>
+                              )}
+                              {item.maxCapacity != null && (
+                                <Text style={styles.listRowSub}>Max cap: {item.maxCapacity.toLocaleString()}</Text>
                               )}
                               {(item.withNoteCount || 0) > 0 && (
                                 <TouchableOpacity
@@ -1233,26 +1236,31 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                               {item.facility}
                             </Text>
                           </TouchableOpacity>
-                          {(item.withNoteCount || 0) > 0 && (
-                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
-                              <TouchableOpacity
-                                style={[styles.noteFilterPill, { backgroundColor: theme.accentTint, borderColor: theme.accentBorder }]}
-                                onPress={() =>
-                                  openDrilldown(
-                                    `Sent To: ${item.facility} (with notes)`,
-                                    { sentTo: item.facility, hasSentToNote: true },
-                                    1,
-                                    undefined,
-                                    'sent_to_note',
-                                    'asc'
-                                  )
-                                }
-                                activeOpacity={0.7}
-                              >
-                                <Text style={[styles.noteFilterPillText, { color: theme.primaryText }]}>
-                                  📝 {item.withNoteCount} with note
-                                </Text>
-                              </TouchableOpacity>
+                          {(item.maxCapacity != null || (item.withNoteCount || 0) > 0) && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                              {item.maxCapacity != null && (
+                                <Text style={styles.listRowSub}>Max cap: {item.maxCapacity.toLocaleString()}</Text>
+                              )}
+                              {(item.withNoteCount || 0) > 0 && (
+                                <TouchableOpacity
+                                  style={[styles.noteFilterPill, { backgroundColor: theme.accentTint, borderColor: theme.accentBorder }]}
+                                  onPress={() =>
+                                    openDrilldown(
+                                      `Sent To: ${item.facility} (with notes)`,
+                                      { sentTo: item.facility, hasSentToNote: true },
+                                      1,
+                                      undefined,
+                                      'sent_to_note',
+                                      'asc'
+                                    )
+                                  }
+                                  activeOpacity={0.7}
+                                >
+                                  <Text style={[styles.noteFilterPillText, { color: theme.primaryText }]}>
+                                    📝 {item.withNoteCount} with note
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
                             </View>
                           )}
                         </View>

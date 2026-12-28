@@ -570,10 +570,10 @@ function computeFieldDiffs(
   addField('days_prior_facility', 'Days Prior Facility', existingDetention?.days_prior_facility, incomingDetention.days_prior_facility);
   addField('cell', 'Cell / Pod', existingDetention?.cell, incomingDetention.cell);
   addField('came_from', 'Came From', existingDetention?.came_from, incomingDetention.came_from);
-  addField('came_from_note', 'Origin Note', existingDetention?.came_from_note, incomingDetention.came_from_note);
+  addField('came_from_note', 'Came From Note', existingDetention?.came_from_note, incomingDetention.came_from_note);
   addField('exit_outcome', 'Exit Outcome', existingDetention?.exit_outcome, incomingDetention.exit_outcome);
   addField('sent_to', 'Sent To Facility', existingDetention?.sent_to, incomingDetention.sent_to);
-  addField('sent_to_note', 'Destination Note', existingDetention?.sent_to_note, incomingDetention.sent_to_note);
+  addField('sent_to_note', 'Sent To Note', existingDetention?.sent_to_note, incomingDetention.sent_to_note);
   addField('delivering_agency', 'Delivering Agency', existingDetention?.delivering_agency, incomingDetention.delivering_agency);
 
   // Compare charges list

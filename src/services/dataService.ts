@@ -1423,6 +1423,7 @@ export interface UnmappedDestinationItem {
 export interface CanonicalFacilitySummary {
   id: number;
   name: string;
+  maxCapacity?: number | null;
   cameFromCount: number;
   sentToCount: number;
   aliases: string[];
@@ -1461,6 +1462,7 @@ export async function resolveUnmappedDestination(payload: {
   mode?: 'resolve' | 'map_alias' | 'create_facility' | 'set_outcome';
   targetFacilityId?: number | null;
   newFacilityName?: string | null;
+  maxCapacity?: number | string | null;
   exitOutcome?: string | null;
   note?: string | null;
   keepNote?: boolean;
@@ -1600,6 +1602,20 @@ export async function removeFacilityAlias(
   return data;
 }
 
+export async function updateFacilityCapacity(
+  facilityId: number,
+  maxCapacity: number | null
+): Promise<{ success: boolean; facility: { id: number; name: string; maxCapacity: number | null } }> {
+  const res = await apiFetch(`${API_URL}/api/facilities/${encodeURIComponent(String(facilityId))}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ maxCapacity }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update facility maximum capacity');
+  return data;
+}
+
 export async function getDashboardStats(asOfDate?: string): Promise<DashboardStats> {
   const qs = asOfDate && asOfDate.trim() ? `?asOf=${encodeURIComponent(asOfDate.trim())}` : '';
   const res = await apiFetch(`${API_URL}/api/stats${qs}`);
@@ -1721,8 +1737,8 @@ export interface AnalyticsSummary {
     attributedExitCount?: number;
     unmappedDestinationCount?: number;
     unmappedOriginCount?: number;
-    topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount?: number }[];
-    topDestinations: { facility: string; count: number; withNoteCount?: number }[];
+    topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount?: number; maxCapacity?: number | null }[];
+    topDestinations: { facility: string; count: number; withNoteCount?: number; maxCapacity?: number | null }[];
     topPairs: { from: string; to: string; count: number }[];
   };
   legalAndCharges: {

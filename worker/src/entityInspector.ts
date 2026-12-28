@@ -329,10 +329,10 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         { key: 'departure_date', label: 'Exit Date' },
         { key: 'cell', label: 'Cell' },
         { key: 'came_from', label: 'Came From' },
-        { key: 'came_from_note', label: 'Origin Note' },
+        { key: 'came_from_note', label: 'Came From Note' },
         { key: 'exit_outcome', label: 'Exit Outcome' },
         { key: 'sent_to', label: 'Sent To' },
-        { key: 'sent_to_note', label: 'Destination Note' },
+        { key: 'sent_to_note', label: 'Sent To Note' },
         { key: 'delivering_agency', label: 'Agency' },
       ],
     },
@@ -741,6 +741,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         selectSql: `
           f.id AS id,
           f.name AS label,
+          f.max_capacity AS max_capacity,
           (COALESCE(cf.c, 0) + COALESCE(st.c, 0)) AS count,
           COALESCE(cf.c, 0) AS came_from_count,
           COALESCE(st.c, 0) AS sent_to_count,
@@ -770,6 +771,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         searchExprs: [`LOWER(COALESCE(f.name, '')) LIKE ?`, `LOWER(COALESCE(al.aliases, '')) LIKE ?`],
         columns: [
           { key: 'label', label: 'Facility Name' },
+          { key: 'max_capacity', label: 'Max Capacity', align: 'right' },
           { key: 'count', label: 'Total Refs', align: 'right' },
           { key: 'came_from_count', label: 'Came From', align: 'right' },
           { key: 'sent_to_count', label: 'Sent To', align: 'right' },
@@ -781,6 +783,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
       selectSql: `
         f.id,
         f.name,
+        f.max_capacity,
         COALESCE(cf.c, 0) AS came_from_count,
         COALESCE(st.c, 0) AS sent_to_count,
         (COALESCE(cf.c, 0) + COALESCE(st.c, 0)) AS total_refs
@@ -795,6 +798,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
       columns: [
         { key: 'id', label: 'ID', align: 'right' },
         { key: 'name', label: 'Facility Name' },
+        { key: 'max_capacity', label: 'Max Capacity', align: 'right' },
         { key: 'came_from_count', label: 'Came From', align: 'right' },
         { key: 'sent_to_count', label: 'Sent To', align: 'right' },
         { key: 'total_refs', label: 'Total Refs', align: 'right' },

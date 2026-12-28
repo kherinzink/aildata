@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS detainees (
 -- Facilities (Holding & Transfer Facilities)
 CREATE TABLE IF NOT EXISTS facilities (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE
+    name TEXT NOT NULL UNIQUE,
+    max_capacity INTEGER
 );
 
 -- Facility Aliases (Maps spelling variants / nicknames to canonical facilities; migration 0026)

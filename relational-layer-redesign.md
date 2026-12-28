@@ -1,7 +1,7 @@
 # Relational Layer Reference: Current Schema & Ingestion Mapping
 
 ## Objective
-Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0027_came_from_note.sql`) and spreadsheet normalization rules in the Aildata repository.
+Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0028_facility_max_capacity.sql`) and spreadsheet normalization rules in the Aildata repository.
 
 ---
 
@@ -26,6 +26,7 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | :--- | :--- | :--- |
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Facility lookup ID |
 | `name` | `TEXT NOT NULL UNIQUE` | Canonical physical facility name (e.g. `Ste. Genevieve`, `Clay`) |
+| `max_capacity` | `INTEGER` | Optional user-configured publicly known maximum bed capacity (`1..1,000,000`; `migrations/0028_facility_max_capacity.sql`) |
 
 ### `facility_aliases` (Persistent Facility Spelling Aliases — Migration `0026`)
 | Column Name | Data Type | Description |

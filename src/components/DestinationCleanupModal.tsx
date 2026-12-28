@@ -20,6 +20,7 @@ import {
   resolveUnmappedDestination,
   unmapFacility,
   UnmappedDestinationItem,
+  updateFacilityCapacity,
 } from '../services/dataService';
 import { useTheme } from '../theme/ThemeContext';
 
@@ -33,6 +34,7 @@ interface DestinationCleanupModalProps {
 type FacilityChoiceMode = 'none' | 'existing' | 'new';
 
 type ActiveFacilityAction =
+  | { type: 'capacity'; facility: CanonicalFacilitySummary }
   | { type: 'merge'; facility: CanonicalFacilitySummary }
   | { type: 'convert'; facility: CanonicalFacilitySummary }
   | { type: 'unmap'; facility: CanonicalFacilitySummary }
@@ -249,6 +251,7 @@ export function DestinationCleanupModal({
   const [facilityMode, setFacilityMode] = useState<FacilityChoiceMode>('existing');
   const [selectedTargetFacId, setSelectedTargetFacId] = useState<number | null>(null);
   const [newFacilityName, setNewFacilityName] = useState('');
+  const [newFacilityMaxCapacity, setNewFacilityMaxCapacity] = useState('');
   const [selectedOutcome, setSelectedOutcome] = useState<string>('Transferred');
   const [noteDraft, setNoteDraft] = useState<string>('');
   const [saveAlias, setSaveAlias] = useState<boolean>(true);
@@ -266,6 +269,7 @@ export function DestinationCleanupModal({
   const [convertNoteDraft, setConvertNoteDraft] = useState<string>('');
   const [unmapSentToChecked, setUnmapSentToChecked] = useState<boolean>(true);
   const [unmapCameFromChecked, setUnmapCameFromChecked] = useState<boolean>(true);
+  const [capacityDraft, setCapacityDraft] = useState<string>('');
 
   useEffect(() => {
     if (visible) {
@@ -399,6 +403,7 @@ export function DestinationCleanupModal({
   const openEditorForUnmapped = (rawText: string, suggestion?: SuggestedFacilityMatch | null) => {
     setActiveRawText(rawText);
     setFacPickerQuery('');
+    setNewFacilityMaxCapacity('');
     if (suggestion) {
       setFacilityMode('existing');
       setSelectedTargetFacId(suggestion.facility.id);
@@ -527,12 +532,30 @@ export function DestinationCleanupModal({
       const trimmedAlias = aliasDraft.trim();
       const willSaveAlias = facilityMode !== 'none' && saveAlias && trimmedAlias.length >= 2;
 
+      const trimmedCap = facilityMode === 'new' ? newFacilityMaxCapacity.trim() : '';
+      let parsedNewCap: number | null | undefined = undefined;
+      if (trimmedCap) {
+        if (!/^\d[\d,]*$/.test(trimmedCap)) {
+          setBanner({ type: 'error', text: 'Maximum capacity must be a whole number between 1 and 1,000,000.' });
+          setBusy(false);
+          return;
+        }
+        const n = Number(trimmedCap.replace(/,/g, ''));
+        if (!Number.isSafeInteger(n) || n < 1 || n > 1_000_000) {
+          setBanner({ type: 'error', text: 'Maximum capacity must be a whole number between 1 and 1,000,000.' });
+          setBusy(false);
+          return;
+        }
+        parsedNewCap = n;
+      }
+
       const res = await resolveUnmappedDestination({
         rawText: activeRawText,
         direction: isOriginsTab ? 'came_from' : 'sent_to',
         mode: 'resolve',
         targetFacilityId: facilityMode === 'existing' ? selectedTargetFacId : null,
         newFacilityName: facilityMode === 'new' ? newFacilityName.trim() : null,
+        ...(parsedNewCap !== undefined ? { maxCapacity: parsedNewCap } : {}),
         exitOutcome: !isOriginsTab ? (selectedOutcome || null) : null,
         note: trimmedNote || null,
         saveAlias: willSaveAlias,
@@ -591,7 +614,32 @@ export function DestinationCleanupModal({
     setBusy(true);
     setBanner(null);
     try {
-      if (activeFacAction.type === 'merge') {
+      if (activeFacAction.type === 'capacity') {
+        const trimmed = capacityDraft.trim();
+        let nextCap: number | null = null;
+        if (trimmed) {
+          if (!/^\d[\d,]*$/.test(trimmed)) {
+            setBanner({ type: 'error', text: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear).' });
+            setBusy(false);
+            return;
+          }
+          const n = Number(trimmed.replace(/,/g, ''));
+          if (!Number.isSafeInteger(n) || n < 1 || n > 1_000_000) {
+            setBanner({ type: 'error', text: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear).' });
+            setBusy(false);
+            return;
+          }
+          nextCap = n;
+        }
+        const res = await updateFacilityCapacity(activeFacAction.facility.id, nextCap);
+        setBanner({
+          type: 'success',
+          text:
+            res.facility.maxCapacity != null
+              ? `Set Maximum Capacity for "${res.facility.name}" to ${res.facility.maxCapacity.toLocaleString()}.`
+              : `Cleared Maximum Capacity for "${res.facility.name}".`,
+        });
+      } else if (activeFacAction.type === 'merge') {
         if (!mergeTargetId) {
           setBanner({ type: 'error', text: 'Select the canonical facility to merge into.' });
           setBusy(false);
@@ -951,6 +999,15 @@ export function DestinationCleanupModal({
                                     placeholderTextColor={theme.placeholder}
                                     maxLength={120}
                                   />
+                                  <TextInput
+                                    style={s.input}
+                                    value={newFacilityMaxCapacity}
+                                    onChangeText={setNewFacilityMaxCapacity}
+                                    placeholder="Public Maximum Capacity (optional, e.g., 1200)"
+                                    placeholderTextColor={theme.placeholder}
+                                    keyboardType="number-pad"
+                                    maxLength={10}
+                                  />
                                   {splitHint && (
                                     <TouchableOpacity
                                       style={s.btnSuggest}
@@ -996,7 +1053,7 @@ export function DestinationCleanupModal({
                             <View style={s.fieldBlock}>
                               <View style={[s.row, { justifyContent: 'space-between' }]}>
                                 <Text style={s.sectionLabel}>
-                                  {isOriginsTab ? '2. Origin Note to Keep' : '3. Destination Note to Keep'} (optional — saved alongside facility)
+                                  {isOriginsTab ? '2. Came From Note to Keep' : '3. Sent To Note to Keep'} (optional — saved alongside facility)
                                 </Text>
                                 <View style={s.row}>
                                   {noteDraft.trim().length > 0 && (
@@ -1090,6 +1147,7 @@ export function DestinationCleanupModal({
                     <View style={s.itemHeader}>
                       <Text style={s.itemTitle}>{f.name}</Text>
                       <Text style={s.itemMeta}>
+                        {f.maxCapacity != null ? `Max Cap: ${f.maxCapacity.toLocaleString()} • ` : ''}
                         Came From: {f.cameFromCount} • Sent To: {f.sentToCount}
                       </Text>
                     </View>
@@ -1108,6 +1166,17 @@ export function DestinationCleanupModal({
                       </View>
                     )}
                     <View style={s.row}>
+                      <TouchableOpacity
+                        style={s.btnGhost}
+                        onPress={() => {
+                          setActiveFacAction({ type: 'capacity', facility: f });
+                          setCapacityDraft(f.maxCapacity != null ? String(f.maxCapacity) : '');
+                        }}
+                      >
+                        <Text style={s.btnGhostText}>
+                          🏢 {f.maxCapacity != null ? 'Edit Capacity' : 'Set Capacity'}
+                        </Text>
+                      </TouchableOpacity>
                       <TouchableOpacity
                         style={s.btnGhost}
                         onPress={() => {
@@ -1148,7 +1217,42 @@ export function DestinationCleanupModal({
 
                     {isOpen && activeFacAction && (
                       <View style={activeFacAction.type === 'unmap' || activeFacAction.type === 'remove_alias' ? s.dangerBox : s.actionBox}>
-                        {activeFacAction.type === 'unmap' ? (
+                        {activeFacAction.type === 'capacity' ? (
+                          <>
+                            <Text style={s.sectionLabel}>
+                              Public Maximum Capacity for "{f.name}" (leave blank to clear)
+                            </Text>
+                            <View style={s.row}>
+                              <TextInput
+                                style={[s.input, { flex: 1, minWidth: 160 }]}
+                                value={capacityDraft}
+                                onChangeText={setCapacityDraft}
+                                placeholder="e.g., 1200"
+                                placeholderTextColor={theme.placeholder}
+                                keyboardType="number-pad"
+                                maxLength={10}
+                              />
+                              {capacityDraft.trim().length > 0 && (
+                                <TouchableOpacity onPress={() => setCapacityDraft('')}>
+                                  <Text style={[s.itemMeta, { textDecorationLine: 'underline' }]}>Clear</Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                            <Text style={s.itemMeta}>
+                              Records the publicly known bed capacity for this canonical facility (whole number, 1–1,000,000).
+                            </Text>
+                            <View style={s.row}>
+                              <TouchableOpacity style={s.btnPrimary} disabled={busy} onPress={handleFacilityAction}>
+                                <Text style={s.btnPrimaryText}>
+                                  {busy ? 'Saving...' : 'Save Capacity'}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity style={s.btnGhost} disabled={busy} onPress={() => setActiveFacAction(null)}>
+                                <Text style={s.btnGhostText}>Cancel</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </>
+                        ) : activeFacAction.type === 'unmap' ? (
                           <>
                             <Text style={s.dangerTitle}>⚠️ Confirm Unmapping "{f.name}"</Text>
                             <Text style={s.dangerText}>
@@ -1158,12 +1262,12 @@ export function DestinationCleanupModal({
                               <>
                                 <TouchableOpacity onPress={() => setUnmapSentToChecked(prev => !prev)}>
                                   <Text style={[s.dangerText, { fontWeight: '700' }]}>
-                                    {unmapSentToChecked ? '☑' : '☐'} Unmap {f.sentToCount} Sent To stay(s) → revert "{f.name}" to Destination Note (Unmapped Destinations)
+                                    {unmapSentToChecked ? '☑' : '☐'} Unmap {f.sentToCount} Sent To stay(s) → revert "{f.name}" to Sent To Note (Unmapped Destinations)
                                   </Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity onPress={() => setUnmapCameFromChecked(prev => !prev)}>
                                   <Text style={[s.dangerText, { fontWeight: '700' }]}>
-                                    {unmapCameFromChecked ? '☑' : '☐'} Unmap {f.cameFromCount} Came From stay(s) → revert "{f.name}" to Origin Note (Unmapped Origins)
+                                    {unmapCameFromChecked ? '☑' : '☐'} Unmap {f.cameFromCount} Came From stay(s) → revert "{f.name}" to Came From Note (Unmapped Origins)
                                   </Text>
                                 </TouchableOpacity>
                                 {unmapSentToChecked && unmapCameFromChecked ? (
@@ -1180,12 +1284,12 @@ export function DestinationCleanupModal({
                               <>
                                 {f.sentToCount > 0 && (
                                   <Text style={s.dangerText}>
-                                    • {f.sentToCount} Sent To stay(s) will be unlinked (Sent To Facility & Exit Outcome cleared) and reverted to Unmapped Destinations with "{f.name}" preserved in Destination Note (combined with any existing note).
+                                    • {f.sentToCount} Sent To stay(s) will be unlinked (Sent To Facility & Exit Outcome cleared) and reverted to Unmapped Destinations with "{f.name}" preserved in Sent To Note (combined with any existing note).
                                   </Text>
                                 )}
                                 {f.cameFromCount > 0 && (
                                   <Text style={s.dangerText}>
-                                    • {f.cameFromCount} Came From stay(s) will be unlinked and reverted to Unmapped Origins with "{f.name}" preserved in Origin Note (combined with any existing note).
+                                    • {f.cameFromCount} Came From stay(s) will be unlinked and reverted to Unmapped Origins with "{f.name}" preserved in Came From Note (combined with any existing note).
                                   </Text>
                                 )}
                                 {f.aliases.length > 0 && (
@@ -1258,7 +1362,7 @@ export function DestinationCleanupModal({
 
                             <View style={s.fieldBlock}>
                               <Text style={s.sectionLabel}>
-                                Preserve Destination Note on Sent To stays (optional — for legacy "Facility - note" rows)
+                                Preserve Note on affected stays (Came From Note / Sent To Note — optional, for legacy "Facility - note" rows)
                               </Text>
                               <TextInput
                                 style={s.input}
@@ -1321,7 +1425,7 @@ export function DestinationCleanupModal({
                         ) : (
                           <>
                             <Text style={s.sectionLabel}>
-                              Convert "{f.name}" (non-facility outcome/note) into an Exit Outcome + Destination Note across its {f.sentToCount} Sent To stay(s):
+                              Convert "{f.name}" (non-facility outcome/note) into an Exit Outcome + Sent To Note across its {f.sentToCount} Sent To stay(s):
                             </Text>
                             <View style={s.row}>
                               {EXIT_OUTCOMES.map(o => (
@@ -1337,7 +1441,7 @@ export function DestinationCleanupModal({
                               ))}
                             </View>
                             <View style={s.fieldBlock}>
-                              <Text style={s.sectionLabel}>Destination Note to Keep (optional)</Text>
+                              <Text style={s.sectionLabel}>Sent To Note to Keep (optional)</Text>
                               <TextInput
                                 style={s.input}
                                 value={convertNoteDraft}

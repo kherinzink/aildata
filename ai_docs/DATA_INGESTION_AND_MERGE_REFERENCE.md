@@ -329,8 +329,9 @@ Because `/analyze` only compares incoming rows against the **pre-existing D1 dat
    - In `ImportFileView.tsx`, `handleStartIngestion` returns immediately after processing the **first** selected non-empty sheet. (Does not affect single-sheet CSVs, but affects multi-tab `.xlsx`/`.ods` imports.)
 5. **Penpal Auto-Linking Requires Verified Email (Not Display Name):**
    - Plain volunteer names in a CSV `Penpal` column (e.g., `"Hollie"`) are intentionally stored unlinked (`penpal_user_id = NULL`) to prevent self-rename row-access hijacking. Auto-linking on import only triggers when the cell contains an active non-viewer user's **account email** (or an explicit `penpal_user_id` column). *(Confirm with the domain expert whether CSV exports should include volunteer emails or rely on the Legacy Linker workflow.)*
-6. **Case-Sensitive Exact Strings for `facilities`, `agencies`, and `charges`:**
-   - `"SteGen"` vs `"Stegen"` vs `"Ste. Genevieve"` create separate rows in `facilities` (same for `agencies` and `charges` deduplication). Confirm whether canonical normalization/aliasing is desired or exact spreadsheet spelling should be preserved.
+6. **Case-Sensitive Exact Strings for `agencies` and `charges` (Facilities Use Case-Insensitive Aliasing):**
+   - `facilities` now resolves case-insensitively across canonical `facilities` and `facility_aliases` (`migrations/0026` & `0027`), so spelling variants like `"SteGen"` / `"Stegen"` / `"Ste. Genevieve"` map to a single canonical facility once linked or merged in `DestinationCleanupModal`.
+   - `agencies` and `charges` deduplication still use case-sensitive exact strings (confirm whether canonical normalization/aliasing is desired for agencies or charges as well).
 7. **Duplicate Rows for the Same Person Inside One File:**
    - **Brand-new person appearing twice in `cleanRows`:** Intra-batch dedup merges `detainees`, `detentions`, and `charges`, but on an **existing-stay** intra-batch merge (`matchedBatchStay`), `legal_proceedings` / `habeas` from the second row are currently **not** merged into the first row's stay (whereas repeat stays in the same batch do insert `legal_proceedings`).
    - **Existing DB person appearing twice in one file:** Both rows enter `flaggedItems` independently and are diffed against the pre-commit DB snapshot rather than chaining row 1 into row 2.

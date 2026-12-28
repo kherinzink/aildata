@@ -116,6 +116,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'PENPAL_GROUP_MEMBER_ADDED',
       'PENPAL_GROUP_MEMBER_REMOVED',
       'FACILITY_CREATED',
+      'FACILITY_CAPACITY_UPDATED',
       'FACILITY_ALIAS_CREATED',
       'FACILITY_ALIAS_REMOVED',
       'FACILITY_MERGED',

@@ -1,8 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView } from 'react-native';
-import { DynamicRecord, EXIT_OUTCOMES, getDetainees, getDetaineeDetail, getPenpalVolunteers, getUnmappedDestinations, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
+import { DynamicRecord, EXIT_OUTCOMES, getDetainees, getDetaineeDetail, getPenpalVolunteers, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
-import { DestinationCleanupModal } from '../components/DestinationCleanupModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
@@ -147,22 +146,6 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
   const [penpalVolunteersLoaded, setPenpalVolunteersLoaded] = useState(false);
   const [penpalVolunteersLoading, setPenpalVolunteersLoading] = useState(false);
   const [confirmEndPenpalCell, setConfirmEndPenpalCell] = useState(false);
-  const [unmappedDestCount, setUnmappedDestCount] = useState(0);
-  const [destCleanupVisible, setDestCleanupVisible] = useState(false);
-
-  const loadUnmappedDestCount = async () => {
-    if (!isFullEditor) return;
-    try {
-      const res = await getUnmappedDestinations({ limit: 1, offset: 0 });
-      setUnmappedDestCount((res.totalDistinctUnmapped || 0) + (res.totalDistinctUnmappedOrigins || 0));
-    } catch {
-      // Non-fatal badge fetch
-    }
-  };
-
-  useEffect(() => {
-    loadUnmappedDestCount();
-  }, [isFullEditor, refreshKey]);
 
   const loadPenpalVolunteers = async (force = false) => {
     if (!(isFullEditor || isCoordinator)) return [];
@@ -745,16 +728,6 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           >
             <Text style={styles.refreshButtonText}>🔄 Refresh</Text>
           </TouchableOpacity>
-          {isFullEditor && unmappedDestCount > 0 && (
-            <TouchableOpacity
-              style={[styles.refreshButton, { backgroundColor: theme.warningBg, borderColor: theme.warningBorder }]}
-              onPress={() => setDestCleanupVisible(true)}
-            >
-              <Text style={[styles.refreshButtonText, { color: theme.warningText }]}>
-                🏷️ Unmapped Facilities ({unmappedDestCount})
-              </Text>
-            </TouchableOpacity>
-          )}
           <Text style={styles.rowCount}>
             Showing {startCount} - {endCount} of {sortedRows.length} (Total: {activeRows.length})
           </Text>
@@ -1183,18 +1156,6 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           setCellDatePickerVisible(false);
         }}
       />
-
-      {isFullEditor && (
-        <DestinationCleanupModal
-          visible={destCleanupVisible}
-          initialTab="unmapped"
-          onClose={() => setDestCleanupVisible(false)}
-          onChanged={async () => {
-            await loadUnmappedDestCount();
-            await loadNormalizedDetainees();
-          }}
-        />
-      )}
     </View>
   );
 }

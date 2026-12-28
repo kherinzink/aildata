@@ -5373,6 +5373,7 @@ export default {
             SELECT
               f.id,
               f.name,
+              f.max_capacity,
               COALESCE(cf.c, 0) AS cameFromCount,
               COALESCE(st.c, 0) AS sentToCount,
               COALESCE(al.aliases, '') AS aliases
@@ -5388,6 +5389,7 @@ export default {
         const facilities = (facilitiesRes.results || []).map((f: any) => ({
           id: Number(f.id),
           name: f.name,
+          maxCapacity: f.max_capacity != null ? Number(f.max_capacity) : null,
           cameFromCount: Number(f.cameFromCount || 0),
           sentToCount: Number(f.sentToCount || 0),
           aliases: f.aliases ? String(f.aliases).split('||').filter(Boolean) : [],
@@ -5421,6 +5423,32 @@ export default {
           { status: 200, headers: corsHeaders }
         );
       }
+
+      // Helper: strictly validate optional user-configured public Maximum Capacity for canonical facilities.
+      const parseFacilityMaxCapacity = (
+        raw: unknown
+      ): { ok: true; value: number | null } | { ok: false; error: string } => {
+        if (raw === null || raw === undefined) return { ok: true, value: null };
+        if (typeof raw === 'string') {
+          const trimmed = raw.trim();
+          if (!trimmed) return { ok: true, value: null };
+          if (!/^\d[\d,]*$/.test(trimmed)) {
+            return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+          }
+          const parsed = Number(trimmed.replace(/,/g, ''));
+          if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1_000_000) {
+            return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+          }
+          return { ok: true, value: parsed };
+        }
+        if (typeof raw === 'number') {
+          if (!Number.isSafeInteger(raw) || raw < 1 || raw > 1_000_000) {
+            return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+          }
+          return { ok: true, value: raw };
+        }
+        return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+      };
 
       // Helper: re-run deterministic destination classification across remaining unmapped stays.
       // Always uses the full `loadFacilityAliasMap` so longest-match & exact-match precedence is preserved.
@@ -5665,6 +5693,7 @@ export default {
         let facilityId: number | null = null;
         let facilityName: string | null = null;
         let createdNewFacility = false;
+        let createdFacilityMaxCapacity: number | null = null;
 
         if (mode === 'map_alias' || (mode === 'resolve' && hasTargetFacilityId)) {
           const targetFacilityId = Number(body?.targetFacilityId);
@@ -5689,6 +5718,15 @@ export default {
             return new Response(JSON.stringify({ error: 'Facility name cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
           }
 
+          let newFacilityMaxCapacity: number | null = null;
+          if (body?.maxCapacity !== undefined) {
+            const parsedCap = parseFacilityMaxCapacity(body.maxCapacity);
+            if (!parsedCap.ok) {
+              return new Response(JSON.stringify({ error: parsedCap.error }), { status: 400, headers: corsHeaders });
+            }
+            newFacilityMaxCapacity = parsedCap.value;
+          }
+
           const existingFac = await env.DB.prepare('SELECT id, name FROM facilities WHERE LOWER(TRIM(name)) = ? LIMIT 1')
             .bind(normalizeFacilityAliasKey(cleanedName))
             .first<{ id: number; name: string }>();
@@ -5696,10 +5734,13 @@ export default {
             facilityId = existingFac.id;
             facilityName = existingFac.name;
           } else {
-            const ins = await env.DB.prepare('INSERT INTO facilities (name) VALUES (?)').bind(cleanedName).run();
+            const ins = await env.DB.prepare('INSERT INTO facilities (name, max_capacity) VALUES (?, ?)')
+              .bind(cleanedName, newFacilityMaxCapacity)
+              .run();
             facilityId = Number((ins as any).meta?.last_row_id);
             facilityName = cleanedName;
             createdNewFacility = true;
+            createdFacilityMaxCapacity = newFacilityMaxCapacity;
           }
         }
 
@@ -5842,6 +5883,7 @@ export default {
             rawText,
             facilityId,
             facilityName,
+            ...(createdNewFacility && createdFacilityMaxCapacity !== null ? { maxCapacity: createdFacilityMaxCapacity } : {}),
             exitOutcome: exitOutcome || null,
             savedNote: finalNote,
             savedAlias: savedAliasNorm,
@@ -5859,6 +5901,7 @@ export default {
             mode,
             facilityId,
             facilityName,
+            ...(createdNewFacility && createdFacilityMaxCapacity !== null ? { maxCapacity: createdFacilityMaxCapacity } : {}),
             exitOutcome: exitOutcome || null,
             savedNote: finalNote,
             savedAlias: savedAliasNorm,
@@ -5895,8 +5938,12 @@ export default {
         }
 
         const [sourceFac, targetFac] = await Promise.all([
-          env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?').bind(sourceFacilityId).first<{ id: number; name: string }>(),
-          env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?').bind(targetFacilityId).first<{ id: number; name: string }>(),
+          env.DB.prepare('SELECT id, name, max_capacity FROM facilities WHERE id = ?')
+            .bind(sourceFacilityId)
+            .first<{ id: number; name: string; max_capacity: number | null }>(),
+          env.DB.prepare('SELECT id, name, max_capacity FROM facilities WHERE id = ?')
+            .bind(targetFacilityId)
+            .first<{ id: number; name: string; max_capacity: number | null }>(),
         ]);
         if (!sourceFac || !targetFac) {
           return new Response(JSON.stringify({ error: 'Source or target facility not found' }), { status: 404, headers: corsHeaders });
@@ -5982,10 +6029,17 @@ export default {
               ).bind(targetFac.id, exitOutcomeOverride, sourceFac.id)
             : env.DB.prepare('UPDATE detentions SET sent_to = ? WHERE sent_to = ?').bind(targetFac.id, sourceFac.id);
 
+        const carriedCapacity =
+          targetFac.max_capacity == null && sourceFac.max_capacity != null
+            ? Number(sourceFac.max_capacity)
+            : null;
         const mergeStmts: D1PreparedStatement[] = [
           updateCameFromStmt,
           updateSentToStmt,
           env.DB.prepare('UPDATE facility_aliases SET facility_id = ? WHERE facility_id = ?').bind(targetFac.id, sourceFac.id),
+          ...(carriedCapacity !== null
+            ? [env.DB.prepare('UPDATE facilities SET max_capacity = ? WHERE id = ?').bind(carriedCapacity, targetFac.id)]
+            : []),
           env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(sourceFac.id),
         ];
         if (savedAliasNorm) {
@@ -6021,8 +6075,11 @@ export default {
           {
             sourceFacilityId: sourceFac.id,
             sourceName: sourceFac.name,
+            sourceMaxCapacity: sourceFac.max_capacity ?? null,
             targetFacilityId: targetFac.id,
             targetName: targetFac.name,
+            targetMaxCapacity: targetFac.max_capacity ?? carriedCapacity ?? null,
+            carriedCapacity,
             extractedNote,
             exitOutcome: exitOutcomeOverride,
             savedAlias: savedAliasNorm,
@@ -6107,6 +6164,7 @@ export default {
               ).bind(exitOutcome, fac.id),
         ];
         if (!stillUsedByCameFrom) {
+          batchStmts.push(env.DB.prepare('DELETE FROM facility_aliases WHERE facility_id = ?').bind(fac.id));
           batchStmts.push(env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(fac.id));
         }
 
@@ -6326,6 +6384,72 @@ export default {
 
         return new Response(
           JSON.stringify({ success: true, facilityName: fac.name, alias: aliasNorm }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      // Canonical Facility metadata update (public Maximum Capacity — Analyst & Admin only)
+      if (path.startsWith('/api/facilities/') && (method === 'PATCH' || method === 'PUT')) {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Updating facility capacity requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const rawId = path.slice('/api/facilities/'.length).trim();
+        if (!/^\d+$/.test(rawId)) {
+          return new Response(JSON.stringify({ error: 'Valid numeric facility ID required' }), { status: 400, headers: corsHeaders });
+        }
+        const facilityId = Number(rawId);
+        if (!Number.isSafeInteger(facilityId) || facilityId <= 0) {
+          return new Response(JSON.stringify({ error: 'Valid numeric facility ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        if (!body || !Object.prototype.hasOwnProperty.call(body, 'maxCapacity')) {
+          return new Response(JSON.stringify({ error: 'maxCapacity field is required (integer or null)' }), { status: 400, headers: corsHeaders });
+        }
+
+        const parsedCap = parseFacilityMaxCapacity(body.maxCapacity);
+        if (!parsedCap.ok) {
+          return new Response(JSON.stringify({ error: parsedCap.error }), { status: 400, headers: corsHeaders });
+        }
+
+        const fac = await env.DB.prepare('SELECT id, name, max_capacity FROM facilities WHERE id = ?')
+          .bind(facilityId)
+          .first<{ id: number; name: string; max_capacity: number | null }>();
+        if (!fac) {
+          return new Response(JSON.stringify({ error: 'Canonical facility not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        const beforeCap = fac.max_capacity != null ? Number(fac.max_capacity) : null;
+        await env.DB.prepare('UPDATE facilities SET max_capacity = ? WHERE id = ?')
+          .bind(parsedCap.value, fac.id)
+          .run();
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'FACILITY_CAPACITY_UPDATED',
+          String(fac.id),
+          {
+            facilityName: fac.name,
+            before: beforeCap,
+            after: parsedCap.value,
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            facility: {
+              id: fac.id,
+              name: fac.name,
+              maxCapacity: parsedCap.value,
+            },
+          }),
           { status: 200, headers: corsHeaders }
         );
       }
@@ -6770,6 +6894,7 @@ export default {
             env.DB.prepare('DELETE FROM charges;'),
             env.DB.prepare('DELETE FROM detentions;'),
             env.DB.prepare('DELETE FROM detainees;'),
+            env.DB.prepare('DELETE FROM facility_aliases;'),
             env.DB.prepare('DELETE FROM facilities;'),
             env.DB.prepare('DELETE FROM agencies;'),
             env.DB.prepare('DELETE FROM aggregate_rollups;')
@@ -6789,6 +6914,7 @@ export default {
             env.DB.prepare('DELETE FROM charges;'),
             env.DB.prepare('DELETE FROM detentions;'),
             env.DB.prepare('DELETE FROM detainees;'),
+            env.DB.prepare('DELETE FROM facility_aliases;'),
             env.DB.prepare('DELETE FROM facilities;'),
             env.DB.prepare('DELETE FROM agencies;'),
             env.DB.prepare('DELETE FROM aggregate_rollups;')
@@ -6923,6 +7049,10 @@ export default {
               )
             `),
             env.DB.prepare(`
+              DELETE FROM facility_aliases
+              WHERE facility_id NOT IN (SELECT id FROM facilities)
+            `),
+            env.DB.prepare(`
               DELETE FROM agencies
               WHERE id NOT IN (SELECT DISTINCT delivering_agency FROM detentions WHERE delivering_agency IS NOT NULL)
             `)
@@ -7007,6 +7137,10 @@ export default {
               )
             `),
             env.DB.prepare(`
+              DELETE FROM facility_aliases
+              WHERE facility_id NOT IN (SELECT id FROM facilities)
+            `),
+            env.DB.prepare(`
               DELETE FROM agencies
               WHERE id NOT IN (SELECT DISTINCT delivering_agency FROM detentions WHERE delivering_agency IS NOT NULL)
             `)
@@ -7057,6 +7191,10 @@ export default {
                 UNION
                 SELECT sent_to FROM detentions WHERE sent_to IS NOT NULL
               )
+            `),
+            env.DB.prepare(`
+              DELETE FROM facility_aliases
+              WHERE facility_id NOT IN (SELECT id FROM facilities)
             `),
             env.DB.prepare(`
               DELETE FROM agencies
