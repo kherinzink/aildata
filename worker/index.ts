@@ -8,6 +8,7 @@ import {
   matchActivePenpalByName,
 } from './src/deduplicator';
 import { recordAuditLog } from './src/auditLogger';
+import { PENPAL_GROUP_COLORS, isValidGroupColor, isGroupEligibleRole, sanitizeGroupName, coordinatorDetaineeScopeSql, coordinatorCanAccessDetainee, coordinatorCanAssignUser, COORD_GROUP_MEMBERS_SQL } from './src/penpalGroups';
 import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
 import {
   getAnalyticsFilterOptions,
@@ -254,8 +255,9 @@ function canManagePenpals(role: string): boolean {
   return role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
 }
 
+// Penpal coordinators are scoped to their group(s) and therefore have no access to cross-cohort analytics.
 function canAccessAnalytics(role: string): boolean {
-  return role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+  return role === 'admin' || role === 'analyst';
 }
 
 const PENPAL_COORDINATOR_EDITABLE_FIELDS = new Set(['penpal', 'penpal_user_id', 'loc_note']);
@@ -1832,6 +1834,25 @@ export default {
 
         await env.DB.prepare('UPDATE user SET role = ?, updatedAt = ? WHERE id = ?').bind(newRole, Date.now(), userId).run();
         await revokeAllUserSessions(env.DB, userId);
+        // Enforce penpal group eligibility & 1-group-max invariant for `penpal`
+        let removedFromGroupIds: number[] = [];
+        if (!isGroupEligibleRole(newRole)) {
+          const existingGroups = await env.DB.prepare('SELECT group_id FROM penpal_group_members WHERE user_id = ?').bind(userId).all<{ group_id: number }>();
+          removedFromGroupIds = (existingGroups.results || []).map((r) => Number(r.group_id));
+          if (removedFromGroupIds.length > 0) {
+            await env.DB.prepare('DELETE FROM penpal_group_members WHERE user_id = ?').bind(userId).run();
+          }
+        } else if (newRole === 'penpal') {
+          const existingGroups = await env.DB.prepare(
+            'SELECT group_id FROM penpal_group_members WHERE user_id = ? ORDER BY added_at DESC, group_id DESC'
+          ).bind(userId).all<{ group_id: number }>();
+          const allIds = (existingGroups.results || []).map((r) => Number(r.group_id));
+          if (allIds.length > 1) {
+            const keepId = allIds[0];
+            removedFromGroupIds = allIds.slice(1);
+            await env.DB.prepare('DELETE FROM penpal_group_members WHERE user_id = ? AND group_id != ?').bind(userId, keepId).run();
+          }
+        }
         // Viewers cannot participate as penpals, so auto-end any active penpal matches when moving a user to `viewer`
         const autoEndedMatches =
           newRole === 'viewer'
@@ -1848,7 +1869,8 @@ export default {
             after: newRole,
             previousRole: targetUser.role,
             newRole,
-            ...(autoEndedMatches > 0 ? { autoEndedMatches } : {})
+            ...(autoEndedMatches > 0 ? { autoEndedMatches } : {}),
+            ...(removedFromGroupIds.length > 0 ? { removedFromGroupIds } : {})
           },
           request
         );
@@ -2102,12 +2124,12 @@ export default {
         return new Response(JSON.stringify(results), { status: 200, headers: corsHeaders });
       }
 
-      // 7b. Imported File / Batch Staging Breakdown (Viewer+ — blocked for penpal)
+      // 7b. Imported File / Batch Staging Breakdown (Viewer / Analyst / Admin — blocked for penpal & penpal_coordinator)
       // Only returns batches currently present in dynamic_records staging, ordered newest-first,
       // including per-run breakdown so legacy multi-upload categories can be inspected or deleted per run.
       if (path === '/api/records/categories' && method === 'GET') {
-        if (authUser.role === 'penpal') {
-          return new Response(JSON.stringify({ error: 'Forbidden: Penpal accounts cannot access dataset categories' }), { status: 403, headers: corsHeaders });
+        if (authUser.role === 'penpal' || authUser.role === 'penpal_coordinator') {
+          return new Response(JSON.stringify({ error: 'Forbidden: This role cannot access dataset categories' }), { status: 403, headers: corsHeaders });
         }
         const summaryQuery = `
           SELECT 
@@ -2383,6 +2405,12 @@ export default {
           }
         }
 
+        // Penpal coordinators are scoped to detainees actively matched to members of their group(s).
+        if (authUser.role === 'penpal_coordinator' && !scopeToMyMatches) {
+          whereParts.push(coordinatorDetaineeScopeSql('d.id'));
+          whereParams.push(authUser.id);
+        }
+
         // Custody status filter (supported both for full roster and My Penpals)
         if (custodyFilter === 'active') {
           whereParts.push(`(dt.id IS NOT NULL AND ${ACTIVE_CUSTODY_DETENTION_SQL})`);
@@ -2496,12 +2524,14 @@ export default {
         }
 
         let linkedCorrId: number | null = null;
-        if (canManagePenpals(authUser.role)) {
+        const isStaffNoteWriter = authUser.role === 'admin' || authUser.role === 'analyst';
+        const isCoordInGroupScope = authUser.role === 'penpal_coordinator' && (await coordinatorCanAccessDetainee(env.DB, authUser.id, detaineeId));
+        if (isStaffNoteWriter || isCoordInGroupScope) {
           const activeCorr = await env.DB.prepare(
             'SELECT id FROM correspondence WHERE detainee_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
           ).bind(detaineeId).first<{ id: number }>();
           linkedCorrId = activeCorr?.id ?? null;
-        } else if (authUser.role === 'penpal') {
+        } else if (authUser.role === 'penpal' || authUser.role === 'penpal_coordinator') {
           const activeMatch = await env.DB.prepare(
             'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
           ).bind(detaineeId, authUser.id).first<{ id: number }>();
@@ -2592,7 +2622,8 @@ export default {
           return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
         }
 
-        if (authUser.role === 'penpal') {
+        const isCoordChangeInScope = authUser.role === 'penpal_coordinator' && (await coordinatorCanAccessDetainee(env.DB, authUser.id, detaineeId));
+        if (authUser.role === 'penpal' || (authUser.role === 'penpal_coordinator' && !isCoordChangeInScope)) {
           const activeMatch = await env.DB.prepare(
             'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
           ).bind(detaineeId, authUser.id).first<{ id: number }>();
@@ -3177,7 +3208,8 @@ export default {
           return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
         }
 
-        if (authUser.role === 'penpal') {
+        const isCoordSupportInScope = authUser.role === 'penpal_coordinator' && (await coordinatorCanAccessDetainee(env.DB, authUser.id, detaineeId));
+        if (authUser.role === 'penpal' || (authUser.role === 'penpal_coordinator' && !isCoordSupportInScope)) {
           const activeMatch = await env.DB.prepare(
             'SELECT id FROM correspondence WHERE detainee_id = ? AND penpal_user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY id DESC LIMIT 1'
           ).bind(detaineeId, authUser.id).first<{ id: number }>();
@@ -3360,6 +3392,9 @@ export default {
         if (mineOnly) {
           whereParts.push('r.submitted_by_user_id = ?');
           whereParams.push(authUser.id);
+        } else if (authUser.role === 'penpal_coordinator') {
+          whereParts.push(coordinatorDetaineeScopeSql('r.detainee_id'));
+          whereParams.push(authUser.id);
         }
         if (['Commissary', 'IC Solutions', 'Goldpass', 'Other'].includes(productTypeParam)) {
           whereParts.push('r.product_type = ?');
@@ -3516,12 +3551,24 @@ export default {
            WHERE detainee_id = ? AND penpal_user_id = ?`
         ).bind(detaineeId, authUser.id).first<{ has_active: number | null; match_count: number; latest_ended_at: string | null }>();
 
-        if (authUser.role === 'penpal' && (!matchRow || Number(matchRow.match_count || 0) === 0)) {
-          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
-        }
+        const hasPersonalMatch = Number(matchRow?.match_count || 0) > 0;
         const hasActivePenpalMatch = Number(matchRow?.has_active || 0) === 1;
         const latestFormerEndedAt = !hasActivePenpalMatch ? (matchRow?.latest_ended_at || null) : null;
-        const isFormerPenpalOnly = authUser.role === 'penpal' && !hasActivePenpalMatch;
+
+        let inCoordinatorScope = false;
+        if (authUser.role === 'penpal_coordinator') {
+          inCoordinatorScope = await coordinatorCanAccessDetainee(env.DB, authUser.id, detaineeId);
+          if (!inCoordinatorScope && !hasPersonalMatch) {
+            return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+          }
+        } else if (authUser.role === 'penpal' && !hasPersonalMatch) {
+          return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        // Coordinators viewing their own personal match outside group oversight (e.g. a former match in My Penpals)
+        // receive the same penpal-level redaction & temporal isolation.
+        const isPenpalScopedDetail = authUser.role === 'penpal' || (authUser.role === 'penpal_coordinator' && !inCoordinatorScope);
+        const isFormerPenpalOnly = isPenpalScopedDetail && !hasActivePenpalMatch;
 
         const detainee = await env.DB.prepare(
           'SELECT * FROM detainees WHERE id = ?'
@@ -3623,7 +3670,7 @@ export default {
           ...rest
         }: any) => rest;
 
-        if (authUser.role === 'penpal') {
+        if (isPenpalScopedDetail) {
           correspondence = rawCorrespondence
             .filter((c: any) => {
               if (c.penpal_user_id === authUser.id) return true;
@@ -3685,9 +3732,14 @@ export default {
           correspondenceNotes = rawCorrespondenceNotes.map(({ author_role: _role, ...n }: any) => n);
         }
 
+        const canEditCorrespondence =
+          authUser.role === 'admin' ||
+          authUser.role === 'analyst' ||
+          (authUser.role === 'penpal_coordinator' && inCoordinatorScope);
+
         const canAddCorrespondenceNote = authUser.role === 'viewer'
           ? false
-          : canManagePenpals(authUser.role) || hasActivePenpalMatch;
+          : canEditCorrespondence || hasActivePenpalMatch;
 
         const derivedJacketNumber =
           (detentions as any[]).find((s) => s?.jacket_number && String(s.jacket_number).trim() !== '')?.jacket_number ?? null;
@@ -3700,6 +3752,7 @@ export default {
           correspondence,
           correspondenceNotes,
           canAddCorrespondenceNote,
+          canEditCorrespondence,
           hasActivePenpalMatch
         }), { status: 200, headers: corsHeaders });
       }
@@ -3717,6 +3770,9 @@ export default {
 
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
         if (authUser.role === 'penpal_coordinator') {
+          if (!(await coordinatorCanAccessDetainee(env.DB, authUser.id, detaineeId))) {
+            return new Response(JSON.stringify({ error: 'Detainee not found' }), { status: 404, headers: corsHeaders });
+          }
           const submittedKeys = Object.keys(body || {}).filter(k => body[k] !== undefined);
           const forbiddenKeys = submittedKeys.filter(k => !PENPAL_COORDINATOR_EDITABLE_FIELDS.has(k));
           if (forbiddenKeys.length > 0) {
@@ -3726,6 +3782,22 @@ export default {
               }),
               { status: 403, headers: corsHeaders }
             );
+          }
+          const requestedPenpalUserId = body?.penpal_user_id !== undefined && body?.penpal_user_id !== null ? String(body.penpal_user_id).trim() : '';
+          if (requestedPenpalUserId && !(await coordinatorCanAssignUser(env.DB, authUser.id, requestedPenpalUserId))) {
+            return new Response(JSON.stringify({ error: 'Forbidden: Penpal coordinators can only assign penpals who are members of their own group(s)' }), { status: 403, headers: corsHeaders });
+          }
+          // Block free-text (unlinked) penpal assignment by coordinators; clearing/ending a match (null/empty) remains allowed
+          if (body?.penpal !== undefined) {
+            const normalizedIncomingPenpal = normalizePenpal(body.penpal) ?? null;
+            if (normalizedIncomingPenpal !== null && !requestedPenpalUserId) {
+              return new Response(
+                JSON.stringify({
+                  error: 'Forbidden: Penpal coordinators can only assign registered penpal accounts in their own group(s) (free-text names require analyst or admin permissions)'
+                }),
+                { status: 403, headers: corsHeaders }
+              );
+            }
           }
         }
         const statements: D1PreparedStatement[] = [];
@@ -4503,7 +4575,7 @@ export default {
       // 10a. Advanced Analytics: Filter Options (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/options' && method === 'GET') {
         if (!canAccessAnalytics(authUser.role)) {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const options = await getAnalyticsFilterOptions(env.DB);
         return new Response(JSON.stringify(options), { status: 200, headers: corsHeaders });
@@ -4512,7 +4584,7 @@ export default {
       // 10a2. Advanced Analytics: Cohort Summary, Pivot, LOS, Facility Flows, Legal & Charges (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/summary' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -4526,7 +4598,7 @@ export default {
       // 10a3. Advanced Analytics: Paginated Cohort Drill-Down (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/drilldown' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -4547,7 +4619,7 @@ export default {
       // 10a4. Advanced Analytics: Historical Census & Net-Flow Time Series (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/timeseries' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -4565,7 +4637,7 @@ export default {
       // 10a5. Advanced Analytics: Period-over-Period Comparison (Penpal Coordinator, Analyst & Admin)
       if (path === '/api/analytics/compare' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
-          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+          return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
         const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
@@ -4580,6 +4652,197 @@ export default {
       // Penpal Coordination Endpoints (penpal_coordinator | analyst | admin)
       // ======================================================================
 
+      // ======================================================================
+      // Penpal Groups (color-themed groups linking penpals and penpal coordinators)
+      // - Read: any non-viewer (admin/analyst: all groups; coordinator/penpal: only groups they belong to; penpals never see the member list)
+      // - Manage (create / edit / delete / assign members): admin | analyst — all mutations audited
+      // ======================================================================
+      if (path === '/api/penpal-groups' || path.startsWith('/api/penpal-groups/')) {
+        if (authUser.role === 'viewer') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Viewers cannot access penpal groups' }), { status: 403, headers: corsHeaders });
+        }
+        const isGroupManager = authUser.role === 'admin' || authUser.role === 'analyst';
+        const groupRoute = path.match(/^\/api\/penpal-groups(?:\/(\d+)(?:\/(members)(?:\/([^/]+))?)?)?\/?$/);
+        if (!groupRoute) {
+          return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: corsHeaders });
+        }
+        const groupIdParam = groupRoute[1] ? Number(groupRoute[1]) : null;
+        const isMembersRoute = groupRoute[2] === 'members';
+        let memberIdParam: string | null = null;
+        if (groupRoute[3]) {
+          try {
+            memberIdParam = decodeURIComponent(groupRoute[3]);
+          } catch {
+            return new Response(JSON.stringify({ error: 'Invalid member ID encoding' }), { status: 400, headers: corsHeaders });
+          }
+        }
+
+        if (path.replace(/\/$/, '') === '/api/penpal-groups' && method === 'GET') {
+          const groupsRes = isGroupManager
+            ? await env.DB.prepare('SELECT id, name, color, created_at FROM penpal_groups ORDER BY LOWER(name) ASC').all<any>()
+            : await env.DB.prepare(
+                `SELECT g.id, g.name, g.color, g.created_at FROM penpal_groups g
+                 WHERE g.id IN (SELECT group_id FROM penpal_group_members WHERE user_id = ?)
+                 ORDER BY LOWER(g.name) ASC`
+              ).bind(authUser.id).all<any>();
+          const groupRows = groupsRes.results || [];
+          const ids = groupRows.map((g: any) => g.id);
+          // Penpals only see their own group's name and color — skip member query completely (no roster or headcount disclosure)
+          let memberRows: any[] = [];
+          if (ids.length > 0 && authUser.role !== 'penpal') {
+            const placeholders = ids.map(() => '?').join(',');
+            const memRes = await env.DB.prepare(
+              `SELECT gm.group_id, u.id AS user_id, u.name, u.email, u.role, COALESCE(u.status, 'active') AS status
+               FROM penpal_group_members gm JOIN user u ON u.id = gm.user_id
+               WHERE gm.group_id IN (${placeholders})
+               ORDER BY CASE WHEN u.role = 'penpal_coordinator' THEN 0 ELSE 1 END, LOWER(COALESCE(u.name, u.email)) ASC`
+            ).bind(...ids).all<any>();
+            memberRows = memRes.results || [];
+          }
+          const groups = groupRows.map((g: any) => {
+            if (authUser.role === 'penpal') {
+              return {
+                id: g.id,
+                name: g.name,
+                color: g.color,
+                createdAt: g.created_at,
+                memberCount: 0,
+                members: []
+              };
+            }
+            const members = memberRows.filter((m) => m.group_id === g.id);
+            return {
+              id: g.id,
+              name: g.name,
+              color: g.color,
+              createdAt: g.created_at,
+              memberCount: members.length,
+              members: members.map((m) => ({ userId: m.user_id, name: m.name || m.email, email: m.email, role: m.role, status: m.status }))
+            };
+          });
+          return new Response(JSON.stringify({ groups, colors: PENPAL_GROUP_COLORS, canManage: isGroupManager }), { status: 200, headers: corsHeaders });
+        }
+
+        if (!isGroupManager) {
+          return new Response(JSON.stringify({ error: 'Forbidden: Managing penpal groups requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
+        }
+
+        // Create group
+        if (groupIdParam === null && method === 'POST') {
+          const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+          const name = sanitizeGroupName(body?.name);
+          if (name.error) return new Response(JSON.stringify({ error: name.error }), { status: 400, headers: corsHeaders });
+          const color = body?.color ?? 'blue';
+          if (!isValidGroupColor(color)) {
+            return new Response(JSON.stringify({ error: `Invalid color. Must be one of: ${PENPAL_GROUP_COLORS.join(', ')}` }), { status: 400, headers: corsHeaders });
+          }
+          let newId: number;
+          try {
+            const ins = await env.DB.prepare('INSERT INTO penpal_groups (name, color, created_by_user_id) VALUES (?, ?, ?)').bind(name.value, color, authUser.id).run();
+            newId = Number((ins as any).meta?.last_row_id);
+          } catch (err: any) {
+            if (String(err?.message || '').toUpperCase().includes('UNIQUE')) {
+              return new Response(JSON.stringify({ error: 'A group with that name already exists' }), { status: 409, headers: corsHeaders });
+            }
+            throw err;
+          }
+          await recordAuditLog(env.DB, authUser, 'PENPAL_GROUP_CREATED', String(newId), { name: name.value, color }, request);
+          return new Response(JSON.stringify({ success: true, group: { id: newId, name: name.value, color } }), { status: 201, headers: corsHeaders });
+        }
+
+        if (groupIdParam === null) {
+          return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405, headers: corsHeaders });
+        }
+
+        const group = await env.DB.prepare('SELECT id, name, color FROM penpal_groups WHERE id = ?').bind(groupIdParam).first<{ id: number; name: string; color: string }>();
+        if (!group) return new Response(JSON.stringify({ error: 'Group not found' }), { status: 404, headers: corsHeaders });
+
+        // Edit group (name / color)
+        if (!isMembersRoute && (method === 'PATCH' || method === 'PUT')) {
+          const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+          let nextName = group.name;
+          let nextColor = group.color;
+          if (body?.name !== undefined) {
+            const name = sanitizeGroupName(body.name);
+            if (name.error) return new Response(JSON.stringify({ error: name.error }), { status: 400, headers: corsHeaders });
+            nextName = name.value!;
+          }
+          if (body?.color !== undefined) {
+            if (!isValidGroupColor(body.color)) {
+              return new Response(JSON.stringify({ error: `Invalid color. Must be one of: ${PENPAL_GROUP_COLORS.join(', ')}` }), { status: 400, headers: corsHeaders });
+            }
+            nextColor = body.color;
+          }
+          try {
+            await env.DB.prepare('UPDATE penpal_groups SET name = ?, color = ? WHERE id = ?').bind(nextName, nextColor, group.id).run();
+          } catch (err: any) {
+            if (String(err?.message || '').toUpperCase().includes('UNIQUE')) {
+              return new Response(JSON.stringify({ error: 'A group with that name already exists' }), { status: 409, headers: corsHeaders });
+            }
+            throw err;
+          }
+          await recordAuditLog(env.DB, authUser, 'PENPAL_GROUP_UPDATED', String(group.id), { before: { name: group.name, color: group.color }, after: { name: nextName, color: nextColor } }, request);
+          return new Response(JSON.stringify({ success: true, group: { id: group.id, name: nextName, color: nextColor } }), { status: 200, headers: corsHeaders });
+        }
+
+        // Delete group atomically (memberships removed; matches and notes are untouched)
+        if (!isMembersRoute && method === 'DELETE') {
+          const countRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM penpal_group_members WHERE group_id = ?').bind(group.id).first<{ c: number }>();
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM penpal_group_members WHERE group_id = ?').bind(group.id),
+            env.DB.prepare('DELETE FROM penpal_groups WHERE id = ?').bind(group.id),
+          ]);
+          await recordAuditLog(env.DB, authUser, 'PENPAL_GROUP_DELETED', String(group.id), { name: group.name, color: group.color, removedMembers: Number(countRow?.c || 0) }, request);
+          return new Response(JSON.stringify({ success: true }), { status: 200, headers: corsHeaders });
+        }
+
+        // Add member atomically (a penpal moves out of any previous group; coordinators may be in several)
+        if (isMembersRoute && memberIdParam === null && method === 'POST') {
+          const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+          const userId = typeof body?.userId === 'string' ? body.userId.trim() : '';
+          if (!userId) return new Response(JSON.stringify({ error: 'userId is required' }), { status: 400, headers: corsHeaders });
+          const target = await env.DB.prepare("SELECT id, name, email, role, COALESCE(status, 'active') AS status FROM user WHERE id = ?").bind(userId).first<{ id: string; name: string | null; email: string; role: string; status: string }>();
+          if (!target) return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders });
+          if (!isGroupEligibleRole(target.role)) {
+            return new Response(JSON.stringify({ error: 'Only penpal and penpal_coordinator accounts can belong to a group' }), { status: 400, headers: corsHeaders });
+          }
+          if (target.status !== 'active') {
+            return new Response(JSON.stringify({ error: 'Cannot add a suspended user to a group' }), { status: 400, headers: corsHeaders });
+          }
+          let movedFrom: number[] = [];
+          const batchStmts: D1PreparedStatement[] = [];
+          if (target.role === 'penpal') {
+            const prev = await env.DB.prepare('SELECT group_id FROM penpal_group_members WHERE user_id = ? AND group_id != ?').bind(userId, group.id).all<{ group_id: number }>();
+            movedFrom = (prev.results || []).map((r) => Number(r.group_id));
+            if (movedFrom.length > 0) {
+              batchStmts.push(env.DB.prepare('DELETE FROM penpal_group_members WHERE user_id = ? AND group_id != ?').bind(userId, group.id));
+            }
+          }
+          batchStmts.push(env.DB.prepare('INSERT OR IGNORE INTO penpal_group_members (group_id, user_id, added_by_user_id) VALUES (?, ?, ?)').bind(group.id, userId, authUser.id));
+          await env.DB.batch(batchStmts);
+          await recordAuditLog(env.DB, authUser, 'PENPAL_GROUP_MEMBER_ADDED', String(group.id), { groupName: group.name, userId, userEmail: target.email, userRole: target.role, ...(movedFrom.length > 0 ? { movedFromGroupIds: movedFrom } : {}) }, request);
+          return new Response(JSON.stringify({ success: true, movedFromGroupIds: movedFrom }), { status: 200, headers: corsHeaders });
+        }
+
+        // Remove member
+        if (isMembersRoute && memberIdParam !== null && method === 'DELETE') {
+          const target = await env.DB.prepare('SELECT email, role FROM user WHERE id = ?').bind(memberIdParam).first<{ email: string; role: string }>();
+          const res = await env.DB.prepare('DELETE FROM penpal_group_members WHERE group_id = ? AND user_id = ?').bind(group.id, memberIdParam).run();
+          if (!Number((res as any).meta?.changes || 0)) {
+            return new Response(JSON.stringify({ error: 'Member not found in group' }), { status: 404, headers: corsHeaders });
+          }
+          await recordAuditLog(env.DB, authUser, 'PENPAL_GROUP_MEMBER_REMOVED', String(group.id), {
+            groupName: group.name,
+            userId: memberIdParam,
+            ...(target?.email ? { userEmail: target.email } : {}),
+            ...(target?.role ? { userRole: target.role } : {}),
+          }, request);
+          return new Response(JSON.stringify({ success: true }), { status: 200, headers: corsHeaders });
+        }
+
+        return new Response(JSON.stringify({ error: 'Method not allowed' }), { status: 405, headers: corsHeaders });
+      }
+
       // 10a6. Penpal Volunteers Directory, Legacy Unlinked Names & Summary Counts
       if (path === '/api/penpals/volunteers' && method === 'GET') {
         if (!canManagePenpals(authUser.role)) {
@@ -4588,63 +4851,83 @@ export default {
 
         const today = new Date().toISOString().split('T')[0];
 
-        const volunteersRes = await env.DB.prepare(`
+        const isScopedCoordinator = authUser.role === 'penpal_coordinator';
+        const coordScopeUserSql = isScopedCoordinator ? `AND u.id IN ${COORD_GROUP_MEMBERS_SQL}` : '';
+        const groupIdsSubquery = isScopedCoordinator
+          ? `(SELECT GROUP_CONCAT(gm.group_id) FROM penpal_group_members gm WHERE gm.user_id = u.id AND gm.group_id IN (SELECT gm1.group_id FROM penpal_group_members gm1 WHERE gm1.user_id = ?)) as groupIds`
+          : `(SELECT GROUP_CONCAT(gm.group_id) FROM penpal_group_members gm WHERE gm.user_id = u.id) as groupIds`;
+        const volunteersStmt = env.DB.prepare(`
           SELECT
             u.id,
             u.name,
             u.email,
             u.role,
             u.createdAt,
+            ${groupIdsSubquery},
             (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id AND COALESCE(cp.is_active, 1) = 1) as activeMatches,
             (SELECT COUNT(DISTINCT cp.detainee_id) FROM correspondence cp WHERE cp.penpal_user_id = u.id) as totalMatches
           FROM user u
           WHERE COALESCE(u.status, 'active') = 'active'
             AND u.role != 'viewer'
+            ${coordScopeUserSql}
           ORDER BY CASE WHEN u.role = 'penpal' THEN 0 ELSE 1 END ASC, LOWER(COALESCE(u.name, u.email)) ASC;
-        `).all();
+        `).bind(...(isScopedCoordinator ? [authUser.id, authUser.id] : []));
 
-        const unlinkedRes = await env.DB.prepare(`
-          SELECT
-            TRIM(cp.penpal) as penpalName,
-            SUM(CASE WHEN COALESCE(cp.is_active, 1) = 1 THEN 1 ELSE 0 END) as activeCount,
-            COUNT(*) as totalCount
-          FROM correspondence cp
-          WHERE cp.penpal_user_id IS NULL AND ${VALID_PENPAL_NAME_SQL}
-          GROUP BY LOWER(TRIM(cp.penpal))
-          ORDER BY activeCount DESC, totalCount DESC, penpalName ASC;
-        `).all();
+        // Run independent directory/KPI queries in parallel; scoped coordinators skip global legacy & duplicate custody scans.
+        const [volunteersRes, unlinkedRes, inCustodyTotalRow, inCustodyWithPenpalRow, unlinkedActiveRow] = await Promise.all([
+          volunteersStmt.all(),
+          isScopedCoordinator
+            ? Promise.resolve({ results: [] as any[] })
+            : env.DB.prepare(`
+                SELECT
+                  TRIM(cp.penpal) as penpalName,
+                  SUM(CASE WHEN COALESCE(cp.is_active, 1) = 1 THEN 1 ELSE 0 END) as activeCount,
+                  COUNT(*) as totalCount
+                FROM correspondence cp
+                WHERE cp.penpal_user_id IS NULL AND ${VALID_PENPAL_NAME_SQL}
+                GROUP BY LOWER(TRIM(cp.penpal))
+                ORDER BY activeCount DESC, totalCount DESC, penpalName ASC;
+              `).all(),
+          isScopedCoordinator
+            ? Promise.resolve(null)
+            : env.DB.prepare(`
+                SELECT COUNT(DISTINCT dt.detainee_id) as c
+                FROM detentions dt
+                WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
+              `).bind(today, today).first<{ c: number }>(),
+          env.DB.prepare(`
+            SELECT COUNT(DISTINCT dt.detainee_id) as c
+            FROM detentions dt
+            WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
+              AND EXISTS (
+                SELECT 1 FROM correspondence cp
+                WHERE cp.detainee_id = dt.detainee_id
+                  AND COALESCE(cp.is_active, 1) = 1
+                  AND ${VALID_PENPAL_NAME_SQL}
+              )
+              ${isScopedCoordinator ? `AND ${coordinatorDetaineeScopeSql('dt.detainee_id')}` : ''}
+          `).bind(today, today, ...(isScopedCoordinator ? [authUser.id] : [])).first<{ c: number }>(),
+          isScopedCoordinator
+            ? Promise.resolve(null)
+            : env.DB.prepare(`
+                SELECT COUNT(*) as c
+                FROM correspondence cp
+                WHERE cp.penpal_user_id IS NULL
+                  AND COALESCE(cp.is_active, 1) = 1
+                  AND ${VALID_PENPAL_NAME_SQL}
+              `).first<{ c: number }>(),
+        ]);
 
-        const inCustodyTotal = (await env.DB.prepare(`
-          SELECT COUNT(DISTINCT dt.detainee_id) as c
-          FROM detentions dt
-          WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
-        `).bind(today, today).first<{ c: number }>())?.c ?? 0;
-
-        const inCustodyWithPenpal = (await env.DB.prepare(`
-          SELECT COUNT(DISTINCT dt.detainee_id) as c
-          FROM detentions dt
-          WHERE ${ACTIVE_CUSTODY_DETENTION_SQL}
-            AND EXISTS (
-              SELECT 1 FROM correspondence cp
-              WHERE cp.detainee_id = dt.detainee_id
-                AND COALESCE(cp.is_active, 1) = 1
-                AND ${VALID_PENPAL_NAME_SQL}
-            )
-        `).bind(today, today).first<{ c: number }>())?.c ?? 0;
-
-        const unlinkedActiveCount = (await env.DB.prepare(`
-          SELECT COUNT(*) as c
-          FROM correspondence cp
-          WHERE cp.penpal_user_id IS NULL
-            AND COALESCE(cp.is_active, 1) = 1
-            AND ${VALID_PENPAL_NAME_SQL}
-        `).first<{ c: number }>())?.c ?? 0;
+        const inCustodyWithPenpal = inCustodyWithPenpalRow?.c ?? 0;
+        const inCustodyTotal = isScopedCoordinator ? inCustodyWithPenpal : (inCustodyTotalRow?.c ?? 0);
+        const unlinkedActiveCount = unlinkedActiveRow?.c ?? 0;
 
         const volunteers = (volunteersRes.results || []).map((v: any) => ({
           id: v.id,
           name: v.name || v.email,
           email: v.email,
           role: v.role || 'viewer',
+          groupIds: v.groupIds ? String(v.groupIds).split(',').map((g: string) => Number(g)).filter((g: number) => Number.isFinite(g)) : [],
           activeMatches: Number(v.activeMatches || 0),
           totalMatches: Number(v.totalMatches || 0),
           createdAt: v.createdAt ? new Date(Number(v.createdAt)).toISOString() : null
@@ -4673,8 +4956,8 @@ export default {
 
       // 10a7. Batch-Link Legacy Free-Text Penpal Name to a Registered Penpal User Account
       if (path === '/api/penpals/link-legacy' && method === 'POST') {
-        if (!canManagePenpals(authUser.role)) {
-          return new Response(JSON.stringify({ error: 'Forbidden: Penpal coordination requires penpal_coordinator, analyst, or admin permissions' }), { status: 403, headers: corsHeaders });
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Linking legacy penpal names requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
 
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
@@ -4737,7 +5020,10 @@ export default {
         }
 
         const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
-        const scope = typeof body?.scope === 'string' ? body.scope.trim() : 'active_matches';
+        const isScopedCoordinator = authUser.role === 'penpal_coordinator';
+        let scope = typeof body?.scope === 'string' ? body.scope.trim() : 'active_matches';
+        // Scoped coordinators can only export matches within their own group(s)
+        if (isScopedCoordinator && scope !== 'all_matches') scope = 'active_matches';
         const penpalUserId = typeof body?.penpalUserId === 'string' ? body.penpalUserId.trim() : '';
         const today = new Date().toISOString().split('T')[0];
 
@@ -4763,6 +5049,10 @@ export default {
         if (penpalUserId) {
           whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
           params.push(penpalUserId);
+        }
+        if (isScopedCoordinator) {
+          whereParts.push(coordinatorDetaineeScopeSql('d.id'));
+          params.push(authUser.id);
         }
 
         const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';

@@ -17,7 +17,9 @@ import {
   getAuthUser,
   getDetaineeDetail,
   getDetainees,
+  getPenpalGroups,
   getPenpalVolunteers,
+  PenpalGroup,
   getSupportReports,
   linkLegacyPenpal,
   PenpalDirectoryResponse,
@@ -32,6 +34,8 @@ import {
   DetaineeDetailModal,
   DetaineeDetailRecord,
 } from '../components/DetaineeDetailModal';
+import { PenpalGroupBadge } from '../components/PenpalGroupBadge';
+import { PenpalGroupsPanel } from '../components/PenpalGroupsPanel';
 import { PenpalVolunteerPicker, VolunteerSortMode } from '../components/PenpalVolunteerPicker';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
@@ -40,7 +44,7 @@ interface PenpalCoordinatorViewProps {
   onDataChanged?: () => void;
 }
 
-type CoordinatorSubTab = 'roster' | 'volunteers' | 'legacy' | 'support' | 'export';
+type CoordinatorSubTab = 'roster' | 'groups' | 'volunteers' | 'legacy' | 'support' | 'export';
 type RosterPreset = 'unassigned_active' | 'assigned_active' | 'unlinked_active' | 'all_active' | 'all';
 type ExportScope = 'active_matches' | 'unassigned_in_custody' | 'all_in_custody' | 'all_matches';
 
@@ -73,13 +77,17 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const { theme } = useTheme();
   const styles = useThemedStyles(baseStyles);
   const [subTab, setSubTab] = useState<CoordinatorSubTab>('roster');
+  const [groupList, setGroupList] = useState<PenpalGroup[]>([]);
+  const [groupsCanManage, setGroupsCanManage] = useState<boolean>(false);
 
   // Directory & summary state
   const [directory, setDirectory] = useState<PenpalDirectoryResponse | null>(null);
   const [dirLoading, setDirLoading] = useState<boolean>(true);
 
   // Roster state
-  const [preset, setPreset] = useState<RosterPreset>('unassigned_active');
+  // Group-scoped coordinators only see matched detainees, so default to assigned in-custody rows
+  const isScopedCoordinator = getAuthUser()?.role === 'penpal_coordinator';
+  const [preset, setPreset] = useState<RosterPreset>(isScopedCoordinator ? 'assigned_active' : 'unassigned_active');
   const [filterVolunteerId, setFilterVolunteerId] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
@@ -157,8 +165,13 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const loadDirectory = useCallback(async () => {
     setDirLoading(true);
     try {
-      const res = await getPenpalVolunteers();
+      const [res, groupsRes] = await Promise.all([
+        getPenpalVolunteers(),
+        getPenpalGroups().catch(() => ({ groups: [] as PenpalGroup[], colors: [] as string[], canManage: false })),
+      ]);
       setDirectory(res);
+      setGroupList(groupsRes.groups);
+      setGroupsCanManage(groupsRes.canManage);
     } catch (err: any) {
       showBanner('error', err?.message || 'Failed to load penpal directory.');
     } finally {
@@ -266,9 +279,9 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
   const openAssignModal = (d: DetaineeSummary) => {
     setAssignTarget(d);
-    if (d.penpal_user_id) {
+    if (isScopedCoordinator || d.penpal_user_id) {
       setAssignMode('account');
-      setSelectedVolunteerId(d.penpal_user_id);
+      setSelectedVolunteerId(d.penpal_user_id || '');
       setFreeTextPenpal(d.penpal || '');
     } else if (d.penpal && d.penpal.trim()) {
       setAssignMode('freetext');
@@ -425,6 +438,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
               correspondenceHistory: corrList,
               correspondenceNotes: detail.correspondenceNotes || [],
               canAddCorrespondenceNote: Boolean(detail.canAddCorrespondenceNote),
+              canEditCorrespondence: Boolean(detail.canEditCorrespondence),
             }
           : prev
       );
@@ -438,6 +452,8 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
     summary && summary.inCustodyTotal > 0
       ? ((summary.inCustodyWithPenpal / summary.inCustodyTotal) * 100).toFixed(1)
       : '0.0';
+  const groupById = useMemo(() => new Map(groupList.map(g => [g.id, g])), [groupList]);
+
   const volunteers: PenpalVolunteer[] = directory?.volunteers || [];
   const unlinkedNames = directory?.unlinkedNames || [];
   const totalPages = Math.max(1, Math.ceil(rosterTotal / PAGE_SIZE));
@@ -511,7 +527,9 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         <View style={{ flex: 1 }}>
           <Text style={styles.heading}>Penpal Coordination</Text>
           <Text style={styles.subheading}>
-            Match detainees with volunteer penpals, link legacy spreadsheet names to accounts, and export mailing rosters.
+            {isScopedCoordinator
+              ? 'Oversee the detainees matched to penpals in your group(s), reassign matches within your group(s), and export your group mailing rosters.'
+              : 'Match detainees with volunteer penpals, organize penpals into color-themed groups, link legacy spreadsheet names to accounts, and export mailing rosters.'}
           </Text>
         </View>
         <TouchableOpacity style={styles.refreshBtn} onPress={refreshAll}>
@@ -521,16 +539,22 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
       {/* Summary KPIs */}
       <View style={styles.kpiRow}>
+        {!isScopedCoordinator && (
         <View style={[styles.kpiCard, { borderColor: theme.dangerBorder, backgroundColor: theme.dangerBg }]}>
           <Text style={styles.kpiLabel}>Unassigned In Custody</Text>
           <Text style={[styles.kpiValue, { color: theme.dangerText }]}>
             {dirLoading ? '…' : summary?.inCustodyUnassigned ?? 0}
           </Text>
         </View>
+        )}
         <View style={[styles.kpiCard, { borderColor: theme.successBorder, backgroundColor: theme.successBg }]}>
-          <Text style={styles.kpiLabel}>In Custody w/ Penpal</Text>
+          <Text style={styles.kpiLabel}>{isScopedCoordinator ? 'Group Matches In Custody' : 'In Custody w/ Penpal'}</Text>
           <Text style={[styles.kpiValue, { color: theme.successText }]}>
-            {dirLoading ? '…' : `${summary?.inCustodyWithPenpal ?? 0} (${coveragePct}%)`}
+            {dirLoading
+              ? '…'
+              : isScopedCoordinator
+              ? summary?.inCustodyWithPenpal ?? 0
+              : `${summary?.inCustodyWithPenpal ?? 0} (${coveragePct}%)`}
           </Text>
         </View>
         <View style={[styles.kpiCard, { borderColor: theme.accentBorder, backgroundColor: theme.accentTint }]}>
@@ -539,12 +563,14 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             {dirLoading ? '…' : summary?.activeVolunteerCount ?? 0}
           </Text>
         </View>
+        {!isScopedCoordinator && (
         <View style={[styles.kpiCard, { borderColor: theme.warningBorder, backgroundColor: theme.warningBg }]}>
           <Text style={styles.kpiLabel}>Unlinked Legacy Matches</Text>
           <Text style={[styles.kpiValue, { color: theme.warningText }]}>
             {dirLoading ? '…' : summary?.unlinkedActiveCount ?? 0}
           </Text>
         </View>
+        )}
       </View>
 
       {/* Sub-navigation */}
@@ -552,12 +578,13 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         {(
           [
             { key: 'roster', label: '📋 Roster & Matching' },
+            { key: 'groups', label: `🎨 Groups (${groupList.length})` },
             { key: 'volunteers', label: `👥 Volunteers (${activePenpalCount})` },
             { key: 'legacy', label: `🔗 Legacy Linker (${unlinkedNames.length})` },
             { key: 'support', label: '💳 Support Reports' },
             { key: 'export', label: '⬇️ Export CSV' },
           ] as const
-        ).map(t => (
+        ).filter(t => t.key !== 'legacy' || getAuthUser()?.role !== 'penpal_coordinator').map(t => (
           <TouchableOpacity
             key={t.key}
             style={[styles.subTab, subTab === t.key && styles.subTabActive]}
@@ -586,9 +613,9 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 { key: 'assigned_active', label: 'Assigned In Custody' },
                 { key: 'unlinked_active', label: 'Unlinked Legacy Names' },
                 { key: 'all_active', label: 'All In Custody' },
-                { key: 'all', label: 'All Detainees' },
+                { key: 'all', label: isScopedCoordinator ? 'All Group Matches' : 'All Detainees' },
               ] as const
-            ).map(p => (
+            ).filter(p => !isScopedCoordinator || (p.key !== 'unassigned_active' && p.key !== 'unlinked_active')).map(p => (
               <TouchableOpacity
                 key={p.key}
                 style={[styles.filterPill, !filterVolunteerId && preset === p.key && styles.filterPillActive]}
@@ -733,6 +760,20 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         </View>
       )}
 
+      {/* SUBTAB: PENPAL GROUPS */}
+      {subTab === 'groups' && (
+        <PenpalGroupsPanel
+          volunteers={volunteers}
+          groups={groupList}
+          canManage={groupsCanManage}
+          loading={dirLoading && groupList.length === 0}
+          onChanged={async () => {
+            await loadDirectory();
+            onDataChanged?.();
+          }}
+        />
+      )}
+
       {/* SUBTAB 2: VOLUNTEERS DIRECTORY */}
       {subTab === 'volunteers' && (
         <View style={styles.sectionCard}>
@@ -760,7 +801,9 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             )}
           </View>
           <Text style={styles.sectionHint}>
-            Dedicated penpal volunteers appear first; admin and analyst accounts are hidden by default and can be included with the button above. Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab.
+            {isScopedCoordinator
+              ? 'Active penpal volunteers and coordinators in your assigned group(s). Group memberships are managed by Administrators and Analysts.'
+              : 'Dedicated penpal volunteers appear first; admin and analyst accounts are hidden by default and can be included with the button above. Account invitations, role changes, and suspensions are managed by Administrators in the Admin tab.'}
           </Text>
 
           {volunteers.length === 0 ? (
@@ -871,6 +914,10 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                               </Text>
                             </View>
                           )}
+                          {(v.groupIds || []).map(gid => {
+                            const g = groupById.get(gid);
+                            return g ? <PenpalGroupBadge key={gid} name={g.name} color={g.color} /> : null;
+                          })}
                         </View>
                         <Text style={styles.detaineeMeta}>{v.email}</Text>
                       </View>
@@ -1135,7 +1182,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 { key: 'all_in_custody', label: 'All In Custody' },
                 { key: 'all_matches', label: 'All Matched (Incl. Left Facility)' },
               ] as const
-            ).map(opt => (
+            ).filter(opt => !isScopedCoordinator || opt.key === 'active_matches' || opt.key === 'all_matches').map(opt => (
               <TouchableOpacity
                 key={opt.key}
                 style={[styles.filterPill, exportScope === opt.key && styles.filterPillActive]}
@@ -1215,6 +1262,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             </View>
 
             <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ gap: 12, padding: 16 }}>
+              {!isScopedCoordinator && (
               <View style={styles.pillRow}>
                 <TouchableOpacity
                   style={[styles.filterPill, assignMode === 'account' && styles.filterPillActive]}
@@ -1233,6 +1281,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   </Text>
                 </TouchableOpacity>
               </View>
+              )}
 
               {assignMode === 'account' ? (
                 <View style={{ gap: 8 }}>

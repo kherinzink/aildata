@@ -154,6 +154,7 @@ export interface DetaineeDetailRecord {
   correspondenceHistory?: CorrespondenceHistoryItem[];
   correspondenceNotes?: CorrespondenceNote[];
   canAddCorrespondenceNote?: boolean;
+  canEditCorrespondence?: boolean;
   hasActivePenpalMatch?: boolean;
   // Raw Data fallback
   rawAttributes?: Record<string, any>;
@@ -225,14 +226,17 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const isAdmin = authUser?.role === 'admin';
   const canViewSupportReports = Boolean(authUser?.role && authUser.role !== 'viewer');
   const canEdit = authUser?.role === 'admin' || authUser?.role === 'analyst';
+  const canUseFreeTextPenpal = canEdit;
   const canEditCorrespondence =
-    authUser?.role === 'admin' || authUser?.role === 'analyst' || authUser?.role === 'penpal_coordinator';
+    canEdit ||
+    (authUser?.role === 'penpal_coordinator' && detainee?.canEditCorrespondence !== false);
   const canSubmitChangeReport =
     Boolean(detainee?.id) &&
     !canEdit &&
     ((authUser?.role === 'penpal' &&
       Boolean(detainee?.hasActivePenpalMatch ?? detainee?.canAddCorrespondenceNote)) ||
-      authUser?.role === 'penpal_coordinator');
+      (authUser?.role === 'penpal_coordinator' &&
+        Boolean(detainee?.canAddCorrespondenceNote ?? detainee?.hasActivePenpalMatch ?? true)));
 
   const availableVolunteers = propVolunteers !== undefined ? propVolunteers : fetchedVolunteers;
 
@@ -425,7 +429,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const openPenpalEditor = async () => {
     setPenpalDraft(activePenpal);
     setSelectedVolunteerId(activePenpalUserId || '');
-    if (activePenpalUserId) {
+    if (!canUseFreeTextPenpal || activePenpalUserId) {
       setPenpalEditMode('account');
     } else if (activePenpal && activePenpal.trim()) {
       setPenpalEditMode('freetext');
@@ -441,16 +445,22 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
         const list = res.volunteers || [];
         setFetchedVolunteers(list);
         setVolunteersLoaded(true);
-        if (!activePenpalUserId && !activePenpal && list.length === 0) {
+        if (canUseFreeTextPenpal && !activePenpalUserId && !activePenpal && list.length === 0) {
           setPenpalEditMode('freetext');
         }
       } catch {
-        // Fallback silently to free-text mode if volunteer directory fails to load
-        if (!activePenpalUserId) setPenpalEditMode('freetext');
+        // Fallback silently to free-text mode if volunteer directory fails to load (analysts/admins only)
+        if (canUseFreeTextPenpal && !activePenpalUserId) setPenpalEditMode('freetext');
       } finally {
         setLoadingVolunteers(false);
       }
-    } else if (propVolunteers !== undefined && !activePenpalUserId && !activePenpal && propVolunteers.length === 0) {
+    } else if (
+      canUseFreeTextPenpal &&
+      propVolunteers !== undefined &&
+      !activePenpalUserId &&
+      !activePenpal &&
+      propVolunteers.length === 0
+    ) {
       setPenpalEditMode('freetext');
     }
   };
@@ -859,6 +869,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   <Text style={styles.label}>Matched Penpal</Text>
                   {editingPenpal ? (
                     <View style={styles.penpalEditBox}>
+                      {canUseFreeTextPenpal && (
                       <View style={styles.penpalModeRow}>
                         <TouchableOpacity
                           style={[styles.penpalModePill, penpalEditMode === 'account' && styles.penpalModePillActive]}
@@ -889,6 +900,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                           </Text>
                         </TouchableOpacity>
                       </View>
+                      )}
 
                       {penpalEditMode === 'account' ? (
                         <PenpalVolunteerPicker

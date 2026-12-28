@@ -346,3 +346,27 @@ BEFORE DELETE ON audit_logs
 BEGIN
     SELECT RAISE(ABORT, 'audit_logs is immutable: deletions are forbidden');
 END;
+
+-- 8. Penpal Groups (migration 0025)
+CREATE TABLE IF NOT EXISTS penpal_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT 'blue',
+    created_by_user_id TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(created_by_user_id) REFERENCES user(id) ON DELETE SET NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_penpal_groups_name ON penpal_groups(LOWER(name));
+
+CREATE TABLE IF NOT EXISTS penpal_group_members (
+    group_id INTEGER NOT NULL,
+    user_id TEXT NOT NULL,
+    added_by_user_id TEXT,
+    added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (group_id, user_id),
+    FOREIGN KEY(group_id) REFERENCES penpal_groups(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES user(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_penpal_group_members_user ON penpal_group_members(user_id, group_id);

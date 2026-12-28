@@ -244,11 +244,84 @@ async function main() {
   const badRoleRes = await api(adminToken, 'PATCH', '/api/admin/users/usr_viewer/role', { role: 'superuser' });
   assert.equal(badRoleRes.status, 400);
 
+  console.log('2a. Testing Penpal Groups CRUD, color palette, membership rules & audit...');
+  assert.equal((await api(coordToken, 'POST', '/api/penpal-groups', { name: 'Nope', color: 'blue' })).status, 403);
+  assert.equal((await api(penpalAToken, 'POST', '/api/penpal-groups', { name: 'Nope', color: 'blue' })).status, 403);
+  assert.equal((await api(viewerToken, 'GET', '/api/penpal-groups')).status, 403);
+  assert.equal((await api(analystToken, 'POST', '/api/penpal-groups', { name: 'Bad', color: 'chartreuse' })).status, 400);
+  assert.equal((await api(analystToken, 'POST', '/api/penpal-groups', { name: '   ', color: 'blue' })).status, 400);
+  const blueRes = await api(analystToken, 'POST', '/api/penpal-groups', { name: 'Blue Team', color: 'blue' });
+  assert.equal(blueRes.status, 201, JSON.stringify(blueRes.json));
+  const blueId = blueRes.json.group.id;
+  assert.equal((await api(adminToken, 'POST', '/api/penpal-groups', { name: 'blue team', color: 'teal' })).status, 409);
+  const orangeRes = await api(adminToken, 'POST', '/api/penpal-groups', { name: 'Orange Team', color: 'orange' });
+  assert.equal(orangeRes.status, 201);
+  const orangeId = orangeRes.json.group.id;
+  assert.equal((await api(analystToken, 'PATCH', `/api/penpal-groups/${orangeId}`, { color: 'purple' })).status, 200);
+  assert.equal((await api(analystToken, 'PATCH', `/api/penpal-groups/${orangeId}`, { color: 'nope' })).status, 400);
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${blueId}/members`, { userId: 'usr_viewer' })).status, 400);
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${blueId}/members`, { userId: 'usr_analyst' })).status, 400);
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${blueId}/members`, { userId: 'missing' })).status, 404);
+  for (const uid of ['usr_coord', 'usr_penpal_a', 'usr_penpal_b']) {
+    assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${blueId}/members`, { userId: uid })).status, 200);
+  }
+  // A penpal belongs to only one group: adding penpal B to Orange moves them out of Blue
+  const moveRes = await api(analystToken, 'POST', `/api/penpal-groups/${orangeId}/members`, { userId: 'usr_penpal_b' });
+  assert.equal(moveRes.status, 200);
+  assert.deepEqual(moveRes.json.movedFromGroupIds, [blueId]);
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${blueId}/members`, { userId: 'usr_penpal_b' })).status, 200);
+  const penpalBGroups = db.prepare('SELECT COUNT(*) AS c FROM penpal_group_members WHERE user_id = ?').get('usr_penpal_b');
+  assert.equal(Number(penpalBGroups.c), 1);
+  // Coordinators may belong to multiple groups
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${orangeId}/members`, { userId: 'usr_coord' })).status, 200);
+  assert.equal((await api(analystToken, 'DELETE', `/api/penpal-groups/${orangeId}/members/usr_coord`)).status, 200);
+  assert.equal((await api(analystToken, 'DELETE', `/api/penpal-groups/${orangeId}/members/usr_coord`)).status, 404);
+
+  // Visibility: staff see all, coordinator sees own groups w/ members, penpal sees own group w/o member list
+  const staffGroups = await api(analystToken, 'GET', '/api/penpal-groups');
+  assert.equal(staffGroups.json.groups.length, 2);
+  assert.equal(staffGroups.json.canManage, true);
+  const coordGroups = await api(coordToken, 'GET', '/api/penpal-groups');
+  assert.equal(coordGroups.json.groups.length, 1);
+  assert.equal(coordGroups.json.groups[0].color, 'blue');
+  assert.equal(coordGroups.json.groups[0].members.length, 3);
+  assert.equal(coordGroups.json.canManage, false);
+  const penpalGroups = await api(penpalAToken, 'GET', '/api/penpal-groups');
+  assert.equal(penpalGroups.json.groups.length, 1);
+  assert.equal(penpalGroups.json.groups[0].members.length, 0, 'Penpals must never receive the group roster');
+  assert.equal(penpalGroups.json.groups[0].memberCount, 0, 'Penpals must not receive group headcount');
+  // Malformed URI encoding on member delete returns 400 (not 500)
+  assert.equal((await api(analystToken, 'DELETE', `/api/penpal-groups/${blueId}/members/%E0%A4%A`)).status, 400);
+  // Ungrouped coordinator sees 0 groups, 0 volunteers, 0 detainees, 0 export rows, and is blocked from /api/records/categories
+  const ungroupedCoordToken = seedSession(db, {
+    id: 'usr_coord_ungrouped',
+    email: 'ungrouped@test.org',
+    name: 'Ungrouped Coord',
+    role: 'penpal_coordinator',
+  });
+  assert.equal((await api(ungroupedCoordToken, 'GET', '/api/penpal-groups')).json.groups.length, 0);
+  assert.equal((await api(ungroupedCoordToken, 'GET', '/api/penpals/volunteers')).json.volunteers.length, 0);
+  assert.equal((await api(ungroupedCoordToken, 'GET', '/api/detainees')).json.total, 0);
+  assert.equal((await api(ungroupedCoordToken, 'POST', '/api/penpals/export', { scope: 'active_matches' })).json.rowCount, 0);
+  assert.equal((await api(ungroupedCoordToken, 'GET', '/api/records/categories')).status, 403);
+  const groupAuditActions = db.prepare("SELECT DISTINCT action FROM audit_logs WHERE action LIKE 'PENPAL_GROUP_%'").all().map(r => r.action);
+  for (const a of ['PENPAL_GROUP_CREATED', 'PENPAL_GROUP_UPDATED', 'PENPAL_GROUP_MEMBER_ADDED', 'PENPAL_GROUP_MEMBER_REMOVED']) {
+    assert.ok(groupAuditActions.includes(a), `Expected audit action ${a}`);
+  }
+
   console.log('2. Testing Coordinator RBAC boundaries (allowed vs blocked routes)...');
   assert.equal((await api(coordToken, 'GET', '/api/stats')).status, 200);
-  assert.equal((await api(coordToken, 'GET', '/api/analytics/options')).status, 200);
-  assert.equal((await api(coordToken, 'POST', '/api/analytics/summary', {})).status, 200);
+  // Group-scoped coordinators have no cross-cohort analytics or dataset category listing
+  assert.equal((await api(coordToken, 'GET', '/api/records/categories')).status, 403);
+  assert.equal((await api(coordToken, 'GET', '/api/analytics/options')).status, 403);
+  assert.equal((await api(coordToken, 'POST', '/api/analytics/summary', {})).status, 403);
+  assert.equal((await api(coordToken, 'POST', '/api/analytics/drilldown', {})).status, 403);
+  assert.equal((await api(analystToken, 'POST', '/api/analytics/summary', {})).status, 200);
   assert.equal((await api(coordToken, 'GET', '/api/penpals/volunteers')).status, 200);
+  // Nothing is matched yet, so a group-scoped coordinator sees no detainees at all
+  const coordEmpty = await api(coordToken, 'GET', '/api/detainees');
+  assert.equal(coordEmpty.json.total, 0);
+  assert.equal((await api(coordToken, 'GET', '/api/detainees/det_2')).status, 404);
 
   // Blocked routes for coordinator
   assert.equal((await api(coordToken, 'GET', '/api/records')).status, 403);
@@ -257,36 +330,79 @@ async function main() {
   assert.equal((await api(coordToken, 'GET', '/api/admin/users')).status, 403);
   assert.equal((await api(coordToken, 'POST', '/api/auth/invite', { email: 'x@test.org', role: 'penpal' })).status, 403);
 
-  // Coordinator cannot edit non-correspondence detainee fields
+  console.log('3. Testing Coordinator assigning linked penpal user + rotation (group-scoped)...');
+  // Unmatched detainees are invisible to coordinators; an analyst makes the initial matches
+  assert.equal((await api(coordToken, 'PATCH', '/api/detainees/det_1', { penpal_user_id: 'usr_penpal_a' })).status, 404);
+  const assignRes = await api(analystToken, 'PATCH', '/api/detainees/det_1', {
+    penpal_user_id: 'usr_penpal_a',
+    loc_note: 'Cell A-12 verified',
+  });
+  assert.equal(assignRes.status, 200, JSON.stringify(assignRes.json));
+
+  // Assign det_3 to penpal B, then the in-group coordinator rotates to penpal A so penpal B has a former match
+  assert.equal(
+    (await api(analystToken, 'PATCH', '/api/detainees/det_3', { penpal_user_id: 'usr_penpal_b' })).status,
+    200
+  );
+  // Coordinator can see in-group matches but not unmatched det_2 (legacy free-text only)
+  const coordScoped = await api(coordToken, 'GET', '/api/detainees');
+  assert.deepEqual(coordScoped.json.results.map(r => r.id).sort(), ['det_1', 'det_3']);
+  assert.equal((await api(coordToken, 'GET', '/api/detainees/det_1')).status, 200);
+  assert.equal((await api(coordToken, 'GET', '/api/detainees/det_2')).status, 404);
+  assert.equal((await api(coordToken, 'POST', '/api/detainees/det_2/correspondence-notes', { note: 'x' })).status, 404);
+  assert.equal((await api(coordToken, 'POST', '/api/detainees/det_2/change-reports', { field: 'country', newValue: 'X' })).status, 404);
+  assert.equal((await api(coordToken, 'POST', '/api/detainees/det_2/support-reports', { productType: 'Commissary', amount: 5, reportDate: '2026-11-01' })).status, 404);
+  // (in-group) Coordinator cannot edit non-correspondence detainee fields
   const forbiddenEdit = await api(coordToken, 'PATCH', '/api/detainees/det_1', {
     penpal: 'Jane Volunteer',
     name: 'Hacked Name',
   });
   assert.equal(forbiddenEdit.status, 403);
 
-  console.log('3. Testing Coordinator assigning linked penpal user + rotation...');
-  const assignRes = await api(coordToken, 'PATCH', '/api/detainees/det_1', {
-    penpal_user_id: 'usr_penpal_a',
-    loc_note: 'Cell A-12 verified',
-  });
-  assert.equal(assignRes.status, 200, JSON.stringify(assignRes.json));
+  // Coordinator may only assign members of their own group(s) — and cannot bypass via free-text penpal names
+  const outsiderToken = seedSession(db, { id: 'usr_penpal_out', email: 'out@test.org', name: 'Outside Penpal', role: 'penpal' });
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${orangeId}/members`, { userId: 'usr_penpal_out' })).status, 200);
+  assert.equal((await api(coordToken, 'PATCH', '/api/detainees/det_3', { penpal_user_id: 'usr_penpal_out' })).status, 403);
+  assert.equal((await api(coordToken, 'PATCH', '/api/detainees/det_3', { penpal: 'Random Free Text', penpal_user_id: null })).status, 403);
+  assert.equal((await api(coordToken, 'PATCH', '/api/detainees/det_3', { penpal: 'Random Free Text' })).status, 403);
+  assert.ok(outsiderToken);
+  // Shared co-coordinator in both Blue and Orange must not leak Orange's group ID to Blue-only coordToken
+  const sharedCoordToken = seedSession(db, { id: 'usr_coord_shared', email: 'shared@test.org', name: 'Shared Coord', role: 'penpal_coordinator' });
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${blueId}/members`, { userId: 'usr_coord_shared' })).status, 200);
+  assert.equal((await api(analystToken, 'POST', `/api/penpal-groups/${orangeId}/members`, { userId: 'usr_coord_shared' })).status, 200);
+  const coordVolCheck = await api(coordToken, 'GET', '/api/penpals/volunteers');
+  const sharedVolRow = coordVolCheck.json.volunteers.find(v => v.id === 'usr_coord_shared');
+  assert.ok(sharedVolRow, 'Shared co-coordinator should appear in Blue coordinator directory');
+  assert.deepEqual(sharedVolRow.groupIds, [blueId], 'Must NOT leak Orange group ID to Blue-only coordinator');
+  // Demoting a multi-group coordinator to `penpal` enforces the 1-group-per-penpal invariant
+  assert.equal((await api(adminToken, 'PATCH', '/api/admin/users/usr_coord_shared/role', { role: 'penpal' })).status, 200);
+  const demotedGroupCount = db.prepare('SELECT COUNT(*) AS c FROM penpal_group_members WHERE user_id = ?').get('usr_coord_shared');
+  assert.equal(Number(demotedGroupCount.c), 1, 'Demoted coordinator must belong to at most 1 group as penpal');
+  // Clean up test user so volunteer count assertions stay deterministic
+  assert.equal((await api(adminToken, 'DELETE', '/api/admin/users/usr_coord_shared')).status, 200);
+  assert.ok(sharedCoordToken);
 
-  // Assign det_3 to penpal B, then rotate to penpal A so penpal B has a former match
-  assert.equal(
-    (await api(coordToken, 'PATCH', '/api/detainees/det_3', { penpal_user_id: 'usr_penpal_b' })).status,
-    200
-  );
   assert.equal(
     (await api(coordToken, 'PATCH', '/api/detainees/det_3', { penpal_user_id: 'usr_penpal_a' })).status,
     200
   );
 
-  console.log('4. Testing Coordinator legacy free-text linking...');
-  const volDirBefore = await api(coordToken, 'GET', '/api/penpals/volunteers');
+  console.log('4. Testing legacy free-text linking (analyst) and coordinator group-scoped directory...');
+  const coordVolDir = await api(coordToken, 'GET', '/api/penpals/volunteers');
+  assert.equal(coordVolDir.status, 200);
+  assert.deepEqual(coordVolDir.json.unlinkedNames, [], 'Scoped coordinators never see legacy names');
+  const coordVolIds = coordVolDir.json.volunteers.map(v => v.id).sort();
+  assert.deepEqual(coordVolIds, ['usr_coord', 'usr_penpal_a', 'usr_penpal_b']);
+  assert.ok(coordVolDir.json.volunteers.every(v => v.groupIds.includes(blueId)));
+  assert.equal(
+    (await api(coordToken, 'POST', '/api/penpals/link-legacy', { penpalName: 'Jane Legacy', penpalUserId: 'usr_penpal_a' })).status,
+    403
+  );
+  const volDirBefore = await api(analystToken, 'GET', '/api/penpals/volunteers');
   assert.equal(volDirBefore.status, 200);
   assert.ok(volDirBefore.json.unlinkedNames.some(u => u.penpalName === 'Jane Legacy'));
 
-  const linkRes = await api(coordToken, 'POST', '/api/penpals/link-legacy', {
+  const linkRes = await api(analystToken, 'POST', '/api/penpals/link-legacy', {
     penpalName: 'Jane Legacy',
     penpalUserId: 'usr_penpal_a',
     includeHistory: true,
@@ -891,11 +1007,37 @@ async function main() {
     .get('usr_penpal_a');
   assert.equal(Number(remainingActiveA.c), 0, 'All active matches for suspended penpal must be ended');
 
-  // Re-assign det_1 to penpal B and delete penpal B to test auto-end on DELETE
+  // Now det_1 is unmatched (usr_penpal_a was suspended), so group-scoped coordToken gets 404;
+  // an analyst re-assigns det_1 to penpal B and deletes penpal B to test auto-end on DELETE
   assert.equal(
     (await api(coordToken, 'PATCH', '/api/detainees/det_1', { penpal_user_id: 'usr_penpal_b' })).status,
+    404
+  );
+  assert.equal(
+    (await api(analystToken, 'PATCH', '/api/detainees/det_1', { penpal_user_id: 'usr_penpal_b' })).status,
     200
   );
+  // Test coordinator viewing own former personal match via My Penpals (200 read-only, 403 on new note)
+  db.prepare(
+    `INSERT INTO correspondence (detainee_id, penpal, penpal_user_id, loc_note, is_active, assigned_at, ended_at)
+     VALUES ('det_2', 'Ungrouped Coord', 'usr_coord_ungrouped', NULL, 0, '2026-09-01', '2026-09-10')`
+  ).run();
+  const formerDetail = await api(ungroupedCoordToken, 'GET', '/api/detainees/det_2');
+  assert.equal(formerDetail.status, 200, 'Coordinator must still be able to open own former personal match from My Penpals');
+  assert.equal(formerDetail.json.canEditCorrespondence, false);
+  assert.equal(formerDetail.json.canAddCorrespondenceNote, false);
+  assert.equal(
+    (await api(ungroupedCoordToken, 'POST', '/api/detainees/det_2/correspondence-notes', { note: 'late note' })).status,
+    403
+  );
+
+  // Test deleting a penpal group atomically removes memberships & logs PENPAL_GROUP_DELETED
+  const tempGroupRes = await api(analystToken, 'POST', '/api/penpal-groups', { name: 'Temp Group', color: 'teal' });
+  assert.equal(tempGroupRes.status, 201);
+  const tempGroupId = tempGroupRes.json.group.id;
+  assert.equal((await api(analystToken, 'DELETE', `/api/penpal-groups/${tempGroupId}`)).status, 200);
+  assert.equal((await api(analystToken, 'DELETE', `/api/penpal-groups/${tempGroupId}`)).status, 404);
+
   const delRes = await api(adminToken, 'DELETE', '/api/admin/users/usr_penpal_b');
   assert.equal(delRes.status, 200, JSON.stringify(delRes.json));
   assert.equal(delRes.json.autoEndedMatches, 1);
@@ -921,6 +1063,11 @@ async function main() {
     'SUPPORT_REPORT_SUBMITTED',
     'SUPPORT_REPORT_DELETED',
     'PENPAL_ACCOUNT_LINKED',
+    'PENPAL_GROUP_CREATED',
+    'PENPAL_GROUP_UPDATED',
+    'PENPAL_GROUP_DELETED',
+    'PENPAL_GROUP_MEMBER_ADDED',
+    'PENPAL_GROUP_MEMBER_REMOVED',
     'PENPAL_ROSTER_EXPORTED',
     'CORRESPONDENCE_AUTO_ENDED',
     'STATUS_CHANGED',

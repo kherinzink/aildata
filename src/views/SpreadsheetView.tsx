@@ -340,11 +340,12 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     if (col === 'Penpal') {
       const rec: DetaineeSummary | undefined = row.__normalizedRecord;
       const currentUserId = rec?.penpal_user_id ?? null;
-      const initialMode: 'account' | 'freetext' = currentUserId
-        ? 'account'
-        : cleanVal
-        ? 'freetext'
-        : 'account';
+      const initialMode: 'account' | 'freetext' =
+        isCoordinator || currentUserId
+          ? 'account'
+          : cleanVal
+          ? 'freetext'
+          : 'account';
       setEditingCell({
         rowId: row.id,
         field: col,
@@ -356,7 +357,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         detaineeName: rec?.name || row.Name || undefined,
       });
       loadPenpalVolunteers().then(list => {
-        if (!currentUserId && !cleanVal && list.length === 0) {
+        if (!isCoordinator && !currentUserId && !cleanVal && list.length === 0) {
           setEditingCell(prev =>
             prev && prev.rowId === row.id && prev.field === 'Penpal'
               ? { ...prev, penpalMode: 'freetext' }
@@ -615,7 +616,8 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 loc_note: latestLocNoteCorr?.loc_note ?? prev.loc_note,
                 correspondenceHistory: corrList,
                 correspondenceNotes: full.correspondenceNotes || [],
-                canAddCorrespondenceNote: Boolean(full.canAddCorrespondenceNote)
+                canAddCorrespondenceNote: Boolean(full.canAddCorrespondenceNote),
+                canEditCorrespondence: Boolean(full.canEditCorrespondence)
               };
             });
           })
@@ -713,7 +715,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           {isFullEditor ? (
             <>💡 Click any cell (or ✎) to open the editor. Press <Text style={{ fontWeight: 'bold' }}>Ctrl/Cmd+Enter</Text> or <Text style={{ fontWeight: 'bold' }}>Save</Text> to save. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> for full history.</>
           ) : isCoordinator ? (
-            <>💡 Penpal Coordinator mode: click <Text style={{ fontWeight: 'bold' }}>Penpal</Text> or <Text style={{ fontWeight: 'bold' }}>LocNote / Fmr. Penpal</Text> cells to edit correspondence. Other columns are read-only.</>
+            <>💡 Penpal Coordinator mode: click <Text style={{ fontWeight: 'bold' }}>Penpal</Text> or <Text style={{ fontWeight: 'bold' }}>LocNote / Fmr. Penpal</Text> cells to edit correspondence. You only see detainees matched to penpals in your group(s); other columns are read-only.</>
           ) : (
             <>👁️ Read-only mode. Click <Text style={{ fontWeight: 'bold' }}>View 🔍</Text> on any row to inspect the full case history.</>
           )}
@@ -901,6 +903,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                       Registered Volunteer Account
                     </Text>
                   </TouchableOpacity>
+                  {!isCoordinator && (
                   <TouchableOpacity
                     style={[
                       styles.penpalModePill,
@@ -919,6 +922,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                       Free-Text Name
                     </Text>
                   </TouchableOpacity>
+                  )}
                 </View>
 
                 {editingCell.penpalMode === 'account' ? (

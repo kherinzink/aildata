@@ -41,7 +41,7 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
 > **Do NOT set `ALLOW_LOCALHOST_CORS`** in production. Keep `ALLOW_LOCALHOST_CORS=true` strictly inside your local gitignored `.dev.vars` (see `.dev.vars.example`).
 
 ### Step 3: Initialize or Migrate the Remote D1 Database
-- **Fresh D1 database:** Execute the consolidated schema (includes all tables, indexes, triggers, and Better Auth schema through `0024`):
+- **Fresh D1 database:** Execute the consolidated schema (includes all tables, indexes, triggers, and Better Auth schema through `0025`):
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
   ```

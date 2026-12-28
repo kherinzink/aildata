@@ -107,7 +107,7 @@ function AppWorkspace({
       setStorageMode(getStorageMode());
       setDbStatus('Connected & Secured');
       const effectiveRole = (roleOverride || currentUser?.role || '').toLowerCase();
-      if (effectiveRole !== 'penpal') {
+      if (effectiveRole !== 'penpal' && effectiveRole !== 'penpal_coordinator') {
         const tableList = await getTableNames();
         setTables(tableList);
       } else {
@@ -185,7 +185,8 @@ function AppWorkspace({
   const canUseMyPenpals = !isViewer;
   const canModify = role === 'admin' || role === 'analyst';
   const canManagePenpals = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
-  const canAccessAnalytics = role === 'admin' || role === 'analyst' || role === 'penpal_coordinator';
+  // Penpal coordinators are scoped to their group(s) and have no cross-cohort analytics
+  const canAccessAnalytics = role === 'admin' || role === 'analyst';
 
   const formatRoleLabel = (userRole: string) => {
     if (userRole === 'penpal_coordinator') return 'PENPAL COORDINATOR';

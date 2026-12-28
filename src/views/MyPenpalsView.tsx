@@ -29,6 +29,8 @@ import {
 } from '../components/DetaineeDetailModal';
 import { DatePickerInput, getTodayISO } from '../components/DatePicker';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
+import { PenpalGroupBadge } from '../components/PenpalGroupBadge';
+import { getPenpalGroups, PenpalGroup } from '../services/dataService';
 
 interface MyPenpalsViewProps {
   currentUser: AuthUser | null;
@@ -72,6 +74,10 @@ function fieldShortLabel(field: ChangeReportField): string {
 export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const { theme } = useTheme();
   const styles = useThemedStyles(baseStyles);
+  const [myGroups, setMyGroups] = useState<PenpalGroup[]>([]);
+  useEffect(() => {
+    getPenpalGroups().then(r => setMyGroups(r.groups)).catch(() => setMyGroups([]));
+  }, [refreshKey]);
   const [matchStatus, setMatchStatus] = useState<'active' | 'former' | 'all'>('active');
   const [custodyFilter, setCustodyFilter] = useState<'all' | 'active' | 'released'>('active');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -188,6 +194,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
       penpal: item.penpal,
       loc_note: item.loc_note,
       canAddCorrespondenceNote: Boolean(item.my_match_active),
+      canEditCorrespondence: false,
       hasActivePenpalMatch: Boolean(item.my_match_active),
     };
     setSelectedRecord(initial);
@@ -213,6 +220,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
               correspondenceHistory: corrList,
               correspondenceNotes: detail.correspondenceNotes || [],
               canAddCorrespondenceNote: Boolean(detail.canAddCorrespondenceNote),
+              canEditCorrespondence: Boolean(detail.canEditCorrespondence),
               hasActivePenpalMatch: Boolean(detail.hasActivePenpalMatch),
             }
           : prev
@@ -311,6 +319,13 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
       <View style={styles.headerCard}>
         <View style={{ flex: 1 }}>
           <Text style={styles.heading}>My Penpals</Text>
+          {myGroups.length > 0 && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+              {myGroups.map(g => (
+                <PenpalGroupBadge key={g.id} name={g.name} color={g.color} />
+              ))}
+            </View>
+          )}
           <Text style={styles.subheading}>
             Signed in as {currentUser?.name || currentUser?.email}. View your matched and former penpals, log outreach updates, and report data changes on current matches.
           </Text>

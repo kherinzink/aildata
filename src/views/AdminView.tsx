@@ -107,6 +107,11 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'SUPPORT_REPORT_DELETED',
       'CORRESPONDENCE_AUTO_ENDED',
       'PENPAL_ACCOUNT_LINKED',
+      'PENPAL_GROUP_CREATED',
+      'PENPAL_GROUP_UPDATED',
+      'PENPAL_GROUP_DELETED',
+      'PENPAL_GROUP_MEMBER_ADDED',
+      'PENPAL_GROUP_MEMBER_REMOVED',
     ],
   },
   {

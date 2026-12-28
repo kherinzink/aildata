@@ -19,8 +19,8 @@
   - **10-Minute Step-Up Re-Authentication & Hashed Fragment Invites:** High-risk admin mutations (database reset, category deletion, creating/inviting/promoting/demoting/suspending an `admin`, terminating an `admin` session, user deletion, and credential/password resets) enforce a 10-minute session freshness window with in-place verification (`POST /api/auth/step-up`). Invite tokens are stored as `SHA-256` hashes, shared via URL fragments (`/#invite=...`), and stripped from browser history on load; passwords use Web Crypto PBKDF2-SHA256 (100k iterations) with Better Auth D1 rate limiting.
 - **🛡️ Strict Role-Based Access Control (RBAC):**
   - **Admin:** Full access via the **🛡️ Admin** tab — invite/manage users (auto-ending active penpal matches on suspend/delete/move-to-viewer), inspect/terminate active sessions, view immutable audit logs with before/after diffs, execute 3-year retention purges, and run scoped staging/relational deletions, plus **✉️ My Penpals** if participating in outreach.
-  - **Analyst:** Access to **✉️ My Penpals**, **🤝 Penpal Coord**, **📝 Change Reports** (review queue to approve & apply or reject penpal-submitted A#, Country of Origin, and EOIR Case Status corrections), **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), cell editing in **📊 Spreadsheet Grid** (centered large-text editor modal), raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
-  - **Penpal Coordinator:** Senior non-admin role with **📈 Dashboard**, **✉️ My Penpals**, **🤝 Penpal Coord** (unassigned in-custody queue, volunteer caseloads with dedicated penpals sorted first and admin/analyst accounts hidden behind an opt-in toggle, a **💳 Support Reports** tab of logged commissary/support amounts, account & free-text matching, legacy free-text linking, audited formula-safe mailing CSV export), **🔬 Analytics**, and correspondence-only edits (`Penpal`, `LocNote / Fmr. Penpal`) in **📊 Spreadsheet Grid**; blocked from imports, legal/booking edits, and admin routes.
+  - **Analyst:** Access to **✉️ My Penpals**, **🤝 Penpal Coord** (including a **🎨 Groups** tab to create color-themed penpal groups and assign penpals/coordinators to them), **📝 Change Reports** (review queue to approve & apply or reject penpal-submitted A#, Country of Origin, and EOIR Case Status corrections), **🔬 Analytics**, **📂 Import File** (pre-flight deduplication curation, up to 50,000 rows / 100 MB), **➕ Add Record** (responsive desktop/mobile intake with duplicate check), cell editing in **📊 Spreadsheet Grid** (centered large-text editor modal), raw staging (`GET /api/records`), and bulk export (`POST /api/export`).
+  - **Penpal Coordinator:** Senior non-admin role with **📈 Dashboard**, **✉️ My Penpals**, **🤝 Penpal Coord** (group-scoped: assigned in-custody roster of their group's matches, volunteer caseloads limited to their group members, a **💳 Support Reports** tab, reassigning matches within their group, audited formula-safe mailing CSV export of their group, and a read-only **🎨 Groups** tab showing their color-themed group(s) and members), and correspondence-only edits (`Penpal`, `LocNote / Fmr. Penpal`) in **📊 Spreadsheet Grid**; no Analytics access; blocked from imports, legal/booking edits, and admin routes.
   - **Viewer:** Read-only access to **📈 Dashboard** (with point-in-time `asOf` cutoff and `Current (In Custody)` / `All` card toggles) and **📊 Spreadsheet Grid** (normalized detainee profiles & detail modal); cannot participate as a penpal or access **My Penpals**.
   - **Penpal:** Dedicated volunteer role with **✉️ My Penpals** (primary tab, strictly scoped server-side to their active and former matches, with outreach check-in notes on **active matches only**, an inline **💳 Log Amount** composer for Commissary / IC Solutions / Goldpass / Other support, change reports, and an **In Custody** default filter; logged amounts are listed in the detainee profile modal) and read-only aggregate **📈 Dashboard** charts; blocked from Analytics, Spreadsheet Grid, Penpal Coord, and unmatched records.
 - **📊 Deterministic Relational Normalization & Formula Sanitization:**
@@ -29,7 +29,7 @@
 - **🎨 Light/Dark Theme & Branding:** The app header reads **Abide In Love - Database**. A header toggle (also on the sign-in screen) switches the full app between Light (default) and Dark modes using the blue-teal two-tone theme; the choice is a per-user browser `localStorage` preference only (never stored in the database, never an auth token).
 - **🔬 Advanced Analytics & Historical Census:**
   - **UI notes:** The Admin tab's *Normalized Relational Entities* card shows live clickable counts for all 9 relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `correspondence_notes`, `facilities`, `agencies`, `habeas`), opening a server-paginated Admin Entity Inspector modal (`AdminEntityInspectorModal`) to audit grouped counts, repeats (`>1`), and raw rows. Spreadsheet cells open a centered multiline editor modal (Ctrl/Cmd+Enter saves, Esc cancels); derived columns (`Days in GCJ`, `Day Wait`, `Returned?`, `Corr. Notes`) are read-only. The Dashboard world heat map uses an 8-step red ramp on a square-root scale with a data-driven legend of count ranges and hover tooltips (country, detainee count, share).
-  - Penpal Coordinator / Analyst / Admin workbench offering cohort filters, allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, facility transfer flows, legal/charge/habeas outcomes, server-sortable paginated drill-downs, and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
+  - Analyst / Admin workbench (not available to group-scoped Penpal Coordinators) offering cohort filters, allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, facility transfer flows, legal/charge/habeas outcomes, server-sortable paginated drill-downs, and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
 - **🧹 Automated 3-Year Retention Lifecycle:**
   - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` and purges completed detentions older than 3 years, cascading to orphaned charges, legal proceedings, `habeas` notes, correspondence, correspondence notes, detainees, and raw staging rows.
 
@@ -66,10 +66,10 @@ aildata/
 │   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
 │   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
-│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, PenpalGroupsPanel, PenpalGroupBadge, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
-│   ├── theme/                  # Light/Dark two-tone deep teal / ice aqua theme tokens (colors.ts) and per-user toggle context (ThemeContext.tsx)
+│   ├── theme/                  # Light/Dark two-tone deep teal / ice aqua theme tokens (colors.ts) and per-user toggle context (ThemeContext.tsx), penpal group color palette (groupColors.ts)
 │   └── views/                  # DashboardView, MyPenpalsView, PenpalCoordinatorView, ChangeReportsView, AnalyticsView,
 │                               # SpreadsheetView, ImportFileView, AddRecordView, AdminView, AuthView
 ├── worker/
@@ -82,10 +82,11 @@ aildata/
 │       ├── deduplicator.ts     # Pre-flight duplicate analysis & curated ingestion commit engine
 │       ├── analytics.ts        # Multi-dimensional cohort pivot, LOS, facility flow, and drill-down engine
 │       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, and period comparison engine
+│       ├── penpalGroups.ts     # Penpal group palette/validation & coordinator group-scope SQL helpers
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       ├── entityInspector.ts  # Allowlisted, bounded Admin entity counts, repeats (>1) & row inspector
 │       └── retention.ts        # 3-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0024_*.sql)
+├── migrations/                 # D1 SQL migrations (0002_ through 0025_*.sql)
 ├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
@@ -125,31 +126,37 @@ aildata/
 | `POST /api/admin/users/:id/reset-invite` | **Admin** (+ Step-Up) | Issues a fresh hashed activation link and revokes passwords, OAuth accounts, passkeys & sessions (`INVITE_RESET`) |
 | `POST /api/admin/users/:id/password` | **Admin** (+ Step-Up) | Direct password reset (>= 8 chars) and session revocation (`PASSWORD_RESET`) |
 | `DELETE /api/admin/users/:id` | **Admin** (+ Step-Up) | Auto-ends active penpal matches then permanently deletes user account with self/sole-admin protections (`USER_DELETED`) |
-| `GET /api/records/categories` | Viewer+ (blocked for `penpal`) | Returns newest-first import batch breakdown with staging/relational counts, `latestImportedAt`, `runCount`, and per-run `runs[]` summaries |
-| `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized detainees (`limit` `1..1000`); `penpal` unconditionally scoped to own active/former matches; coordinator/analyst/admin support `?myMatches=true` plus custody & penpal filters |
+| `GET /api/records/categories` | Viewer / Analyst / Admin (blocked for `penpal` & `penpal_coordinator`) | Returns newest-first import batch breakdown with staging/relational counts, `latestImportedAt`, `runCount`, and per-run `runs[]` summaries |
+| `GET /api/detainees` | All roles (`penpal` scoped) | Returns paginated normalized detainees (`limit` `1..1000`); `penpal` unconditionally scoped to own active/former matches; `penpal_coordinator` additionally scoped server-side to detainees actively matched to members of their group(s); coordinator/analyst/admin support `?myMatches=true` plus custody & penpal filters |
 | `GET /api/detainees/:id` | All roles (`penpal` scoped) | Returns full master-detail relational profile, correspondence history & check-in notes (`404` for `penpal` on unmatched IDs) |
-| `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`) |
-| `POST /api/detainees/:id/change-reports` | **Penpal** (active match) / **Coordinator+** | Submits a pending A#, Country of Origin, or EOIR Case Status change report (`CHANGE_REPORT_SUBMITTED`) |
+| `POST /api/detainees/:id/correspondence-notes` | **Penpal** (active match) / **Coordinator+** (coordinators: in-group matches only, `404` otherwise) | Logs dated correspondence check-in note (`CORRESPONDENCE_NOTE_ADDED`) |
+| `POST /api/detainees/:id/change-reports` | **Penpal** (active match) / **Coordinator+** (coordinators: in-group matches only, `404` otherwise) | Submits a pending A#, Country of Origin, or EOIR Case Status change report (`CHANGE_REPORT_SUBMITTED`) |
 | `GET /api/change-reports` | **Penpal** (own) / **Analyst+** (all) | Lists pending/reviewed change reports with live current values & status counts (`viewer` blocked) |
 | `POST /api/change-reports/:id/review` | **Analyst** / **Admin** | Approves (normalizes & atomically applies to D1) or rejects a pending change report (`CHANGE_REPORT_APPROVED` / `CHANGE_REPORT_REJECTED`) |
-| `POST /api/detainees/:id/support-reports` | **Penpal** (matched) / **Coordinator+** | Logs a Commissary / IC Solutions / Goldpass / Other dollar amount & date report (`SUPPORT_REPORT_SUBMITTED`) |
-| `GET /api/support-reports` | **Penpal** (own) / **Coordinator+** (all) | Lists support reports with grand total & per-product totals (`viewer` blocked) |
+| `POST /api/detainees/:id/support-reports` | **Penpal** (matched) / **Coordinator+** (coordinators: in-group matches only, `404` otherwise) | Logs a Commissary / IC Solutions / Goldpass / Other dollar amount & date report (`SUPPORT_REPORT_SUBMITTED`) |
+| `GET /api/support-reports` | **Penpal** (own) / **Coordinator+** (all; coordinators limited to their group(s)) | Lists support reports with grand total & per-product totals (`viewer` blocked) |
 | `DELETE /api/support-reports/:id` | **Admin** | Deletes a support report (`SUPPORT_REPORT_DELETED`) |
 | `GET /api/stats` | All roles | Returns aggregate-only server-side SQL analytics (supports `?asOf=YYYY-MM-DD`, zero individual PII) and live row counts for all normalized relational tables |
 | `GET /api/records` | **Analyst** | Returns paginated raw staging snapshots (`limit` `1..500`, optional `?category=`) |
-| `PATCH /api/detainees/:id` | **Coordinator** (corr-only) / **Analyst+** | `penpal_coordinator` edits `penpal`/`penpal_user_id`/`loc_note` only; `analyst`/`admin` edit all fields |
-| `GET /api/penpals/volunteers` | **Coordinator+** | Active penpal-eligible user directory (`penpal` sorted first; coordinator/analyst/admin below; `viewer` excluded) with caseloads, unlinked legacy names, and coverage summary |
-| `POST /api/penpals/link-legacy` | **Coordinator+** | Batch-links legacy free-text penpal names to an active non-viewer user account (`PENPAL_ACCOUNT_LINKED`) |
-| `POST /api/penpals/export` | **Coordinator+** | Audited, formula-safe CSV export of scoped penpal/mailing rosters (`PENPAL_ROSTER_EXPORTED`) |
+| `PATCH /api/detainees/:id` | **Coordinator** (corr-only) / **Analyst+** | `penpal_coordinator` (in-group detainees only; may only assign members of their group(s)) edits `penpal`/`penpal_user_id`/`loc_note` only; `analyst`/`admin` edit all fields |
+| `GET /api/penpal-groups` | **Non-viewer** (role-scoped) | Lists color-themed penpal groups: `admin`/`analyst` see all with members; `penpal_coordinator` sees only groups they belong to (with members); `penpal` sees only their own group's name/color (never the roster) |
+| `POST /api/penpal-groups` | **Analyst+** | Creates a group (`name`, `color` ∈ blue/orange/green/purple/red/teal/pink/yellow; `409` on duplicate name; audited `PENPAL_GROUP_CREATED`) |
+| `PATCH /api/penpal-groups/:id` | **Analyst+** | Renames/recolors a group (`PENPAL_GROUP_UPDATED`) |
+| `DELETE /api/penpal-groups/:id` | **Analyst+** | Deletes a group and its memberships; matches/notes untouched (`PENPAL_GROUP_DELETED`) |
+| `POST /api/penpal-groups/:id/members` | **Analyst+** | Adds a `penpal`/`penpal_coordinator` (`{ userId }`); a penpal is moved out of any previous group (`PENPAL_GROUP_MEMBER_ADDED`) |
+| `DELETE /api/penpal-groups/:id/members/:userId` | **Analyst+** | Removes a member (`PENPAL_GROUP_MEMBER_REMOVED`) |
+| `GET /api/penpals/volunteers` | **Coordinator+** (group-scoped for `penpal_coordinator`) | Active penpal-eligible user directory (`penpal` sorted first; coordinator/analyst/admin below; `viewer` excluded) with caseloads, unlinked legacy names, and coverage summary |
+| `POST /api/penpals/link-legacy` | **Analyst+** | Batch-links legacy free-text penpal names to an active non-viewer user account (`PENPAL_ACCOUNT_LINKED`) |
+| `POST /api/penpals/export` | **Coordinator+** (group-scoped for `penpal_coordinator`) | Audited, formula-safe CSV export of scoped penpal/mailing rosters (`PENPAL_ROSTER_EXPORTED`) |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (up to 50,000 rows / 100 MB) |
 | `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, single-open-stay invariant, validated `penpal_user_id` & verified-email penpal auto-linking (up to 50,000 combined rows / 100 MB) |
 | `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables with validated `penpal_user_id` & verified-email penpal auto-linking (up to 50,000 rows / 100 MB) |
 | `POST /api/export` | **Analyst** | Bulk exports up to 1,000 rows (audit-logged `DATA_EXPORTED`) |
-| `GET /api/analytics/options` | **Coordinator+** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
-| `POST /api/analytics/summary` | **Coordinator+** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
-| `POST /api/analytics/drilldown` | **Coordinator+** | Deterministically paginated detainee drill-down with allowlisted full-slice sorting (`sortBy`, `sortOrder`) |
-| `POST /api/analytics/timeseries` | **Coordinator+** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
-| `POST /api/analytics/compare` | **Coordinator+** | Side-by-side custom date window comparison with metric deltas |
+| `GET /api/analytics/options` | **Analyst+** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
+| `POST /api/analytics/summary` | **Analyst+** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
+| `POST /api/analytics/drilldown` | **Analyst+** | Deterministically paginated detainee drill-down with allowlisted full-slice sorting (`sortBy`, `sortOrder`) |
+| `POST /api/analytics/timeseries` | **Analyst+** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
+| `POST /api/analytics/compare` | **Analyst+** | Side-by-side custom date window comparison with metric deltas |
 | `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped import batch deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`, optional `&runId=<import_run_id\|legacy>`) |
 | `DELETE /api/records` | **Admin** (+ Step-Up) | Scoped database reset (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Triggers 3-year retention rollup and cascading ephemeral purge on demand |

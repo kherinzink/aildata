@@ -175,6 +175,7 @@ export interface DetaineeDetail {
   correspondence: Record<string, any>[];
   correspondenceNotes?: CorrespondenceNote[];
   canAddCorrespondenceNote?: boolean;
+  canEditCorrespondence?: boolean;
   hasActivePenpalMatch?: boolean;
 }
 
@@ -183,6 +184,7 @@ export interface PenpalVolunteer {
   name: string;
   email: string;
   role?: UserRole;
+  groupIds?: number[];
   activeMatches: number;
   totalMatches: number;
   createdAt?: string | null;
@@ -1265,6 +1267,79 @@ export async function deleteSupportReport(reportId: number): Promise<void> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to delete support report');
+}
+
+export interface PenpalGroupMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  status: string;
+}
+
+export interface PenpalGroup {
+  id: number;
+  name: string;
+  color: string;
+  createdAt?: string | null;
+  memberCount: number;
+  /** Empty for penpal accounts (they only see their own group's name/color). */
+  members: PenpalGroupMember[];
+}
+
+export interface PenpalGroupListResponse {
+  groups: PenpalGroup[];
+  colors: string[];
+  canManage: boolean;
+}
+
+export async function getPenpalGroups(): Promise<PenpalGroupListResponse> {
+  const res = await apiFetch(`${API_URL}/api/penpal-groups`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to load penpal groups');
+  return data;
+}
+
+export async function createPenpalGroup(name: string, color: string): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/penpal-groups`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, color }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to create group');
+}
+
+export async function updatePenpalGroup(id: number, patch: { name?: string; color?: string }): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/penpal-groups/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update group');
+}
+
+export async function deletePenpalGroup(id: number): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/penpal-groups/${id}`, { method: 'DELETE' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to delete group');
+}
+
+export async function addPenpalGroupMember(groupId: number, userId: string): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/penpal-groups/${groupId}/members`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to add group member');
+}
+
+export async function removePenpalGroupMember(groupId: number, userId: string): Promise<void> {
+  const res = await apiFetch(`${API_URL}/api/penpal-groups/${groupId}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to remove group member');
 }
 
 export async function getPenpalVolunteers(): Promise<PenpalDirectoryResponse> {
