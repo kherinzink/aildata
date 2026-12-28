@@ -43,7 +43,7 @@ type ModuleTab = 'all' | 'pivot' | 'los' | 'flows' | 'legal' | 'timeseries';
 const DRILLDOWN_COLUMNS: {
   key: AnalyticsDrilldownSortBy;
   label: string;
-  colStyle: 'ddColName' | 'ddColSm' | 'ddColMd' | 'ddColXs';
+  colStyle: 'ddColName' | 'ddColSm' | 'ddColMd' | 'ddColNote' | 'ddColXs';
   defaultOrder: AnalyticsDrilldownSortOrder;
 }[] = [
   { key: 'name', label: 'Name', colStyle: 'ddColName', defaultOrder: 'asc' },
@@ -53,7 +53,9 @@ const DRILLDOWN_COLUMNS: {
   { key: 'departure_date', label: 'Exit Date', colStyle: 'ddColSm', defaultOrder: 'desc' },
   { key: 'days_in_gcj', label: 'Days', colStyle: 'ddColXs', defaultOrder: 'desc' },
   { key: 'came_from', label: 'Came From', colStyle: 'ddColMd', defaultOrder: 'asc' },
+  { key: 'came_from_note', label: 'Came From Note', colStyle: 'ddColNote', defaultOrder: 'asc' },
   { key: 'sent_to', label: 'Exit / Sent To', colStyle: 'ddColMd', defaultOrder: 'asc' },
+  { key: 'sent_to_note', label: 'Sent To Note', colStyle: 'ddColNote', defaultOrder: 'asc' },
   { key: 'judge_ordered', label: 'Judge Order', colStyle: 'ddColMd', defaultOrder: 'asc' },
 ];
 
@@ -380,6 +382,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
       exit_outcome: d.exit_outcome,
       sent_to_note: d.sent_to_note,
       delivering_agency: d.delivering_agency,
+      initialDetentionId: d.detention_id,
       charges: d.charges_summary ? d.charges_summary.split(';').map(c => c.trim()).filter(Boolean) : [],
       judge_ordered: d.judge_ordered,
       decision_date: d.decision_date,
@@ -395,7 +398,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
       getDetaineeDetail(d.id)
         .then(full => {
           const stays = buildDetentionStays(full.detentions, full.charges, full.legalProceedings);
-          const stay = stays[0];
+          const stay = (d.detention_id ? stays.find(s => s.id === d.detention_id) : undefined) || stays[0];
           const corrList = Array.isArray(full.correspondence) ? full.correspondence : [];
           const activeCorr = corrList.find(
             (c: any) => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
@@ -1166,26 +1169,49 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     <Text style={styles.emptyText}>No origin facilities recorded for the current filters.</Text>
                   ) : (
                     summary.facilityFlows.topOrigins.map(item => (
-                      <TouchableOpacity
-                        key={item.facility}
-                        style={styles.listRow}
-                        onPress={() => openDrilldown(`Came From: ${item.facility}`, { cameFrom: item.facility })}
-                      >
+                      <View key={item.facility} style={styles.listRow}>
                         <View style={{ flex: 1, paddingRight: 8 }}>
-                          <Text style={styles.listRowTitle} numberOfLines={1}>{item.facility}</Text>
+                          <TouchableOpacity
+                            onPress={() => openDrilldown(`Came From: ${item.facility}`, { cameFrom: item.facility })}
+                            activeOpacity={0.7}
+                          >
+                            <Text style={styles.listRowTitle} numberOfLines={1}>{item.facility}</Text>
+                          </TouchableOpacity>
                           {(item.avgDaysPrior !== null || (item.withNoteCount || 0) > 0) && (
-                            <Text style={styles.listRowSub}>
-                              {[
-                                item.avgDaysPrior !== null ? `Avg prior: ${item.avgDaysPrior}d` : null,
-                                (item.withNoteCount || 0) > 0 ? `${item.withNoteCount} with note` : null,
-                              ]
-                                .filter(Boolean)
-                                .join(' • ')}
-                            </Text>
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                              {item.avgDaysPrior !== null && (
+                                <Text style={styles.listRowSub}>Avg prior: {item.avgDaysPrior}d</Text>
+                              )}
+                              {(item.withNoteCount || 0) > 0 && (
+                                <TouchableOpacity
+                                  style={[styles.noteFilterPill, { backgroundColor: theme.accentTint, borderColor: theme.accentBorder }]}
+                                  onPress={() =>
+                                    openDrilldown(
+                                      `Came From: ${item.facility} (with notes)`,
+                                      { cameFrom: item.facility, hasCameFromNote: true },
+                                      1,
+                                      undefined,
+                                      'came_from_note',
+                                      'asc'
+                                    )
+                                  }
+                                  activeOpacity={0.7}
+                                >
+                                  <Text style={[styles.noteFilterPillText, { color: theme.primaryText }]}>
+                                    📝 {item.withNoteCount} with note
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
                           )}
                         </View>
-                        <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
-                      </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => openDrilldown(`Came From: ${item.facility}`, { cameFrom: item.facility })}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
+                        </TouchableOpacity>
+                      </View>
                     ))
                   )}
                 </View>
@@ -1197,23 +1223,46 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     <Text style={styles.emptyText}>No destination facilities recorded for the current filters.</Text>
                   ) : (
                     summary.facilityFlows.topDestinations.map(item => (
-                      <TouchableOpacity
-                        key={item.facility}
-                        style={styles.listRow}
-                        onPress={() => openDrilldown(`Sent To: ${item.facility}`, { sentTo: item.facility })}
-                      >
+                      <View key={item.facility} style={styles.listRow}>
                         <View style={{ flex: 1, paddingRight: 8 }}>
-                          <Text style={styles.listRowTitle} numberOfLines={1}>
-                            {item.facility}
-                          </Text>
-                          {(item.withNoteCount || 0) > 0 && (
-                            <Text style={styles.listRowSub}>
-                              {item.withNoteCount} with destination note
+                          <TouchableOpacity
+                            onPress={() => openDrilldown(`Sent To: ${item.facility}`, { sentTo: item.facility })}
+                            activeOpacity={0.7}
+                          >
+                            <Text style={styles.listRowTitle} numberOfLines={1}>
+                              {item.facility}
                             </Text>
+                          </TouchableOpacity>
+                          {(item.withNoteCount || 0) > 0 && (
+                            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
+                              <TouchableOpacity
+                                style={[styles.noteFilterPill, { backgroundColor: theme.accentTint, borderColor: theme.accentBorder }]}
+                                onPress={() =>
+                                  openDrilldown(
+                                    `Sent To: ${item.facility} (with notes)`,
+                                    { sentTo: item.facility, hasSentToNote: true },
+                                    1,
+                                    undefined,
+                                    'sent_to_note',
+                                    'asc'
+                                  )
+                                }
+                                activeOpacity={0.7}
+                              >
+                                <Text style={[styles.noteFilterPillText, { color: theme.primaryText }]}>
+                                  📝 {item.withNoteCount} with note
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
                           )}
                         </View>
-                        <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
-                      </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => openDrilldown(`Sent To: ${item.facility}`, { sentTo: item.facility })}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
+                        </TouchableOpacity>
+                      </View>
                     ))
                   )}
                 </View>
@@ -1784,78 +1833,79 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               </TouchableOpacity>
             </View>
 
-            <View style={styles.ddHeaderRow}>
-              {DRILLDOWN_COLUMNS.map(col => {
-                const isActive = drilldownSortBy === col.key;
-                const arrow = isActive ? (drilldownSortOrder === 'asc' ? ' ▲' : ' ▼') : '';
-                return (
-                  <TouchableOpacity
-                    key={col.key}
-                    style={[styles[col.colStyle], styles.ddHeaderCell]}
-                    onPress={() => handleDrilldownSort(col.key, col.defaultOrder)}
-                    activeOpacity={0.7}
-                    accessibilityLabel={`Sort by ${col.label}`}
-                  >
-                    <Text
-                      style={[styles.ddHeaderText, isActive && styles.ddHeaderTextActive]}
-                      numberOfLines={1}
-                    >
-                      {col.label}{arrow}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
             {drilldownLoading ? (
               <View style={styles.modalLoading}>
                 <ActivityIndicator size="large" color={theme.primaryText} />
               </View>
-            ) : drilldownRows.length === 0 ? (
-              <View style={styles.modalLoading}>
-                <Text style={styles.emptyText}>No matching records found.</Text>
-              </View>
             ) : (
-              <ScrollView style={styles.modalBody}>
-                {drilldownRows.map(r => (
-                  <TouchableOpacity
-                    key={`${r.id}_${r.detention_id}`}
-                    style={styles.ddRow}
-                    onPress={() => handleOpenDetainee(r)}
-                  >
-                    <Text style={[styles.ddColName, styles.ddLinkText]} numberOfLines={1}>
-                      {r.name || 'UNKNOWN'}
-                    </Text>
-                    <Text style={styles.ddColSm} numberOfLines={1}>{r.jacket_number || '—'}</Text>
-                    <Text style={styles.ddColMd} numberOfLines={1}>{r.country || 'Unknown'}</Text>
-                    <Text style={styles.ddColSm} numberOfLines={1}>{r.book_date_gcj || '—'}</Text>
-                    <Text style={styles.ddColSm} numberOfLines={1}>
-                      {!r.departure_date || ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(r.departure_date).trim().toLowerCase())
-                        ? 'In Custody'
-                        : r.departure_date}
-                    </Text>
-                    <Text style={styles.ddColXs} numberOfLines={1}>{r.days_in_gcj != null ? `${r.days_in_gcj}d` : '—'}</Text>
-                    <Text style={styles.ddColMd} numberOfLines={1}>
-                      {r.came_from
-                        ? r.came_from_note
-                          ? `${r.came_from} • ${r.came_from_note}`
-                          : r.came_from
-                        : r.came_from_note || '—'}
-                    </Text>
-                    <Text style={styles.ddColMd} numberOfLines={1}>
-                      {r.sent_to
-                        ? r.sent_to_note
-                          ? `${r.sent_to} • ${r.sent_to_note}`
-                          : r.sent_to
-                        : r.exit_outcome
-                          ? r.sent_to_note
-                            ? `${r.exit_outcome} • ${r.sent_to_note}`
-                            : r.exit_outcome
-                          : r.sent_to_note || '—'}
-                    </Text>
-                    <Text style={styles.ddColMd} numberOfLines={1}>{r.judge_ordered || '—'}</Text>
-                  </TouchableOpacity>
-                ))}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator
+                style={{ flexShrink: 1 }}
+                contentContainerStyle={{ flexGrow: 1, minHeight: 0 }}
+              >
+                <View style={{ minWidth: 1295, flex: 1, minHeight: 0 }}>
+                  <View style={styles.ddHeaderRow}>
+                    {DRILLDOWN_COLUMNS.map(col => {
+                      const isActive = drilldownSortBy === col.key;
+                      const arrow = isActive ? (drilldownSortOrder === 'asc' ? ' ▲' : ' ▼') : '';
+                      return (
+                        <TouchableOpacity
+                          key={col.key}
+                          style={[styles[col.colStyle], styles.ddHeaderCell]}
+                          onPress={() => handleDrilldownSort(col.key, col.defaultOrder)}
+                          activeOpacity={0.7}
+                          accessibilityLabel={`Sort by ${col.label}`}
+                        >
+                          <Text
+                            style={[styles.ddHeaderText, isActive && styles.ddHeaderTextActive]}
+                            numberOfLines={1}
+                          >
+                            {col.label}{arrow}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+
+                  {drilldownRows.length === 0 ? (
+                    <View style={styles.modalLoading}>
+                      <Text style={styles.emptyText}>No matching records found.</Text>
+                    </View>
+                  ) : (
+                    <ScrollView style={styles.modalBody}>
+                      {drilldownRows.map(r => (
+                        <TouchableOpacity
+                          key={`${r.id}_${r.detention_id}`}
+                          style={styles.ddRow}
+                          onPress={() => handleOpenDetainee(r)}
+                        >
+                          <Text style={[styles.ddColName, styles.ddLinkText]} numberOfLines={1}>
+                            {r.name || 'UNKNOWN'}
+                          </Text>
+                          <Text style={styles.ddColSm} numberOfLines={1}>{r.jacket_number || '—'}</Text>
+                          <Text style={styles.ddColMd} numberOfLines={1}>{r.country || 'Unknown'}</Text>
+                          <Text style={styles.ddColSm} numberOfLines={1}>{r.book_date_gcj || '—'}</Text>
+                          <Text style={styles.ddColSm} numberOfLines={1}>
+                            {!r.departure_date || ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(r.departure_date).trim().toLowerCase())
+                              ? 'In Custody'
+                              : r.departure_date}
+                          </Text>
+                          <Text style={styles.ddColXs} numberOfLines={1}>{r.days_in_gcj != null ? `${r.days_in_gcj}d` : '—'}</Text>
+                          <Text style={styles.ddColMd} numberOfLines={1}>{r.came_from || '—'}</Text>
+                          <Text style={styles.ddColNote} numberOfLines={2}>{r.came_from_note || '—'}</Text>
+                          <Text style={styles.ddColMd} numberOfLines={1}>
+                            {r.sent_to && r.exit_outcome && r.exit_outcome !== 'Transferred'
+                              ? `${r.sent_to} (${r.exit_outcome})`
+                              : r.sent_to || r.exit_outcome || '—'}
+                          </Text>
+                          <Text style={styles.ddColNote} numberOfLines={2}>{r.sent_to_note || '—'}</Text>
+                          <Text style={styles.ddColMd} numberOfLines={1}>{r.judge_ordered || '—'}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  )}
+                </View>
               </ScrollView>
             )}
 
@@ -2584,7 +2634,7 @@ const baseStyles = StyleSheet.create({
   },
   modalCard: {
     width: '100%',
-    maxWidth: 960,
+    maxWidth: 1320,
     maxHeight: '88%' as any,
     backgroundColor: '#ffffff',
     borderRadius: 12,
@@ -2658,10 +2708,24 @@ const baseStyles = StyleSheet.create({
     borderBottomColor: '#f1f5f9',
     alignItems: 'center',
   },
-  ddColName: { flex: 1.8, paddingRight: 6 },
-  ddColMd: { flex: 1.1, fontSize: 12, color: '#334155', paddingRight: 6 },
-  ddColSm: { flex: 0.9, fontSize: 12, color: '#334155', paddingRight: 6 },
-  ddColXs: { flex: 0.55, fontSize: 12, color: '#334155', paddingRight: 6 },
+  ddColName: { width: 155, paddingRight: 8 },
+  ddColMd: { width: 118, fontSize: 12, color: '#334155', paddingRight: 8 },
+  ddColNote: { width: 155, fontSize: 11, color: '#475569', paddingRight: 8 },
+  ddColSm: { width: 90, fontSize: 12, color: '#334155', paddingRight: 8 },
+  ddColXs: { width: 52, fontSize: 12, color: '#334155', paddingRight: 8 },
+  noteFilterPill: {
+    backgroundColor: '#e0f4f7',
+    borderColor: '#7bc6d4',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 1,
+  },
+  noteFilterPillText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#1c576d',
+  },
   ddLinkText: {
     fontSize: 12,
     fontWeight: '700',

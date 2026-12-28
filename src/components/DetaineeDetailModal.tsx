@@ -147,6 +147,7 @@ export interface DetaineeDetailRecord {
   sent_to_note?: string;
   delivering_agency?: string;
   duplicate_jacket_returned?: string;
+  initialDetentionId?: string;
   stays?: DetentionStayDetail[];
   // Charges & Legal
   charges?: string[];
@@ -199,6 +200,13 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   // Multi-booking / stays state
   const [staysList, setStaysList] = useState<DetentionStayDetail[]>([]);
   const [selectedStayIndex, setSelectedStayIndex] = useState<number>(0);
+  const userPickedStayRef = React.useRef<boolean>(false);
+
+  const findInitialStayIndex = (stays: DetentionStayDetail[], targetId?: string): number => {
+    if (!targetId || stays.length === 0) return 0;
+    const found = stays.findIndex(s => s.id === targetId);
+    return found >= 0 ? found : 0;
+  };
 
   // Penpal editing, history & check-in notes state
   const [activePenpal, setActivePenpal] = useState<string>('');
@@ -251,13 +259,15 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   useEffect(() => {
     if (detainee) {
       const nextStays = Array.isArray(detainee.stays) ? detainee.stays : [];
+      const initialIdx = findInitialStayIndex(nextStays, detainee.initialDetentionId);
+      userPickedStayRef.current = false;
       setStaysList(nextStays);
-      setSelectedStayIndex(0);
-      const firstStay = nextStays[0];
+      setSelectedStayIndex(initialIdx);
+      const initialStay = nextStays[initialIdx];
       setLocalDates({
-        book_date_gcj: firstStay?.book_date_gcj || detainee.book_date_gcj || '',
-        departure_date: firstStay ? (firstStay.departure_date || '') : (detainee.departure_date || ''),
-        decision_date: firstStay ? (firstStay.decision_date || '') : (detainee.decision_date || '')
+        book_date_gcj: initialStay?.book_date_gcj || detainee.book_date_gcj || '',
+        departure_date: initialStay ? (initialStay.departure_date || '') : (detainee.departure_date || ''),
+        decision_date: initialStay ? (initialStay.decision_date || '') : (detainee.decision_date || '')
       });
       setActivePenpal(detainee.penpal || '');
       setConfirmDisablePenpal(false);
@@ -286,7 +296,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setPenpalDraft(detainee.penpal || '');
       setToastMessage(null);
     }
-  }, [detainee?.id]);
+  }, [detainee?.id, detainee?.initialDetentionId]);
 
   // Fetch logged commissary / support amounts for this detainee when profile opens
   const supportReportsMineOnly =
@@ -334,7 +344,12 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     if (!detainee) return;
     if (Array.isArray(detainee.stays) && detainee.stays.length > 0) {
       setStaysList(detainee.stays);
-      const idx = selectedStayIndex < detainee.stays.length ? selectedStayIndex : 0;
+      const idx = !userPickedStayRef.current && detainee.initialDetentionId
+        ? findInitialStayIndex(detainee.stays, detainee.initialDetentionId)
+        : (selectedStayIndex < detainee.stays.length ? selectedStayIndex : 0);
+      if (idx !== selectedStayIndex) {
+        setSelectedStayIndex(idx);
+      }
       const st = detainee.stays[idx];
       if (st) {
         setLocalDates({
@@ -374,6 +389,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     staysList.length > 0 ? (staysList[selectedStayIndex] || staysList[0]) : null;
 
   const handleSelectStay = (idx: number) => {
+    userPickedStayRef.current = true;
     setSelectedStayIndex(idx);
     const st = staysList[idx];
     if (st) {
@@ -818,9 +834,9 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   <Text style={styles.label}>Came From</Text>
                   <Text style={styles.value}>{displayCameFrom || 'N/A'}</Text>
                 </View>
-                {Boolean(displayCameFromNote) && (
+                {Boolean(displayCameFromNote?.trim()) && (
                   <View style={styles.fieldFull}>
-                    <Text style={styles.label}>Origin / Came From Note</Text>
+                    <Text style={styles.label}>Came From Note</Text>
                     <Text style={styles.value}>{displayCameFromNote}</Text>
                   </View>
                 )}
@@ -832,9 +848,9 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   <Text style={styles.label}>Sent To Facility</Text>
                   <Text style={styles.value}>{displaySentToFacility || 'N/A'}</Text>
                 </View>
-                {Boolean(displaySentToNote) && (
+                {Boolean(displaySentToNote?.trim()) && (
                   <View style={styles.fieldFull}>
-                    <Text style={styles.label}>Destination / Exit Note</Text>
+                    <Text style={styles.label}>Sent To Note</Text>
                     <Text style={styles.value}>{displaySentToNote}</Text>
                   </View>
                 )}

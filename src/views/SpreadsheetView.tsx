@@ -283,6 +283,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       'Cell',
       'Days Prior',
       'Came From',
+      'Came From Note',
       'Exit Outcome',
       'Sent To',
       'Sent To Note',

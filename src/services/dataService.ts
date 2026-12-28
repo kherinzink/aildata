@@ -1651,6 +1651,8 @@ export interface AnalyticsDrilldownSlice {
   exitOutcome?: string;
   unmappedDestination?: boolean;
   unmappedOrigin?: boolean;
+  hasCameFromNote?: boolean;
+  hasSentToNote?: boolean;
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -1770,7 +1772,9 @@ export type AnalyticsDrilldownSortBy =
   | 'departure_date'
   | 'days_in_gcj'
   | 'came_from'
+  | 'came_from_note'
   | 'sent_to'
+  | 'sent_to_note'
   | 'exit_outcome'
   | 'judge_ordered';
 

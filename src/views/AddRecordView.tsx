@@ -959,7 +959,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
 
                 <View style={{ gap: 4, marginTop: 8 }}>
                   <Text style={{ fontSize: 12, fontWeight: '600', color: theme.textSecondary }}>
-                    Origin / Came From Note (Optional)
+                    Came From Note (Optional)
                   </Text>
                   <TextInput
                     style={{
@@ -1020,7 +1020,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
 
                 <View style={{ gap: 4, marginTop: 8 }}>
                   <Text style={{ fontSize: 12, fontWeight: '600', color: theme.textSecondary }}>
-                    Destination / Exit Note (Optional)
+                    Sent To Note (Optional)
                   </Text>
                   <TextInput
                     style={{

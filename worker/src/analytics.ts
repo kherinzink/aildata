@@ -46,7 +46,9 @@ export type AnalyticsDrilldownSortBy =
   | 'departure_date'
   | 'days_in_gcj'
   | 'came_from'
+  | 'came_from_note'
   | 'sent_to'
+  | 'sent_to_note'
   | 'exit_outcome'
   | 'judge_ordered';
 
@@ -60,7 +62,9 @@ export const ALLOWED_DRILLDOWN_SORT_FIELDS = new Set<AnalyticsDrilldownSortBy>([
   'departure_date',
   'days_in_gcj',
   'came_from',
+  'came_from_note',
   'sent_to',
+  'sent_to_note',
   'exit_outcome',
   'judge_ordered',
 ]);
@@ -76,6 +80,8 @@ export interface AnalyticsDrilldownSlice {
   exitOutcome?: string;
   unmappedDestination?: boolean;
   unmappedOrigin?: boolean;
+  hasCameFromNote?: boolean;
+  hasSentToNote?: boolean;
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -1114,6 +1120,12 @@ export async function runAnalyticsDrilldown(
       r => !r.came_from?.trim() && Number(r.came_from_note_reviewed || 0) === 0 && Boolean(r.came_from_note?.trim())
     );
   }
+  if (slice.hasCameFromNote) {
+    rows = rows.filter(r => Boolean(r.came_from_note?.trim()));
+  }
+  if (slice.hasSentToNote) {
+    rows = rows.filter(r => Boolean(r.sent_to_note?.trim()));
+  }
   if (slice.agency) {
     const target = slice.agency.trim().toLowerCase();
     rows = rows.filter(r => (r.delivering_agency?.trim().toLowerCase() || 'unknown') === target);
@@ -1191,12 +1203,18 @@ export async function runAnalyticsDrilldown(
       case 'came_from':
         primary = compareNullableText(a.came_from || a.came_from_note, b.came_from || b.came_from_note, dir);
         break;
+      case 'came_from_note':
+        primary = compareNullableText(a.came_from_note, b.came_from_note, dir);
+        break;
       case 'sent_to':
         primary = compareNullableText(
           a.sent_to || a.exit_outcome || a.sent_to_note,
           b.sent_to || b.exit_outcome || b.sent_to_note,
           dir
         );
+        break;
+      case 'sent_to_note':
+        primary = compareNullableText(a.sent_to_note, b.sent_to_note, dir);
         break;
       case 'exit_outcome':
         primary = compareNullableText(a.exit_outcome, b.exit_outcome, dir);
