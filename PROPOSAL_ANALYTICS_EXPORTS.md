@@ -5,7 +5,7 @@
 ## 1. Purpose & Motivation
 Analysts and administrators working in the **Analytics** tab (`src/views/AnalyticsView.tsx`) frequently need to share findings with legal teams, partner organizations, oversight bodies, or researchers. Today, `POST /api/export` (`worker/index.ts`, restricted to `analyst` and `admin`) only dumps raw unfiltered tables (`LIMIT 1000`) with full PII rather than filtered/anonymized analytics exports.
 
-This proposal defines **Module 6: Controlled Aggregate & Filtered Cohort Exports**, introducing **PII-stripped aggregate exports** for safe public/partner reporting alongside **strictly audited, RBAC-gated cohort exports** for internal casework.
+This document describes **Module 7: Controlled Aggregate & Filtered Cohort Exports**, providing **PII-stripped aggregate exports** for safe public/partner reporting alongside **strictly audited, RBAC-gated cohort exports** for internal casework.
 
 ---
 
@@ -14,7 +14,7 @@ This proposal defines **Module 6: Controlled Aggregate & Filtered Cohort Exports
 | Export Mode | Contents | Allowed Roles | PII Included? | Audit Action |
 | :--- | :--- | :--- | :--- | :--- |
 | **Aggregate Summary Export (CSV / JSON)** | Pivot matrix, LOS percentiles/buckets, facility transfer counts, charge frequencies, judge outcomes (counts & percentages only) | `analyst`, `admin` | **No** (PII-stripped) | `ANALYTICS_AGGREGATE_EXPORTED` |
-| **Filtered Cohort Export (CSV / JSON)** | Row-level detainee/detention records matching the active `AnalyticsFilter` + optional drill-down slice | `analyst`, `admin` (configurable: optional admin-only policy toggle) | **Yes** (or Pseudonymized) | `ANALYTICS_COHORT_EXPORTED` |
+| **Filtered Cohort Export (CSV / JSON)** | Row-level detainee/detention records matching the active `AnalyticsFilter` + optional drill-down slice | `analyst`, `admin` | **Yes** (or Pseudonymized) | `ANALYTICS_COHORT_EXPORTED` |
 | **Pseudonymized Cohort Export (CSV / JSON)** | Row-level matching stays (capped at 10,000 rows) with `name`, `jacket_number`, and `ice_case_number` replaced by a per-export salted SHA-256 ID (`subj_<8hex>`), exact age bucketed to `age_group`, `habeas_notes`/`penpal` reduced to `Yes`/`No`, and free-text notes stripped | `analyst`, `admin` | **Stripped / Hashed** | `ANALYTICS_PSEUDONYMIZED_EXPORTED` |
 
 ### Small-Cell Suppression (Optional Privacy Guard for Aggregate Exports)
@@ -22,12 +22,12 @@ This proposal defines **Module 6: Controlled Aggregate & Filtered Cohort Exports
 
 ---
 
-## 3. Proposed API Contract
+## 3. Implemented API Contract
 
 | Method & Path | Minimum Role | Description |
 | :--- | :--- | :--- |
-| `POST /api/analytics/export/aggregate` | `analyst` | Accepts `{ filter, rowDim, colDim, format: 'csv' \| 'json', suppressSmallCells?: boolean }`. Returns downloadable CSV/JSON of Modules 1–4 summaries with `Content-Disposition: attachment`. |
-| `POST /api/analytics/export/cohort` | `analyst` | Accepts `{ filter, slice, format: 'csv' \| 'json', redactionMode: 'full' \| 'pseudonymized', reason?: string }`. Streams matching cohort rows (capped/chunked safely within Worker CPU & memory limits). |
+| `POST /api/analytics/export/aggregate` | `analyst` | Accepts `{ filter, rowDim, colDim, format: 'csv' \| 'json', suppressSmallCells?: boolean }`. Returns downloadable CSV/JSON of Modules 1–4 summaries (including Exit Outcomes and the Post-Decision Bottleneck Watchlist) with `Content-Disposition: attachment`. |
+| `POST /api/analytics/export/cohort` | `analyst` | Accepts `{ filter, slice, format: 'csv' \| 'json', redactionMode: 'full' \| 'pseudonymized', reason?: string }`. Returns matching cohort rows (capped at 10,000 rows) with `Content-Disposition`, `X-Export-Row-Count`, and `X-Export-Truncated` headers exposed via `Access-Control-Expose-Headers`. |
 
 ### CSV Formula Injection Defense (Critical Security Requirement)
 - Because exported CSVs are opened in Excel / LibreOffice Calc, **every string cell starting with `=`, `+`, `-`, `@`, `\t`, or `\r` MUST be neutralized** (prefixed with a leading single quote `'` inside RFC 4180 quotes) to prevent CSV/DDE formula injection attacks from untrusted spreadsheet fields (`charges`, `habeas_notes`, `name`, `penpal`).
@@ -42,7 +42,7 @@ Every export call writes an immutable `audit_logs` record capturing:
 ---
 
 ## 4. UX Integration in `AnalyticsView.tsx`
-- Add an **⬇️ Export** button in the Analytics Workbench header and inside the **Cohort Drill-Down Modal**:
+- An **⬇️ Export** button in the Analytics Workbench header and inside the **Cohort Drill-Down Modal** opens `src/components/AnalyticsExportModal.tsx`:
   - **Export Aggregate Report (Safe / No PII):** CSV or JSON + optional `Suppress counts < 5` toggle.
   - **Export Matching Cohort:** Choose `Pseudonymized (Recommended for sharing)` or `Full Record (Internal PII)` + optional export justification note (recorded in `audit_logs`).
 - Legacy `POST /api/export` in `worker/index.ts` is already restricted to `analyst` and `admin` roles (`403` for `penpal`, `viewer`, and `penpal_coordinator`).

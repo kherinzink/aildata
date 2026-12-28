@@ -71,6 +71,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'LOGIN_FAILED',
       'ACCOUNT_LOCKED',
       'ACCOUNT_UNLOCKED',
+      'PASSWORD_CHANGED',
       'STEP_UP_VERIFIED',
       'STEP_UP_FAILED',
       'ADMIN_SESSIONS_TERMINATED',
