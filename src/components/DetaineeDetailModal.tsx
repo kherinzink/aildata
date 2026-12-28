@@ -40,6 +40,7 @@ export interface DetentionStayDetail {
   days_prior_facility?: string | number | null;
   came_from?: string | null;
   sent_to?: string | null;
+  exit_outcome?: string | null;
   sent_to_note?: string | null;
   delivering_agency?: string | null;
   charges: string[];
@@ -81,7 +82,8 @@ export function buildDetentionStays(
       days_prior_facility: st.days_prior_facility ?? null,
       came_from: st.came_from ?? null,
       sent_to: st.sent_to ?? null,
-      sent_to_note: st.sent_to_note ?? st.sent_to ?? null,
+      exit_outcome: st.exit_outcome ?? null,
+      sent_to_note: st.sent_to_note ?? null,
       delivering_agency: st.delivering_agency ?? null,
       charges: chargesByStay.get(st.id) || [],
       judge_ordered: legal?.judge_ordered ?? null,
@@ -137,6 +139,8 @@ export interface DetaineeDetailRecord {
   days_in_gcj?: string;
   days_prior_facility?: string;
   came_from?: string;
+  sent_to?: string;
+  exit_outcome?: string;
   sent_to_note?: string;
   delivering_agency?: string;
   duplicate_jacket_returned?: string;
@@ -385,7 +389,9 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     : detainee.days_prior_facility;
   const displayAgency = activeStay ? activeStay.delivering_agency : detainee.delivering_agency;
   const displayCameFrom = activeStay ? activeStay.came_from : detainee.came_from;
-  const displaySentTo = activeStay ? (activeStay.sent_to_note || activeStay.sent_to) : detainee.sent_to_note;
+  const displayExitOutcome = activeStay ? activeStay.exit_outcome : detainee.exit_outcome;
+  const displaySentToFacility = activeStay ? activeStay.sent_to : detainee.sent_to;
+  const displaySentToNote = activeStay ? activeStay.sent_to_note : detainee.sent_to_note;
   const displayCharges = activeStay ? activeStay.charges : (detainee.charges || []);
   const displayJudgeOrdered = activeStay ? activeStay.judge_ordered : detainee.judge_ordered;
   const displayNotes = activeStay ? activeStay.notes : detainee.notes;
@@ -808,10 +814,20 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   <Text style={styles.label}>Came From</Text>
                   <Text style={styles.value}>{displayCameFrom || 'N/A'}</Text>
                 </View>
-                <View style={styles.fieldFull}>
-                  <Text style={styles.label}>Sent To / Release Note</Text>
-                  <Text style={styles.value}>{displaySentTo || 'None recorded'}</Text>
+                <View style={styles.field}>
+                  <Text style={styles.label}>Exit Outcome</Text>
+                  <Text style={styles.value}>{displayExitOutcome || 'N/A'}</Text>
                 </View>
+                <View style={styles.field}>
+                  <Text style={styles.label}>Sent To Facility</Text>
+                  <Text style={styles.value}>{displaySentToFacility || 'N/A'}</Text>
+                </View>
+                {Boolean(displaySentToNote) && (
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Destination / Exit Note</Text>
+                    <Text style={styles.value}>{displaySentToNote}</Text>
+                  </View>
+                )}
               </View>
             </View>
 

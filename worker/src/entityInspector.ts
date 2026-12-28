@@ -297,7 +297,9 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         END AS departure_date,
         dt.cell,
         f_from.name AS came_from,
+        dt.exit_outcome,
         f_to.name AS sent_to,
+        dt.sent_to_note,
         a.name AS delivering_agency
       `,
       fromSql: `
@@ -313,7 +315,9 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         `LOWER(COALESCE(dt.jacket_number, '')) LIKE ?`,
         `LOWER(COALESCE(dt.cell, '')) LIKE ?`,
         `LOWER(COALESCE(f_from.name, '')) LIKE ?`,
+        `LOWER(COALESCE(dt.exit_outcome, '')) LIKE ?`,
         `LOWER(COALESCE(f_to.name, '')) LIKE ?`,
+        `LOWER(COALESCE(dt.sent_to_note, '')) LIKE ?`,
         `LOWER(COALESCE(a.name, '')) LIKE ?`,
       ],
       columns: [
@@ -323,7 +327,9 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         { key: 'departure_date', label: 'Exit Date' },
         { key: 'cell', label: 'Cell' },
         { key: 'came_from', label: 'Came From' },
+        { key: 'exit_outcome', label: 'Exit Outcome' },
         { key: 'sent_to', label: 'Sent To' },
+        { key: 'sent_to_note', label: 'Destination Note' },
         { key: 'delivering_agency', label: 'Agency' },
       ],
     },
@@ -734,7 +740,8 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
           f.name AS label,
           (COALESCE(cf.c, 0) + COALESCE(st.c, 0)) AS count,
           COALESCE(cf.c, 0) AS came_from_count,
-          COALESCE(st.c, 0) AS sent_to_count
+          COALESCE(st.c, 0) AS sent_to_count,
+          COALESCE(al.aliases, '') AS aliases
         `,
         fromSql: `
           FROM facilities f
@@ -750,14 +757,20 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
             WHERE sent_to IS NOT NULL
             GROUP BY sent_to
           ) st ON st.fid = f.id
+          LEFT JOIN (
+            SELECT facility_id AS fid, GROUP_CONCAT(alias_norm, ', ') AS aliases
+            FROM facility_aliases
+            GROUP BY facility_id
+          ) al ON al.fid = f.id
         `,
         groupBySql: '',
-        searchExprs: [`LOWER(COALESCE(f.name, '')) LIKE ?`],
+        searchExprs: [`LOWER(COALESCE(f.name, '')) LIKE ?`, `LOWER(COALESCE(al.aliases, '')) LIKE ?`],
         columns: [
           { key: 'label', label: 'Facility Name' },
           { key: 'count', label: 'Total Refs', align: 'right' },
           { key: 'came_from_count', label: 'Came From', align: 'right' },
           { key: 'sent_to_count', label: 'Sent To', align: 'right' },
+          { key: 'aliases', label: 'Aliases' },
         ],
       },
     },

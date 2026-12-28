@@ -32,6 +32,7 @@ import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 import { DatePickerInput } from '../components/DatePicker';
 import { LineChart } from '../components/Charts';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
+import { DestinationCleanupModal } from '../components/DestinationCleanupModal';
 
 interface AnalyticsViewProps {
   onDataChanged?: () => void;
@@ -52,6 +53,7 @@ const DRILLDOWN_COLUMNS: {
   { key: 'departure_date', label: 'Exit Date', colStyle: 'ddColSm', defaultOrder: 'desc' },
   { key: 'days_in_gcj', label: 'Days', colStyle: 'ddColXs', defaultOrder: 'desc' },
   { key: 'came_from', label: 'Came From', colStyle: 'ddColMd', defaultOrder: 'asc' },
+  { key: 'sent_to', label: 'Exit / Sent To', colStyle: 'ddColMd', defaultOrder: 'asc' },
   { key: 'judge_ordered', label: 'Judge Order', colStyle: 'ddColMd', defaultOrder: 'asc' },
 ];
 
@@ -64,6 +66,7 @@ const DIMENSION_LABELS: { key: PivotDimension; label: string }[] = [
   { key: 'agency', label: 'Delivering Agency' },
   { key: 'came_from', label: 'Came From Facility' },
   { key: 'sent_to', label: 'Sent To Facility' },
+  { key: 'exit_outcome', label: 'Exit Outcome' },
   { key: 'judge_ordered', label: 'Judge Order' },
   { key: 'charged_status', label: 'Charged vs. Uncharged' },
   { key: 'age_group', label: 'Age Group' },
@@ -78,6 +81,7 @@ const PIVOT_PRESETS: { label: string; rowDim: PivotDimension; colDim: PivotDimen
   { label: 'Country × Judge Order', rowDim: 'country', colDim: 'judge_ordered' },
   { label: 'Agency × Charged', rowDim: 'agency', colDim: 'charged_status' },
   { label: 'Origin × Destination', rowDim: 'came_from', colDim: 'sent_to' },
+  { label: 'Country × Exit Outcome', rowDim: 'country', colDim: 'exit_outcome' },
   { label: 'Age Group × Stay Length', rowDim: 'age_group', colDim: 'los_bucket' }
 ];
 
@@ -203,13 +207,21 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
   const [selectedDetainee, setSelectedDetainee] = useState<DetaineeDetailRecord | null>(null);
   const [detailModalVisible, setDetailModalVisible] = useState<boolean>(false);
 
-  // Load filter dropdown options on mount
-  useEffect(() => {
+  // Destination & Facility Cleanup Modal
+  const [cleanupModalVisible, setCleanupModalVisible] = useState<boolean>(false);
+  const [cleanupInitialTab, setCleanupInitialTab] = useState<'unmapped' | 'facilities'>('unmapped');
+
+  const refreshOptions = () => {
     getAnalyticsOptions()
       .then(setOptions)
       .catch(() => {
         // Non-blocking
       });
+  };
+
+  // Load filter dropdown options on mount
+  useEffect(() => {
+    refreshOptions();
   }, []);
 
   // Re-query analytics summary whenever filter or pivot dimensions change
@@ -277,6 +289,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
     if (filter.agency) count++;
     if (filter.cameFrom) count++;
     if (filter.sentTo) count++;
+    if (filter.exitOutcome) count++;
     if (filter.judgeOrdered) count++;
     if (filter.chargedStatus && filter.chargedStatus !== 'all') count++;
     if (filter.sex) count++;
@@ -362,7 +375,9 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
       days_prior_facility: d.days_prior_facility != null ? String(d.days_prior_facility) : undefined,
       cell: d.cell,
       came_from: d.came_from,
-      sent_to_note: d.sent_to_note || d.sent_to,
+      sent_to: d.sent_to,
+      exit_outcome: d.exit_outcome,
+      sent_to_note: d.sent_to_note,
       delivering_agency: d.delivering_agency,
       charges: d.charges_summary ? d.charges_summary.split(';').map(c => c.trim()).filter(Boolean) : [],
       judge_ordered: d.judge_ordered,
@@ -393,7 +408,9 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               ...prev,
               stays,
               came_from: stay?.came_from ?? prev.came_from,
-              sent_to_note: stay?.sent_to_note ?? stay?.sent_to ?? prev.sent_to_note,
+              sent_to: stay?.sent_to ?? prev.sent_to,
+              exit_outcome: stay?.exit_outcome ?? prev.exit_outcome,
+              sent_to_note: stay?.sent_to_note ?? prev.sent_to_note,
               delivering_agency: stay?.delivering_agency ?? prev.delivering_agency,
               charges: stay ? stay.charges : prev.charges,
               judge_ordered: stay?.judge_ordered ?? prev.judge_ordered,
@@ -579,6 +596,15 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               onChange={val => setFilter(prev => ({ ...prev, sentTo: val || undefined }))}
             />
             <SelectDropdown
+              label="Exit Outcome"
+              value={filter.exitOutcome || ''}
+              options={[
+                ...(options?.exitOutcomes || []).map(v => ({ value: v, label: v })),
+                { value: 'None Recorded', label: 'None Recorded' },
+              ]}
+              onChange={val => setFilter(prev => ({ ...prev, exitOutcome: val || undefined }))}
+            />
+            <SelectDropdown
               label="Judge Order"
               value={filter.judgeOrdered || ''}
               options={[
@@ -687,7 +713,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
           { key: 'all', label: 'All Modules' },
           { key: 'pivot', label: '1. Cross-Tab Pivot' },
           { key: 'los', label: '2. Length of Stay' },
-          { key: 'flows', label: '3. Facility Flows' },
+          { key: 'flows', label: '3. Flows & Outcomes' },
           { key: 'legal', label: '4. Legal & Charges' },
           { key: 'timeseries', label: '5. Historical Census' }
         ] as const).map(tab => (
@@ -997,14 +1023,115 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
           )}
 
           {/* ============================================================== */}
-          {/* MODULE 3: FACILITY TRANSFER FLOWS (CAME FROM -> GCJ -> SENT TO) */}
+          {/* MODULE 3: FACILITY TRANSFER FLOWS & EXIT OUTCOMES               */}
           {/* ============================================================== */}
           {showFlows && (
             <View style={styles.sectionCard}>
-              <Text style={styles.sectionTitle}>3. Facility Transfer Flows (Came From → GCJ → Sent To)</Text>
-              <Text style={styles.sectionSub}>
-                Normalized facility pipelines from `facilities` lookup records. Click any facility or flow pair to drill down.
-              </Text>
+              <View style={styles.sectionHeader}>
+                <View style={{ flex: 1, minWidth: 220 }}>
+                  <Text style={styles.sectionTitle}>3. Facility Transfer Flows & Exit Outcomes</Text>
+                  <Text style={styles.sectionSub}>
+                    Physical facility transfers (Came From → GCJ → Sent To) separated from structured Exit Outcomes and destination notes. Click any bar, facility, or flow pair to drill down.
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  {(summary.facilityFlows.unmappedDestinationCount || 0) > 0 && (
+                    <TouchableOpacity
+                      style={{
+                        backgroundColor: theme.warningBg,
+                        borderColor: theme.warningBorder,
+                        borderWidth: 1,
+                        borderRadius: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                      }}
+                      onPress={() =>
+                        openDrilldown('Unmapped Destination Notes', { unmappedDestination: true })
+                      }
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: theme.warningText }}>
+                        ⚠️ {(summary.facilityFlows.unmappedDestinationCount || 0).toLocaleString()} Unmapped Note Stay(s)
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: theme.accentTint,
+                      borderColor: theme.accentBorder,
+                      borderWidth: 1,
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                    }}
+                    onPress={() => {
+                      setCleanupInitialTab(
+                        (summary.facilityFlows.unmappedDestinationCount || 0) > 0 ? 'unmapped' : 'facilities'
+                      );
+                      setCleanupModalVisible(true);
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: theme.primaryText }}>
+                      🏷️ Clean Up Destinations
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* Exit Outcomes Breakdown */}
+              <View style={[styles.subCard, { marginBottom: 14 }]}>
+                <View style={[styles.sectionHeader, { marginBottom: 8 }]}>
+                  <Text style={styles.subCardTitle}>🏷️ Exit Outcomes Breakdown</Text>
+                  <Text style={styles.listRowSub}>
+                    {(summary.facilityFlows.attributedExitCount || 0).toLocaleString()} stay(s) with an attributed exit outcome
+                  </Text>
+                </View>
+                {!summary.facilityFlows.exitOutcomes || summary.facilityFlows.exitOutcomes.length === 0 ? (
+                  <Text style={styles.emptyText}>
+                    No attributed exit outcomes recorded for the current filters.
+                  </Text>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    {summary.facilityFlows.exitOutcomes.map(item => {
+                      const barColor =
+                        item.outcome === 'Transferred'
+                          ? theme.chartPalette[0]
+                          : item.outcome === 'Released / Bond'
+                            ? '#16a34a'
+                            : item.outcome === 'Removed / Deported'
+                              ? '#dc2626'
+                              : item.outcome === 'Voluntary Departure'
+                                ? '#d97706'
+                                : theme.chartPalette[2];
+                      return (
+                        <TouchableOpacity
+                          key={item.outcome}
+                          style={{ gap: 4 }}
+                          onPress={() =>
+                            openDrilldown(`Exit Outcome: ${item.outcome}`, { exitOutcome: item.outcome })
+                          }
+                        >
+                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Text style={styles.listRowTitle}>{item.outcome}</Text>
+                            <Text style={styles.listRowSub}>
+                              {item.count.toLocaleString()} ({item.percentage}%)
+                            </Text>
+                          </View>
+                          <View style={{ height: 8, backgroundColor: theme.surfaceSubtle, borderRadius: 4, overflow: 'hidden' }}>
+                            <View
+                              style={{
+                                width: `${Math.max(item.percentage, item.count > 0 ? 2 : 0)}%` as any,
+                                height: 8,
+                                backgroundColor: barColor,
+                                borderRadius: 4,
+                              }}
+                            />
+                          </View>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
 
               <View style={styles.threeColGrid}>
                 {/* Origin Facilities */}
@@ -1033,7 +1160,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
 
                 {/* Destination Facilities */}
                 <View style={styles.subCard}>
-                  <Text style={styles.subCardTitle}>➡️ Top Destinations (Sent To)</Text>
+                  <Text style={styles.subCardTitle}>➡️ Top Destination Facilities (Sent To)</Text>
                   {summary.facilityFlows.topDestinations.length === 0 ? (
                     <Text style={styles.emptyText}>No destination facilities recorded for the current filters.</Text>
                   ) : (
@@ -1043,9 +1170,16 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                         style={styles.listRow}
                         onPress={() => openDrilldown(`Sent To: ${item.facility}`, { sentTo: item.facility })}
                       >
-                        <Text style={[styles.listRowTitle, { flex: 1, paddingRight: 8 }]} numberOfLines={1}>
-                          {item.facility}
-                        </Text>
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={styles.listRowTitle} numberOfLines={1}>
+                            {item.facility}
+                          </Text>
+                          {(item.withNoteCount || 0) > 0 && (
+                            <Text style={styles.listRowSub}>
+                              {item.withNoteCount} with destination note
+                            </Text>
+                          )}
+                        </View>
                         <Text style={styles.listRowBadge}>{item.count.toLocaleString()}</Text>
                       </TouchableOpacity>
                     ))
@@ -1670,6 +1804,17 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                     </Text>
                     <Text style={styles.ddColXs} numberOfLines={1}>{r.days_in_gcj != null ? `${r.days_in_gcj}d` : '—'}</Text>
                     <Text style={styles.ddColMd} numberOfLines={1}>{r.came_from || '—'}</Text>
+                    <Text style={styles.ddColMd} numberOfLines={1}>
+                      {r.sent_to
+                        ? r.sent_to_note
+                          ? `${r.sent_to} • ${r.sent_to_note}`
+                          : r.sent_to
+                        : r.exit_outcome
+                          ? r.sent_to_note
+                            ? `${r.exit_outcome} • ${r.sent_to_note}`
+                            : r.exit_outcome
+                          : r.sent_to_note || '—'}
+                    </Text>
                     <Text style={styles.ddColMd} numberOfLines={1}>{r.judge_ordered || '—'}</Text>
                   </TouchableOpacity>
                 ))}
@@ -1741,6 +1886,17 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               drilldownSortOrder
             );
           }
+          onDataChanged?.();
+        }}
+      />
+
+      <DestinationCleanupModal
+        visible={cleanupModalVisible}
+        initialTab={cleanupInitialTab}
+        onClose={() => setCleanupModalVisible(false)}
+        onChanged={async () => {
+          refreshOptions();
+          await loadSummary();
           onDataChanged?.();
         }}
       />

@@ -1,7 +1,7 @@
 # Relational Layer Reference: Current Schema & Ingestion Mapping
 
 ## Objective
-Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0025_penpal_groups.sql`) and spreadsheet normalization rules in the Aildata repository.
+Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0026_destination_and_facility_aliases.sql`) and spreadsheet normalization rules in the Aildata repository.
 
 ---
 
@@ -25,7 +25,16 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | Column Name | Data Type | Description |
 | :--- | :--- | :--- |
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Facility lookup ID |
-| `name` | `TEXT NOT NULL UNIQUE` | Normalized facility name (e.g. `SteGen`, `Clay`) |
+| `name` | `TEXT NOT NULL UNIQUE` | Canonical physical facility name (e.g. `Ste. Genevieve`, `Clay`) |
+
+### `facility_aliases` (Persistent Facility Spelling Aliases — Migration `0026`)
+| Column Name | Data Type | Description |
+| :--- | :--- | :--- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Alias ID |
+| `alias_norm` | `TEXT NOT NULL UNIQUE` | Lowercased, whitespace-collapsed spelling variant (e.g. `stegen`) |
+| `facility_id` | `INTEGER NOT NULL` | FK → `facilities(id)` (`ON DELETE CASCADE`) |
+| `created_by_user_id` | `TEXT` | Optional FK → `user(id)` (`ON DELETE SET NULL`) |
+| `created_at` | `DATETIME` | Creation timestamp |
 
 ### `agencies` (Normalized Delivering / Arresting Agencies)
 | Column Name | Data Type | Description |
@@ -51,7 +60,9 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | `cell` | `TEXT` | Housing / cell / pod |
 | `days_prior_facility` | `INTEGER` | Days held in prior facility before GCJ |
 | `came_from` | `INTEGER` | FK → `facilities(id)` (`ON DELETE SET NULL`) |
-| `sent_to` | `INTEGER` | FK → `facilities(id)` (`ON DELETE SET NULL`) |
+| `sent_to` | `INTEGER` | FK → `facilities(id)` (`ON DELETE SET NULL`) — physical destination facilities only |
+| `exit_outcome` | `TEXT` | Controlled departure outcome (`Transferred`, `Released / Bond`, `Removed / Deported`, `Voluntary Departure`, `Other`; `migrations/0026_destination_and_facility_aliases.sql`) |
+| `sent_to_note` | `TEXT` | Free-text destination / exit note or quarantined unmapped destination text (`migrations/0026_destination_and_facility_aliases.sql`) |
 | `delivering_agency` | `INTEGER` | FK → `agencies(id)` (`ON DELETE SET NULL`) |
 | `created_at` | `DATETIME` | Creation timestamp |
 

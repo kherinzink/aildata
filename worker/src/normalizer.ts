@@ -1,3 +1,13 @@
+export const EXIT_OUTCOMES = [
+  'Transferred',
+  'Released / Bond',
+  'Removed / Deported',
+  'Voluntary Departure',
+  'Other',
+] as const;
+
+export type ExitOutcome = (typeof EXIT_OUTCOMES)[number];
+
 export interface ExtractedDetainee {
   name?: string;
   age?: string;
@@ -15,6 +25,8 @@ export interface ExtractedDetention {
   days_prior_facility?: string;
   came_from?: string;
   sent_to?: string;
+  exit_outcome?: string;
+  sent_to_note?: string;
   delivering_agency?: string;
 }
 
@@ -75,6 +87,8 @@ const ALIAS_MAP: Record<string, string[]> = {
   days_prior_facility: ['days prior facility', 'days prior'],
   came_from: ['came from', 'prior facility', 'transfer from'],
   sent_to: ['sent to', 'sent to note', 'sent to (or note)', 'destination'],
+  exit_outcome: ['exit outcome', 'exit_outcome', 'disposition', 'departure outcome'],
+  sent_to_note: ['sent_to_note', 'destination note', 'exit note', 'transfer note'],
   delivering_agency: ['delivering agency', 'agency', 'arresting agency'],
 
   // Charges
@@ -341,6 +355,396 @@ export function normalizeFacilityName(raw: any): string | undefined {
   return val;
 }
 
+export function normalizeFacilityAliasKey(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+export function normalizeExitOutcome(raw: any): ExitOutcome | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const val = String(raw).replace(/\s+/g, ' ').trim();
+  if (!val) return undefined;
+  const lower = val.toLowerCase();
+  if (EXCEL_ERROR_RE.test(val) || /^unclear\b/i.test(val) || EMPTY_PLACEHOLDER_VALUES.has(lower) || lower === '0' || lower === 'false' || lower === 'true') {
+    return undefined;
+  }
+  if (lower === 'transferred' || lower === 'transfer') return 'Transferred';
+  if (lower === 'released / bond' || /\b(released?|bond(?:ed)?(?:\s+out)?|ror|isap|parol(?:ed|e)|osup|order of supervision)\b/i.test(val)) {
+    return 'Released / Bond';
+  }
+  if (lower === 'voluntary departure' || /\b(vol(?:untary)?\s*dep(?:arture)?|voldep)\b/i.test(val)) {
+    return 'Voluntary Departure';
+  }
+  if (lower === 'removed / deported' || /\b(remov(?:ed|al)|deport(?:ed|ation)|repatriat(?:ed|ion)|expell?ed)\b/i.test(val)) {
+    return 'Removed / Deported';
+  }
+  if (lower === 'other') return 'Other';
+  return undefined;
+}
+
+export function normalizeSentToNote(raw: any): string | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const trimmed = String(raw).replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return undefined;
+  const lower = trimmed.toLowerCase();
+  if (
+    EXCEL_ERROR_RE.test(trimmed) ||
+    /^unclear\b/i.test(trimmed) ||
+    lower === '0' ||
+    lower === 'false' ||
+    lower === 'true' ||
+    EMPTY_PLACEHOLDER_VALUES.has(lower)
+  ) {
+    return undefined;
+  }
+  return trimmed.slice(0, 500);
+}
+
+export interface DestinationAttribution {
+  exit_outcome?: ExitOutcome;
+  sent_to?: string;
+  sent_to_id?: number;
+  sent_to_note?: string;
+}
+
+const US_STATE_CODES = new Set([
+  'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'FL', 'GA',
+  'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA', 'ME', 'MD',
+  'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ',
+  'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR', 'PA', 'RI', 'SC',
+  'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY',
+  'DC', 'PR', 'VI', 'GU', 'AS', 'MP',
+]);
+
+// 2-letter US postal codes that are also common English words — require uppercase when used in "City, ST"
+const AMBIGUOUS_STATE_CODES = new Set(['OK', 'OR', 'IN', 'ME', 'HI', 'OH', 'ID', 'PA', 'MA', 'DE', 'AL', 'LA', 'CO', 'MD']);
+
+const US_STATE_NAMES_TO_CODE: Record<string, string> = {
+  alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA',
+  colorado: 'CO', connecticut: 'CT', delaware: 'DE', florida: 'FL', georgia: 'GA',
+  hawaii: 'HI', idaho: 'ID', illinois: 'IL', indiana: 'IN', iowa: 'IA',
+  kansas: 'KS', kentucky: 'KY', louisiana: 'LA', maine: 'ME', maryland: 'MD',
+  massachusetts: 'MA', michigan: 'MI', minnesota: 'MN', mississippi: 'MS', missouri: 'MO',
+  montana: 'MT', nebraska: 'NE', nevada: 'NV', 'new hampshire': 'NH', 'new jersey': 'NJ',
+  'new mexico': 'NM', 'new york': 'NY', 'north carolina': 'NC', 'north dakota': 'ND', ohio: 'OH',
+  oklahoma: 'OK', oregon: 'OR', pennsylvania: 'PA', 'rhode island': 'RI', 'south carolina': 'SC',
+  'south dakota': 'SD', tennessee: 'TN', texas: 'TX', utah: 'UT', vermont: 'VT',
+  virginia: 'VA', washington: 'WA', 'west virginia': 'WV', wisconsin: 'WI', wyoming: 'WY',
+  'district of columbia': 'DC', 'puerto rico': 'PR',
+};
+
+const NON_CITY_WORDS = new Set([
+  'unknown', 'none', 'na', 'other', 'tbd', 'home', 'family', 'mom', 'dad', 'wife', 'husband',
+  'brother', 'sister', 'attorney', 'lawyer', 'call', 'called', 'said', 'per', 'waiting',
+  'confirmed', 'confirm', 'released', 'release', 'bond', 'bonded', 'deported', 'deportation',
+  'removed', 'removal', 'transferred', 'transfer', 'custody', 'went', 'left', 'yes', 'no',
+  'maybe', 'not', 'check', 'ask', 'see', 'note', 'notes', 'pending', 'unclear', 'unsure',
+]);
+
+function resolveUsStateCode(rawToken: string): string | null {
+  const cleaned = rawToken.replace(/\.$/, '').trim();
+  if (!cleaned) return null;
+  if (cleaned.length === 2) {
+    const upper = cleaned.toUpperCase();
+    if (!US_STATE_CODES.has(upper)) return null;
+    // For English-word codes like "ok", "or", "in", "me", require uppercase (e.g. "Tulsa, OK", not "call mom, ok")
+    if (AMBIGUOUS_STATE_CODES.has(upper) && cleaned !== upper) return null;
+    return upper;
+  }
+  return US_STATE_NAMES_TO_CODE[cleaned.toLowerCase()] || null;
+}
+
+function isPlausibleCityName(rawCity: string): boolean {
+  const city = rawCity.replace(/\s+/g, ' ').trim();
+  if (city.length < 2 || city.length > 45) return false;
+  // Letters, spaces, periods (St., Ste., Mt.), hyphens, apostrophes only (no digits or sentence punctuation)
+  if (!/^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ.\-'\s]*[A-Za-zÀ-ÖØ-öø-ÿ.]$/.test(city)) return false;
+  const words = city.split(/\s+/).filter(Boolean);
+  if (words.length < 1 || words.length > 4) return false;
+  if (normalizeExitOutcome(city)) return false;
+  for (const w of words) {
+    if (NON_CITY_WORDS.has(w.toLowerCase().replace(/[.'-]/g, ''))) return false;
+  }
+  return true;
+}
+
+/**
+ * Checks whether `after` begins with a ", <US State>" qualifier (e.g. ", TX", ", Texas", ", LA - note").
+ * Used to avoid mistaking a "City, ST" comma for a "<Facility>, <note>" separator.
+ */
+function startsWithCommaUsState(after: string): boolean {
+  const m = after.match(/^\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)(?=$|[\s\-–—:,;/)])/);
+  if (!m) return false;
+  return resolveUsStateCode(m[1]) !== null;
+}
+
+/**
+ * Parses standard "City, ST" (or "City, State") locations, optionally paired with a leading/trailing note:
+ * - "Alvarado, TX" -> { facility: "Alvarado, TX" }
+ * - "Alvarado, TX - mom called 4/12" -> { facility: "Alvarado, TX", remainder: "mom called 4/12" }
+ * - "Alvarado, TX (confirmed)" -> { facility: "Alvarado, TX", remainder: "confirmed" }
+ * - "Alvarado, TX, confirmed 4/12" -> { facility: "Alvarado, TX", remainder: "confirmed 4/12" }
+ * - "per family 4/12 - Alexandria, LA" -> { facility: "Alexandria, LA", remainder: "per family 4/12" }
+ * - "Bonded out from El Paso, TX" -> { facility: "El Paso, TX", remainder: "Bonded out" }
+ */
+export function parseCityStateDestination(
+  rawText: string
+): { facility: string; remainder?: string } | null {
+  const text = rawText.replace(/\s+/g, ' ').trim();
+  if (!text || text.length < 5) return null;
+
+  // 1. Exact "City, ST" or "City, State"
+  const exact = text.match(/^([^,;\-–—:()/]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)$/);
+  if (exact) {
+    const city = exact[1].trim();
+    const stateCode = resolveUsStateCode(exact[2]);
+    if (stateCode && isPlausibleCityName(city)) {
+      return { facility: `${city}, ${stateCode}` };
+    }
+  }
+
+  // 2. Leading "City, ST" + separator/parens + note (e.g. "Alvarado, TX - mom called", "Alvarado, TX (confirmed)", "Alvarado, TX, per family")
+  const leading = text.match(
+    /^([^,;\-–—:()/]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)(?:\s*[-–—:,;/]\s*|\s*\()(.+)$/
+  );
+  if (leading) {
+    const city = leading[1].trim();
+    const stateCode = resolveUsStateCode(leading[2]);
+    let rem = leading[3].trim();
+    if (text.includes('(') && rem.endsWith(')') && !rem.includes('(')) {
+      rem = rem.slice(0, -1).trim();
+    }
+    if (stateCode && isPlausibleCityName(city) && rem) {
+      return { facility: `${city}, ${stateCode}`, remainder: rem };
+    }
+  }
+
+  // 3. Trailing "(City, ST)" (e.g. "confirmed (Alvarado, TX)")
+  const trailingParen = text.match(/^(.+?)\s*\(([^()]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)\)\s*$/);
+  if (trailingParen) {
+    const rem = trailingParen[1].replace(/[\s\-–—:,;/]+$/, '').trim();
+    const city = trailingParen[2].trim();
+    const stateCode = resolveUsStateCode(trailingParen[3]);
+    if (stateCode && isPlausibleCityName(city) && rem) {
+      return { facility: `${city}, ${stateCode}`, remainder: rem };
+    }
+  }
+
+  // 4. Trailing "<note> - City, ST" / "<note> transferred to City, ST" / "<outcome> from City, ST"
+  const trailing = text.match(
+    /^(.+?)(?:\s*[-–—:;]\s*|\s+(?:transferred|transfer|sent|moved)\s+to\s+|\s+(?:from|at)\s+)([^,;\-–—:()/]+?)\s*,\s*([A-Za-z]{2}\.?|[A-Za-z]+(?:\s+[A-Za-z]+)?)$/i
+  );
+  if (trailing) {
+    const rem = trailing[1].replace(/[\s\-–—:,;/]+$/, '').trim();
+    const city = trailing[2].trim();
+    const stateCode = resolveUsStateCode(trailing[3]);
+    const matchedFromAt = /\s+(?:from|at)\s+$/i.test(text.slice(0, text.length - `${trailing[2]}, ${trailing[3]}`.length));
+    if (stateCode && isPlausibleCityName(city) && rem) {
+      // If joined by "from/at", require an outcome hint in the remainder (e.g. "Bonded out from El Paso, TX")
+      if (!matchedFromAt || (normalizeExitOutcome(rem) && normalizeExitOutcome(rem) !== 'Transferred')) {
+        return { facility: `${city}, ${stateCode}`, remainder: rem };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Deterministically inspects a raw "Sent To (or note)" string against known canonical
+ * facilities + aliases, standard "City, ST" locations, and exit-outcome rules.
+ * - Known facility / alias (or "<facility> - <note>" / "<note> - <facility>" / "transferred to <facility> ...")
+ *   -> exit_outcome = 'Transferred' (or detected outcome), sent_to = canonical name, optional sent_to_note
+ * - Standard US "City, ST" location (e.g. "Alvarado, TX", "El Paso, TX - mom called 4/12")
+ *   -> assumed as a physical destination facility ("City, ST") with any trailing/leading note preserved in sent_to_note
+ * - Known outcome keyword (Released, Bond, ISAP, Removed, Deported, VolDep)
+ *   -> exit_outcome = canonical outcome, sent_to = undefined, detail kept in sent_to_note
+ * - Anything unrecognized
+ *   -> quarantined safely in sent_to_note (never auto-creates a polluted row in `facilities`)
+ */
+export function classifyDestinationText(
+  rawSentTo: string | null | undefined,
+  knownFacilitiesByNorm: Map<string, { id: number; name: string }>,
+  explicitOutcome?: string | null,
+  explicitNote?: string | null
+): DestinationAttribution {
+  const normExplicitOutcome = normalizeExitOutcome(explicitOutcome);
+  const normExplicitNote = normalizeSentToNote(explicitNote);
+  const cleaned = normalizeFacilityName(rawSentTo);
+
+  if (!cleaned) {
+    return {
+      exit_outcome: normExplicitOutcome,
+      sent_to: undefined,
+      sent_to_id: undefined,
+      sent_to_note: normExplicitNote,
+    };
+  }
+
+  const combineNotes = (extracted?: string): string | undefined => {
+    const a = extracted?.trim();
+    const b = normExplicitNote?.trim();
+    if (a && b) {
+      if (a.toLowerCase() === b.toLowerCase()) return b;
+      return `${a} — ${b}`.slice(0, 500);
+    }
+    return a || b || undefined;
+  };
+
+  // 1. Exact match against canonical facilities or saved aliases
+  const exactKey = normalizeFacilityAliasKey(cleaned);
+  const exactHit = knownFacilitiesByNorm.get(exactKey);
+  if (exactHit) {
+    return {
+      exit_outcome: normExplicitOutcome || 'Transferred',
+      sent_to: exactHit.name,
+      sent_to_id: exactHit.id,
+      sent_to_note: normExplicitNote,
+    };
+  }
+
+  // 2. Strip optional leading transfer verb ("transferred to ", "sent to ", "moved to ") and retry exact/prefix match
+  const strippedTransfer = cleaned.replace(/^(?:transferred|transfer|sent|moved)\s+to\s+/i, '').trim();
+  const hadTransferPrefix = strippedTransfer.length > 0 && strippedTransfer.length < cleaned.length;
+  if (hadTransferPrefix) {
+    const afterPrefixHit = knownFacilitiesByNorm.get(normalizeFacilityAliasKey(strippedTransfer));
+    if (afterPrefixHit) {
+      return {
+        exit_outcome: normExplicitOutcome || 'Transferred',
+        sent_to: afterPrefixHit.name,
+        sent_to_id: afterPrefixHit.id,
+        sent_to_note: normExplicitNote,
+      };
+    }
+  }
+
+  // Helper: pick exit outcome for a matched facility + optional remainder note
+  const resolveOutcomeWithFacility = (remainder?: string): ExitOutcome => {
+    if (normExplicitOutcome) return normExplicitOutcome;
+    if (remainder) {
+      const remainderOutcome = normalizeExitOutcome(remainder);
+      if (remainderOutcome && remainderOutcome !== 'Transferred') {
+        return remainderOutcome;
+      }
+    }
+    return 'Transferred';
+  };
+
+  // 3. Compound "<Known Facility> <separator> <note>" (longest alias prefix wins)
+  const candidateText = hadTransferPrefix ? strippedTransfer : cleaned;
+  const normalizedCandidate = candidateText.replace(/\s+/g, ' ').trim();
+  const candidateLower = normalizedCandidate.toLowerCase();
+  let bestPrefix: { aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
+  for (const [aliasKey, hit] of knownFacilitiesByNorm.entries()) {
+    if (!aliasKey || aliasKey.length < 2) continue;
+    if (!candidateLower.startsWith(aliasKey)) continue;
+    if (candidateLower.length <= aliasKey.length) continue;
+    const after = normalizedCandidate.slice(aliasKey.length);
+    // Do NOT treat ", <US State>" after a city name (e.g. "Alexandria, LA") as a note separator
+    if (startsWithCommaUsState(after)) continue;
+    const sepMatch = after.match(/^(?:\s*[-–—:,;/]\s*|\s*\()(.+)$/);
+    if (sepMatch) {
+      let rem = sepMatch[1].trim();
+      if (after.trimStart().startsWith('(') && rem.endsWith(')')) {
+        rem = rem.slice(0, -1).trim();
+      }
+      if (!bestPrefix || aliasKey.length > bestPrefix.aliasLen) {
+        bestPrefix = { aliasLen: aliasKey.length, hit, remainder: rem };
+      }
+    }
+  }
+  if (bestPrefix) {
+    return {
+      exit_outcome: resolveOutcomeWithFacility(bestPrefix.remainder),
+      sent_to: bestPrefix.hit.name,
+      sent_to_id: bestPrefix.hit.id,
+      sent_to_note: combineNotes(bestPrefix.remainder),
+    };
+  }
+
+  // 3b. Compound "<note> <separator|transfer phrase|parens> <Known Facility>" (longest alias suffix wins)
+  // Examples: "per family 4/12 - Chase", "confirmed (Clay)", "mom called, transferred to SteGen", "Bonded out from Clay"
+  let bestSuffix: { aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
+  for (const [aliasKey, hit] of knownFacilitiesByNorm.entries()) {
+    if (!aliasKey || aliasKey.length < 2) continue;
+
+    // Parenthetical suffix: "<note> (<Known Facility>)"
+    if (candidateLower.endsWith(`(${aliasKey})`) && candidateLower.length > aliasKey.length + 2) {
+      const before = normalizedCandidate.slice(0, normalizedCandidate.length - aliasKey.length - 2).replace(/[\s\-–—:,;/]+$/, '').trim();
+      if (before && (!bestSuffix || aliasKey.length > bestSuffix.aliasLen)) {
+        bestSuffix = { aliasLen: aliasKey.length, hit, remainder: before };
+      }
+      continue;
+    }
+
+    if (!candidateLower.endsWith(aliasKey) || candidateLower.length <= aliasKey.length) continue;
+    const beforeRaw = normalizedCandidate.slice(0, normalizedCandidate.length - aliasKey.length);
+    // Match explicit punctuation separator or transfer verb phrase
+    const sepSuffixMatch = beforeRaw.match(/^(.+?)(?:\s*[-–—:,;/]\s*|\s+(?:transferred|transfer|sent|moved)\s+to\s+)$/i);
+    if (sepSuffixMatch) {
+      const rem = sepSuffixMatch[1].replace(/[\s\-–—:,;/]+$/, '').trim();
+      if (rem && (!bestSuffix || aliasKey.length > bestSuffix.aliasLen)) {
+        bestSuffix = { aliasLen: aliasKey.length, hit, remainder: rem };
+      }
+      continue;
+    }
+    // Match "<outcome phrase> from/at <Known Facility>" (require >= 3 char alias to avoid short-word false matches)
+    if (aliasKey.length >= 3) {
+      const prepMatch = beforeRaw.match(/^(.+?)\s+(?:from|at)\s+$/i);
+      if (prepMatch) {
+        const rem = prepMatch[1].trim();
+        const remOutcome = normalizeExitOutcome(rem);
+        if (rem && remOutcome && remOutcome !== 'Transferred') {
+          if (!bestSuffix || aliasKey.length > bestSuffix.aliasLen) {
+            bestSuffix = { aliasLen: aliasKey.length, hit, remainder: rem };
+          }
+        }
+      }
+    }
+  }
+  if (bestSuffix) {
+    return {
+      exit_outcome: resolveOutcomeWithFacility(bestSuffix.remainder),
+      sent_to: bestSuffix.hit.name,
+      sent_to_id: bestSuffix.hit.id,
+      sent_to_note: combineNotes(bestSuffix.remainder),
+    };
+  }
+
+  // 3c. Standard US "City, ST" (or "City, State") location — assume as a physical destination facility
+  // Also checks knownFacilitiesByNorm after normalizing "City, State" -> "City, ST" so aliases still apply!
+  const cityState = parseCityStateDestination(normalizedCandidate);
+  if (cityState) {
+    const normalizedHit = knownFacilitiesByNorm.get(normalizeFacilityAliasKey(cityState.facility));
+    return {
+      exit_outcome: resolveOutcomeWithFacility(cityState.remainder),
+      sent_to: normalizedHit ? normalizedHit.name : cityState.facility,
+      sent_to_id: normalizedHit ? normalizedHit.id : undefined,
+      sent_to_note: combineNotes(cityState.remainder),
+    };
+  }
+
+  // 4. Outcome keyword attribution (Released / Bond, Voluntary Departure, Removed / Deported)
+  const detectedOutcome = normalizeExitOutcome(cleaned);
+  if (detectedOutcome && detectedOutcome !== 'Transferred') {
+    const noteIfAddsDetail =
+      cleaned.toLowerCase() === detectedOutcome.toLowerCase() ? undefined : cleaned;
+    return {
+      exit_outcome: normExplicitOutcome || detectedOutcome,
+      sent_to: undefined,
+      sent_to_id: undefined,
+      sent_to_note: combineNotes(noteIfAddsDetail),
+    };
+  }
+
+  // 5. Unrecognized string -> quarantine safely into sent_to_note without creating a facility row
+  return {
+    exit_outcome: normExplicitOutcome || (hadTransferPrefix ? 'Transferred' : undefined),
+    sent_to: undefined,
+    sent_to_id: undefined,
+    sent_to_note: combineNotes(cleaned),
+  };
+}
+
 export function normalizeAgencyName(raw: any): string | undefined {
   if (raw === null || raw === undefined) return undefined;
   const val = String(raw).trim();
@@ -466,6 +870,8 @@ export function normalizeSpreadsheetRow(row: Record<string, any>): NormalizedEnt
     days_prior_facility: sanitizeSimpleField(getField(row, 'days_prior_facility')),
     came_from: normalizeFacilityName(getField(row, 'came_from')),
     sent_to: normalizeFacilityName(getField(row, 'sent_to')),
+    exit_outcome: normalizeExitOutcome(getField(row, 'exit_outcome')),
+    sent_to_note: normalizeSentToNote(getField(row, 'sent_to_note')),
     delivering_agency: normalizeAgencyName(getField(row, 'delivering_agency'))
   };
 

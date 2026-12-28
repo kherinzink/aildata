@@ -66,7 +66,7 @@ aildata/
 │   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
 │   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
-│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, PenpalGroupsPanel, PenpalGroupBadge, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, DestinationCleanupModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, PenpalGroupsPanel, PenpalGroupBadge, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
 │   ├── theme/                  # Light/Dark two-tone deep teal / ice aqua theme tokens (colors.ts) and per-user toggle context (ThemeContext.tsx), penpal group color palette (groupColors.ts)
@@ -86,7 +86,7 @@ aildata/
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       ├── entityInspector.ts  # Allowlisted, bounded Admin entity counts, repeats (>1) & row inspector
 │       └── retention.ts        # 3-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0025_*.sql)
+├── migrations/                 # D1 SQL migrations (0002_ through 0026_*.sql)
 ├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
@@ -147,7 +147,12 @@ aildata/
 | `DELETE /api/penpal-groups/:id/members/:userId` | **Analyst+** | Removes a member (`PENPAL_GROUP_MEMBER_REMOVED`) |
 | `GET /api/penpals/volunteers` | **Coordinator+** (group-scoped for `penpal_coordinator`) | Active penpal-eligible user directory (`penpal` sorted first; coordinator/analyst/admin below; `viewer` excluded) with caseloads, `groupIds`, unlinked legacy names (`analyst`/`admin` only; omitted for group-scoped coordinators), and coverage summary |
 | `POST /api/penpals/link-legacy` | **Analyst+** | Batch-links legacy free-text penpal names to an active non-viewer user account (`PENPAL_ACCOUNT_LINKED`) |
-| `POST /api/penpals/export` | **Coordinator+** (group-scoped for `penpal_coordinator`) | Audited, formula-safe CSV export (including `Penpal Group` column) of scoped penpal/mailing rosters with optional volunteer & `groupId` filters (`PENPAL_ROSTER_EXPORTED`) |
+| `POST /api/penpals/export` | **Coordinator+** (group-scoped for `penpal_coordinator`) | Audited, formula-safe CSV export (including `Exit Outcome`, `Sent To`, `Sent To Note`, and `Penpal Group` columns) of scoped penpal/mailing rosters with optional volunteer & `groupId` filters (`PENPAL_ROSTER_EXPORTED`) |
+| `GET /api/facilities/unmapped` | **Analyst+** | Lists grouped unrecognized `detentions.sent_to_note` destination entries (where `sent_to IS NULL AND exit_outcome IS NULL`) alongside canonical `facilities` & saved `facility_aliases` |
+| `POST /api/facilities/resolve-unmapped` | **Analyst+** | Bulk-attributes an unmapped destination string into any combination of `sent_to` facility (existing or new), `exit_outcome`, editable `sent_to_note`, and optional `facility_aliases` learning; creating a facility or saving an alias automatically re-scans remaining unmapped rows for compound matches (`FACILITY_ALIAS_CREATED` / `FACILITY_CREATED` / `DESTINATION_OUTCOME_ATTRIBUTED`) |
+| `POST /api/facilities/reapply-unmapped` | **Analyst+** | Re-runs deterministic facility/alias matching & compound note splitting across all remaining unmapped `detentions.sent_to_note` rows (`DESTINATION_UNMAPPED_REAPPLIED`) |
+| `POST /api/facilities/merge` | **Analyst+** | Atomically merges/splits a duplicate or legacy compound `facilities` row into a canonical target across `came_from`, `sent_to`, and `facility_aliases`, with optional note extraction (`extractedNote`), `exitOutcome`, opt-in alias saving, and unmapped auto-rescan (`FACILITY_MERGED`) |
+| `POST /api/facilities/:id/convert-to-outcome` | **Analyst+** | Converts a legacy non-facility row in `facilities` (e.g. `"Released"`) into `exit_outcome` + optional editable `sent_to_note` across `detentions.sent_to` (`FACILITY_CONVERTED_TO_OUTCOME`) |
 | `POST /api/records/analyze` | **Analyst** | Pre-flight deduplication analysis (up to 50,000 rows / 100 MB) |
 | `POST /api/records/commit` | **Analyst** | Curated ingestion commit with detention ownership verification, single-open-stay invariant, validated `penpal_user_id` & verified-email penpal auto-linking (up to 50,000 combined rows / 100 MB) |
 | `POST /api/records/batch` | **Analyst** | Batch-ingests rows into raw staging and normalized relational tables with validated `penpal_user_id` & verified-email penpal auto-linking (up to 50,000 rows / 100 MB) |

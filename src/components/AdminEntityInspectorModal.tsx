@@ -15,6 +15,7 @@ import {
   getAdminEntityInspection,
   setCorrespondenceNoteVisibility,
 } from '../services/dataService';
+import { DestinationCleanupModal } from './DestinationCleanupModal';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface AdminEntityInspectorModalProps {
@@ -73,6 +74,7 @@ export function AdminEntityInspectorModal({
   const [togglingNoteId, setTogglingNoteId] = useState<number | null>(null);
   const [pendingHideNote, setPendingHideNote] = useState<{ id: number; detaineeName: string; preview: string } | null>(null);
   const [hideReasonDraft, setHideReasonDraft] = useState<string>('');
+  const [cleanupModalVisible, setCleanupModalVisible] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const requestSeqRef = useRef<number>(0);
 
@@ -263,6 +265,15 @@ export function AdminEntityInspectorModal({
                     {repeatsOnly ? '✓ Repeats Only (>1)' : '🔁 Repeats Only (>1)'}
                     {data ? ` (${data.repeatGroupsCount})` : ''}
                   </Text>
+                </TouchableOpacity>
+              )}
+
+              {table === 'facilities' && (
+                <TouchableOpacity
+                  style={styles.repeatToggle}
+                  onPress={() => setCleanupModalVisible(true)}
+                >
+                  <Text style={styles.repeatToggleText}>🏷️ Merge / Manage Facilities</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -602,6 +613,13 @@ export function AdminEntityInspectorModal({
           </View>
         </View>
       </View>
+
+      <DestinationCleanupModal
+        visible={cleanupModalVisible}
+        initialTab="facilities"
+        onClose={() => setCleanupModalVisible(false)}
+        onChanged={fetchData}
+      />
     </Modal>
   );
 }

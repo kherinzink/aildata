@@ -4,7 +4,49 @@
  * to integer primary keys for foreign key references in detentions and legal_proceedings.
  */
 
+import { normalizeFacilityAliasKey } from './normalizer';
+
 const ALLOWED_LOOKUP_TABLES = new Set<'facilities' | 'agencies'>(['facilities', 'agencies']);
+
+export interface CanonicalFacilityRef {
+  id: number;
+  name: string;
+}
+
+/**
+ * Loads all canonical `facilities` and `facility_aliases` into a single case-insensitive
+ * map (`alias_norm -> { id, name }`) used by ingestion classification and lookup resolution.
+ */
+export async function loadFacilityAliasMap(db: D1Database): Promise<Map<string, CanonicalFacilityRef>> {
+  const map = new Map<string, CanonicalFacilityRef>();
+  const [facRes, aliasRes] = await Promise.all([
+    db.prepare('SELECT id, name FROM facilities ORDER BY id ASC').all<{ id: number; name: string }>(),
+    db
+      .prepare(
+        `SELECT fa.alias_norm, f.id, f.name
+         FROM facility_aliases fa
+         INNER JOIN facilities f ON f.id = fa.facility_id`
+      )
+      .all<{ alias_norm: string; id: number; name: string }>()
+      .catch(() => ({ results: [] as Array<{ alias_norm: string; id: number; name: string }> })),
+  ]);
+
+  for (const row of facRes.results || []) {
+    if (!row?.name) continue;
+    const key = normalizeFacilityAliasKey(row.name);
+    if (key && !map.has(key)) {
+      map.set(key, { id: row.id, name: row.name });
+    }
+  }
+  for (const row of aliasRes.results || []) {
+    if (!row?.alias_norm || !row?.name) continue;
+    const key = normalizeFacilityAliasKey(row.alias_norm);
+    if (key && !map.has(key)) {
+      map.set(key, { id: row.id, name: row.name });
+    }
+  }
+  return map;
+}
 
 function assertValidLookupTable(table: 'facilities' | 'agencies'): void {
   if (!ALLOWED_LOOKUP_TABLES.has(table)) {
@@ -27,7 +69,8 @@ export function parseOptionalInt(val: string | number | null | undefined): numbe
 export async function resolveLookupIds(
   db: D1Database,
   table: 'facilities' | 'agencies',
-  rawNames: Iterable<string | null | undefined>
+  rawNames: Iterable<string | null | undefined>,
+  preloadedFacilityAliases?: Map<string, CanonicalFacilityRef>
 ): Promise<Map<string, number>> {
   assertValidLookupTable(table);
   const uniqueNames = new Set<string>();
@@ -41,7 +84,28 @@ export async function resolveLookupIds(
   const nameToId = new Map<string, number>();
   if (uniqueNames.size === 0) return nameToId;
 
-  const namesList = Array.from(uniqueNames);
+  let unresolvedNames: string[];
+  if (table === 'facilities') {
+    const aliasMap = preloadedFacilityAliases ?? (await loadFacilityAliasMap(db));
+    const missingByLower = new Map<string, string>();
+    for (const rawName of uniqueNames) {
+      const key = normalizeFacilityAliasKey(rawName);
+      const hit = aliasMap.get(key);
+      if (hit) {
+        nameToId.set(rawName, hit.id);
+        nameToId.set(hit.name, hit.id);
+      } else if (!missingByLower.has(key)) {
+        missingByLower.set(key, rawName);
+      }
+    }
+    unresolvedNames = Array.from(missingByLower.values());
+    // Also map case variants of newly inserted names back to their resolved IDs below
+    if (unresolvedNames.length === 0) return nameToId;
+  } else {
+    unresolvedNames = Array.from(uniqueNames);
+  }
+
+  const namesList = unresolvedNames;
 
   // 1. Insert any missing entries in safe batch chunks
   const INSERT_CHUNK = 80;
@@ -68,6 +132,20 @@ export async function resolveLookupIds(
     }
   }
 
+  // For facilities, map any case-variant spellings from this batch to the canonical ID
+  if (table === 'facilities') {
+    const lowerToId = new Map<string, number>();
+    for (const [name, id] of nameToId.entries()) {
+      lowerToId.set(normalizeFacilityAliasKey(name), id);
+    }
+    for (const rawName of uniqueNames) {
+      if (!nameToId.has(rawName)) {
+        const hitId = lowerToId.get(normalizeFacilityAliasKey(rawName));
+        if (hitId !== undefined) nameToId.set(rawName, hitId);
+      }
+    }
+  }
+
   return nameToId;
 }
 
@@ -83,6 +161,28 @@ export async function resolveSingleLookupId(
   if (rawName === null || rawName === undefined) return null;
   const trimmed = String(rawName).trim();
   if (!trimmed) return null;
+
+  if (table === 'facilities') {
+    const aliasKey = normalizeFacilityAliasKey(trimmed);
+    const aliasRow = await db
+      .prepare(
+        `SELECT f.id
+         FROM facility_aliases fa
+         INNER JOIN facilities f ON f.id = fa.facility_id
+         WHERE fa.alias_norm = ?
+         LIMIT 1`
+      )
+      .bind(aliasKey)
+      .first<{ id: number }>()
+      .catch(() => null);
+    if (aliasRow?.id) return aliasRow.id;
+
+    const existingFac = await db
+      .prepare('SELECT id FROM facilities WHERE LOWER(TRIM(name)) = ? ORDER BY id ASC LIMIT 1')
+      .bind(aliasKey)
+      .first<{ id: number }>();
+    if (existingFac?.id) return existingFac.id;
+  }
 
   await db.prepare(`INSERT OR IGNORE INTO ${table} (name) VALUES (?)`).bind(trimmed).run();
   const row = await db

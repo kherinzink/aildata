@@ -49,6 +49,17 @@ CREATE TABLE IF NOT EXISTS facilities (
     name TEXT NOT NULL UNIQUE
 );
 
+-- Facility Aliases (Maps spelling variants / nicknames to canonical facilities; migration 0026)
+CREATE TABLE IF NOT EXISTS facility_aliases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alias_norm TEXT NOT NULL UNIQUE,
+    facility_id INTEGER NOT NULL,
+    created_by_user_id TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(facility_id) REFERENCES facilities(id) ON DELETE CASCADE,
+    FOREIGN KEY(created_by_user_id) REFERENCES user(id) ON DELETE SET NULL
+);
+
 -- Agencies (Arresting / delivering / receiving agencies)
 CREATE TABLE IF NOT EXISTS agencies (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -73,6 +84,8 @@ CREATE TABLE IF NOT EXISTS detentions (
     days_prior_facility INTEGER,
     came_from INTEGER,
     sent_to INTEGER,
+    exit_outcome TEXT,
+    sent_to_note TEXT,
     delivering_agency INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY(detainee_id) REFERENCES detainees(id) ON DELETE CASCADE,
@@ -303,6 +316,8 @@ CREATE INDEX IF NOT EXISTS idx_detentions_category ON detentions(category);
 CREATE INDEX IF NOT EXISTS idx_detentions_departure ON detentions(departure_date);
 CREATE INDEX IF NOT EXISTS idx_detentions_book_date ON detentions(book_date_gcj);
 CREATE INDEX IF NOT EXISTS idx_detentions_book_dep ON detentions(book_date_gcj, departure_date);
+CREATE INDEX IF NOT EXISTS idx_detentions_exit_outcome ON detentions(exit_outcome);
+CREATE INDEX IF NOT EXISTS idx_facility_aliases_facility ON facility_aliases(facility_id);
 CREATE INDEX IF NOT EXISTS idx_charges_detention_id ON charges(detention_id);
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_id ON correspondence(detainee_id);
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_active ON correspondence(detainee_id, is_active);

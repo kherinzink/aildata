@@ -1,15 +1,17 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { StyleSheet, Text, View, TouchableOpacity, ActivityIndicator, Platform, ScrollView } from 'react-native';
 import * as XLSX from 'xlsx';
 import {
   insertBatchRecords,
   analyzeBatchRecords,
   commitCuratedBatch,
+  getUnmappedDestinations,
   FlaggedRecord,
   CleanRecord,
   IngestionCommitResult
 } from '../services/dataService';
 import { IngestionReviewModal } from '../components/IngestionReviewModal';
+import { DestinationCleanupModal } from '../components/DestinationCleanupModal';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface ImportFileViewProps {
@@ -104,6 +106,21 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
     cleanRows: CleanRecord[];
     flaggedItems: FlaggedRecord[];
   } | null>(null);
+  const [unmappedDestCount, setUnmappedDestCount] = useState(0);
+  const [destCleanupVisible, setDestCleanupVisible] = useState(false);
+
+  const loadUnmappedDestCount = async () => {
+    try {
+      const res = await getUnmappedDestinations({ limit: 1, offset: 0 });
+      setUnmappedDestCount(res.totalDistinctUnmapped || 0);
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  useEffect(() => {
+    loadUnmappedDestCount();
+  }, []);
 
   const handleWebFileChange = async (event: any) => {
     const file = event.target.files?.[0];
@@ -323,6 +340,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
           setStatusMessage(`Successfully imported ${result.insertedDetainees} new detainees from ${fileData.fileName}!`);
           setFileData(null);
           onImportComplete();
+          loadUnmappedDestCount();
           return;
         }
       }
@@ -345,12 +363,32 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
       `✓ Ingestion Complete: ${result.insertedDetainees} new detainees inserted, ${result.updatedDetainees} updated, ${result.insertedDetentions} stays recorded, ${result.skippedRows} duplicates skipped.${overrideNote}`
     );
     onImportComplete();
+    loadUnmappedDestCount();
   };
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
       <View style={styles.card}>
-        <Text style={styles.title}>📂 High-Performance Spreadsheet Ingestion</Text>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <Text style={styles.title}>📂 High-Performance Spreadsheet Ingestion</Text>
+          {unmappedDestCount > 0 && (
+            <TouchableOpacity
+              style={{
+                backgroundColor: theme.warningBg,
+                borderColor: theme.warningBorder,
+                borderWidth: 1,
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 8,
+              }}
+              onPress={() => setDestCleanupVisible(true)}
+            >
+              <Text style={{ color: theme.warningText, fontSize: 12, fontWeight: '700' }}>
+                🏷️ Unmapped Destinations ({unmappedDestCount})
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
         <Text style={styles.description}>
           Upload any CSV, ODS, or XLSX spreadsheet. The scanner detects header rows dynamically and validates relational entities before batch ingestion.
         </Text>
@@ -465,6 +503,16 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
             onCommitSuccess={handleReviewCommitSuccess}
           />
         )}
+
+        <DestinationCleanupModal
+          visible={destCleanupVisible}
+          initialTab="unmapped"
+          onClose={() => setDestCleanupVisible(false)}
+          onChanged={async () => {
+            await loadUnmappedDestCount();
+            onImportComplete();
+          }}
+        />
       </View>
     </ScrollView>
   );

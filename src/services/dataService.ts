@@ -59,6 +59,7 @@ export interface DetaineeSummary {
   days_prior_facility?: number | null;
   came_from?: string;
   sent_to?: string;
+  exit_outcome?: string;
   sent_to_note?: string;
   delivering_agency?: string;
   stay_count?: number;
@@ -304,6 +305,8 @@ export interface ExistingDetentionRef {
   days_prior_facility?: number | string | null;
   came_from?: string | null;
   sent_to?: string | null;
+  exit_outcome?: string | null;
+  sent_to_note?: string | null;
   delivering_agency: string | null;
   charges_summary?: string;
   judge_ordered?: string | null;
@@ -1398,6 +1401,156 @@ export async function updateDetainee(id: string, updates: Record<string, any>): 
   return data;
 }
 
+export const EXIT_OUTCOMES = [
+  'Transferred',
+  'Released / Bond',
+  'Removed / Deported',
+  'Voluntary Departure',
+  'Other',
+] as const;
+
+export type ExitOutcome = (typeof EXIT_OUTCOMES)[number];
+
+export interface UnmappedDestinationItem {
+  rawText: string;
+  normText: string;
+  stayCount: number;
+  detaineeCount: number;
+}
+
+export interface CanonicalFacilitySummary {
+  id: number;
+  name: string;
+  cameFromCount: number;
+  sentToCount: number;
+  aliases: string[];
+}
+
+export interface UnmappedDestinationsResponse {
+  unmapped: UnmappedDestinationItem[];
+  totalUnmappedStays: number;
+  totalDistinctUnmapped: number;
+  facilities: CanonicalFacilitySummary[];
+  exitOutcomes: string[];
+}
+
+export async function getUnmappedDestinations(params?: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<UnmappedDestinationsResponse> {
+  const query = new URLSearchParams();
+  if (params?.search && params.search.trim()) query.set('search', params.search.trim());
+  if (params?.limit) query.set('limit', String(params.limit));
+  if (params?.offset !== undefined) query.set('offset', String(params.offset));
+  const qs = query.toString();
+  const res = await apiFetch(`${API_URL}/api/facilities/unmapped${qs ? '?' + qs : ''}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to load unmapped destinations');
+  return data;
+}
+
+export async function resolveUnmappedDestination(payload: {
+  rawText: string;
+  mode?: 'resolve' | 'map_alias' | 'create_facility' | 'set_outcome';
+  targetFacilityId?: number | null;
+  newFacilityName?: string | null;
+  exitOutcome?: string | null;
+  note?: string | null;
+  keepNote?: boolean;
+  saveAlias?: boolean;
+  aliasText?: string | null;
+}): Promise<{
+  success: boolean;
+  updatedStays: number;
+  facilityId?: number | null;
+  facilityName?: string | null;
+  exitOutcome?: string | null;
+  savedNote?: string | null;
+  savedAlias?: string | null;
+  autoMatchedDistinct?: number;
+  autoMatchedStays?: number;
+}> {
+  const res = await apiFetch(`${API_URL}/api/facilities/resolve-unmapped`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to resolve destination');
+  return data;
+}
+
+export async function reapplyUnmappedDestinations(): Promise<{
+  success: boolean;
+  autoMatchedDistinct: number;
+  autoMatchedStays: number;
+}> {
+  const res = await apiFetch(`${API_URL}/api/facilities/reapply-unmapped`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to re-scan unmapped destinations');
+  return data;
+}
+
+export async function mergeFacilities(
+  sourceFacilityId: number,
+  targetFacilityId: number,
+  options?: {
+    extractedNote?: string | null;
+    exitOutcome?: string | null;
+    saveAlias?: boolean;
+    aliasText?: string | null;
+  }
+): Promise<{
+  success: boolean;
+  sourceName: string;
+  targetName: string;
+  extractedNote?: string | null;
+  savedAlias?: string | null;
+  updatedCameFrom: number;
+  updatedSentTo: number;
+  autoMatchedDistinct?: number;
+  autoMatchedStays?: number;
+}> {
+  const res = await apiFetch(`${API_URL}/api/facilities/merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      sourceFacilityId,
+      targetFacilityId,
+      ...(options || {}),
+    }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to merge facilities');
+  return data;
+}
+
+export async function convertFacilityToOutcome(
+  facilityId: number,
+  exitOutcome: string,
+  note?: string | null
+): Promise<{
+  success: boolean;
+  facilityName: string;
+  exitOutcome: string;
+  savedNote?: string | null;
+  updatedStays: number;
+  deletedFacilityRow: boolean;
+}> {
+  const res = await apiFetch(`${API_URL}/api/facilities/${encodeURIComponent(String(facilityId))}/convert-to-outcome`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ exitOutcome, ...(note !== undefined ? { note } : {}) }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to convert facility to outcome');
+  return data;
+}
+
 export async function getDashboardStats(asOfDate?: string): Promise<DashboardStats> {
   const qs = asOfDate && asOfDate.trim() ? `?asOf=${encodeURIComponent(asOfDate.trim())}` : '';
   const res = await apiFetch(`${API_URL}/api/stats${qs}`);
@@ -1414,6 +1567,7 @@ export interface AnalyticsFilter {
   agency?: string;
   cameFrom?: string;
   sentTo?: string;
+  exitOutcome?: string;
   judgeOrdered?: string;
   chargedStatus?: 'all' | 'charged' | 'uncharged';
   sex?: string;
@@ -1427,6 +1581,7 @@ export type PivotDimension =
   | 'agency'
   | 'came_from'
   | 'sent_to'
+  | 'exit_outcome'
   | 'judge_ordered'
   | 'charged_status'
   | 'age_group'
@@ -1444,6 +1599,8 @@ export interface AnalyticsDrilldownSlice {
   losBucket?: string;
   cameFrom?: string;
   sentTo?: string;
+  exitOutcome?: string;
+  unmappedDestination?: boolean;
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -1461,6 +1618,7 @@ export interface AnalyticsOptions {
   agencies: string[];
   cameFromFacilities: string[];
   sentToFacilities: string[];
+  exitOutcomes?: string[];
   judgeOrders: string[];
   sexes: string[];
   ageGroups: string[];
@@ -1507,8 +1665,11 @@ export interface AnalyticsSummary {
     byChargedStatus: { label: string; count: number; meanDays: number; medianDays: number }[];
   };
   facilityFlows: {
+    exitOutcomes?: { outcome: string; count: number; percentage: number }[];
+    attributedExitCount?: number;
+    unmappedDestinationCount?: number;
     topOrigins: { facility: string; count: number; avgDaysPrior: number | null }[];
-    topDestinations: { facility: string; count: number }[];
+    topDestinations: { facility: string; count: number; withNoteCount?: number }[];
     topPairs: { from: string; to: string; count: number }[];
   };
   legalAndCharges: {
@@ -1558,6 +1719,8 @@ export type AnalyticsDrilldownSortBy =
   | 'departure_date'
   | 'days_in_gcj'
   | 'came_from'
+  | 'sent_to'
+  | 'exit_outcome'
   | 'judge_ordered';
 
 export type AnalyticsDrilldownSortOrder = 'asc' | 'desc';

@@ -190,7 +190,9 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
       days_in_gcj: item.days_in_gcj != null ? String(item.days_in_gcj) : undefined,
       days_prior_facility: item.days_prior_facility != null ? String(item.days_prior_facility) : undefined,
       came_from: item.came_from,
-      sent_to_note: item.sent_to_note || item.sent_to,
+      sent_to: item.sent_to,
+      exit_outcome: item.exit_outcome,
+      sent_to_note: item.sent_to_note,
       delivering_agency: item.delivering_agency,
       charges: item.charges_summary ? item.charges_summary.split('; ').filter(Boolean) : [],
       judge_ordered: item.judge_ordered,
@@ -506,8 +508,12 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                     </Text>
                   </View>
                   <View style={styles.infoItem}>
-                    <Text style={styles.infoLabel}>Sent To / Transfer</Text>
-                    <Text style={styles.infoValue}>{item.sent_to || '—'}</Text>
+                    <Text style={styles.infoLabel}>Sent To / Outcome</Text>
+                    <Text style={styles.infoValue}>
+                      {[item.exit_outcome, item.sent_to, item.sent_to_note]
+                        .filter((v, idx, arr) => Boolean(v) && arr.indexOf(v) === idx)
+                        .join(' • ') || '—'}
+                    </Text>
                   </View>
                   <View style={styles.infoItem}>
                     <Text style={styles.infoLabel}>EOIR Status</Text>

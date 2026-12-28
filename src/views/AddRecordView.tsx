@@ -15,6 +15,7 @@ import {
 import {
   analyzeBatchRecords,
   commitCuratedBatch,
+  EXIT_OUTCOMES,
   insertRecord,
   getAnalyticsOptions,
   getPenpalVolunteers,
@@ -199,7 +200,9 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
   const [deliveringAgency, setDeliveringAgency] = useState('');
   const [cameFrom, setCameFrom] = useState('');
   const [daysPrior, setDaysPrior] = useState('');
+  const [exitOutcome, setExitOutcome] = useState('');
   const [sentTo, setSentTo] = useState('');
+  const [sentToNote, setSentToNote] = useState('');
 
   // Section 3: Charges & Legal
   const [chargeInput, setChargeInput] = useState('');
@@ -344,7 +347,9 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     if (deliveringAgency.trim()) payload['Delivering Agency'] = deliveringAgency.trim();
     if (cameFrom.trim()) payload['Came From'] = cameFrom.trim();
     if (daysPrior.trim()) payload['Days Prior Facility'] = daysPrior.trim();
+    if (exitOutcome.trim()) payload['Exit Outcome'] = exitOutcome.trim();
     if (sentTo.trim()) payload['Sent To'] = sentTo.trim();
+    if (sentToNote.trim()) payload['Destination Note'] = sentToNote.trim();
     if (allCharges.length > 0) payload['Charges'] = allCharges.join('; ');
     if (judgeOrdered.trim()) payload['Judge Ordered'] = judgeOrdered.trim();
     if (decisionDate.trim()) payload['Decision Date'] = decisionDate.trim();
@@ -935,13 +940,77 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                   </View>
                   <View style={!isCompactPhone ? styles.flexHalf : undefined}>
                     <SuggestionField
-                      label="Sent To (Destination)"
+                      label="Sent To Facility (Canonical)"
                       value={sentTo}
-                      onChangeText={setSentTo}
-                      placeholder="e.g. Chase, Released, Removed"
+                      onChangeText={val => {
+                        setSentTo(val);
+                        if (val.trim() && !exitOutcome) setExitOutcome('Transferred');
+                      }}
+                      placeholder="e.g. Chase, Ste. Genevieve"
                       suggestions={allFacilities}
                     />
                   </View>
+                </View>
+
+                <View style={{ gap: 6, marginTop: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: theme.textSecondary }}>
+                    Exit Outcome (Optional)
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {EXIT_OUTCOMES.map(opt => {
+                      const active = exitOutcome === opt;
+                      return (
+                        <TouchableOpacity
+                          key={opt}
+                          onPress={() => setExitOutcome(prev => (prev === opt ? '' : opt))}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 999,
+                            borderWidth: 1,
+                            borderColor: active ? theme.primary : theme.border,
+                            backgroundColor: active ? theme.primary : theme.surfaceSubtle,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: '600',
+                              color: active ? theme.textOnPrimary : theme.textSecondary,
+                            }}
+                          >
+                            {opt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </View>
+
+                <View style={{ gap: 4, marginTop: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: theme.textSecondary }}>
+                    Destination / Exit Note (Optional)
+                  </Text>
+                  <TextInput
+                    style={{
+                      backgroundColor: theme.inputBg,
+                      borderColor: theme.border,
+                      borderWidth: 1,
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      color: theme.textPrimary,
+                      fontSize: 13,
+                    }}
+                    value={sentToNote}
+                    onChangeText={setSentToNote}
+                    placeholder="e.g. Bonded out $5k, confirmed by family 4/12..."
+                    placeholderTextColor={theme.placeholder}
+                    maxLength={500}
+                  />
+                  <Text style={{ fontSize: 11, color: theme.textMuted }}>
+                    Can be saved alongside a Sent To Facility (e.g. Chase + "per family 4/12") or on its own for non-transfer exits.
+                  </Text>
                 </View>
               </View>
 

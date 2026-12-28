@@ -218,7 +218,9 @@ export function ChangeReportsView({ refreshKey = 0, onDataChanged }: ChangeRepor
         days_prior_facility:
           latestStay?.days_prior_facility != null ? String(latestStay.days_prior_facility) : undefined,
         came_from: latestStay?.came_from || undefined,
-        sent_to_note: latestStay?.sent_to_note || latestStay?.sent_to || undefined,
+        sent_to: latestStay?.sent_to || undefined,
+        exit_outcome: latestStay?.exit_outcome || undefined,
+        sent_to_note: latestStay?.sent_to_note || undefined,
         delivering_agency: latestStay?.delivering_agency || undefined,
         charges: latestStay?.charges || [],
         judge_ordered: latestStay?.judge_ordered || undefined,

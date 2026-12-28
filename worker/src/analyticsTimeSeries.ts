@@ -106,6 +106,7 @@ function hasCohortSubFilters(filter: AnalyticsFilter): boolean {
     filter.agency ||
     filter.cameFrom ||
     filter.sentTo ||
+    filter.exitOutcome ||
     filter.judgeOrdered ||
     (filter.chargedStatus && filter.chargedStatus !== 'all') ||
     filter.sex ||
@@ -149,6 +150,14 @@ function buildSubFilterClauses(filter: AnalyticsFilter): { clauses: string[]; pa
     } else {
       clauses.push(`LOWER(TRIM(f_to.name)) = LOWER(?)`);
       params.push(filter.sentTo.trim());
+    }
+  }
+  if (filter.exitOutcome && filter.exitOutcome.trim()) {
+    if (filter.exitOutcome.trim().toLowerCase() === 'none recorded') {
+      clauses.push(`(dt.exit_outcome IS NULL OR TRIM(dt.exit_outcome) = '')`);
+    } else {
+      clauses.push(`LOWER(TRIM(dt.exit_outcome)) = LOWER(?)`);
+      params.push(filter.exitOutcome.trim());
     }
   }
   if (filter.judgeOrdered && filter.judgeOrdered.trim()) {

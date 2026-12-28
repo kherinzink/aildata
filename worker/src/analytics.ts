@@ -14,6 +14,7 @@ export interface AnalyticsFilter {
   agency?: string;
   cameFrom?: string;
   sentTo?: string;
+  exitOutcome?: string;
   judgeOrdered?: string;
   chargedStatus?: 'all' | 'charged' | 'uncharged';
   sex?: string;
@@ -27,6 +28,7 @@ export type PivotDimension =
   | 'agency'
   | 'came_from'
   | 'sent_to'
+  | 'exit_outcome'
   | 'judge_ordered'
   | 'charged_status'
   | 'age_group'
@@ -44,6 +46,8 @@ export type AnalyticsDrilldownSortBy =
   | 'departure_date'
   | 'days_in_gcj'
   | 'came_from'
+  | 'sent_to'
+  | 'exit_outcome'
   | 'judge_ordered';
 
 export type AnalyticsDrilldownSortOrder = 'asc' | 'desc';
@@ -56,6 +60,8 @@ export const ALLOWED_DRILLDOWN_SORT_FIELDS = new Set<AnalyticsDrilldownSortBy>([
   'departure_date',
   'days_in_gcj',
   'came_from',
+  'sent_to',
+  'exit_outcome',
   'judge_ordered',
 ]);
 
@@ -67,6 +73,8 @@ export interface AnalyticsDrilldownSlice {
   losBucket?: string;
   cameFrom?: string;
   sentTo?: string;
+  exitOutcome?: string;
+  unmappedDestination?: boolean;
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -93,6 +101,7 @@ export interface AnalyticsOptions {
   agencies: string[];
   cameFromFacilities: string[];
   sentToFacilities: string[];
+  exitOutcomes: string[];
   judgeOrders: string[];
   sexes: string[];
   ageGroups: string[];
@@ -132,8 +141,11 @@ export interface AnalyticsSummary {
     byChargedStatus: { label: string; count: number; meanDays: number; medianDays: number }[];
   };
   facilityFlows: {
+    exitOutcomes: { outcome: string; count: number; percentage: number }[];
+    attributedExitCount: number;
+    unmappedDestinationCount: number;
     topOrigins: { facility: string; count: number; avgDaysPrior: number | null }[];
-    topDestinations: { facility: string; count: number }[];
+    topDestinations: { facility: string; count: number; withNoteCount: number }[];
     topPairs: { from: string; to: string; count: number }[];
   };
   legalAndCharges: {
@@ -160,6 +172,7 @@ export const ALLOWED_DIMENSIONS = new Set<PivotDimension>([
   'agency',
   'came_from',
   'sent_to',
+  'exit_outcome',
   'judge_ordered',
   'charged_status',
   'age_group',
@@ -248,6 +261,8 @@ interface CohortRow {
   days_prior_facility: number | null;
   came_from: string | null;
   sent_to: string | null;
+  exit_outcome: string | null;
+  sent_to_note: string | null;
   delivering_agency: string | null;
   charge_count: number;
   charges_summary: string | null;
@@ -270,6 +285,8 @@ function getRowDimensionValue(row: CohortRow, dim: PivotDimension): string {
       return row.came_from?.trim() || 'None / Direct';
     case 'sent_to':
       return row.sent_to?.trim() || 'None Recorded';
+    case 'exit_outcome':
+      return row.exit_outcome?.trim() || 'None Recorded';
     case 'judge_ordered':
       return row.judge_ordered?.trim() || 'No Order Recorded';
     case 'charged_status':
@@ -378,6 +395,14 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
       params.push(filter.sentTo.trim());
     }
   }
+  if (filter.exitOutcome && filter.exitOutcome.trim()) {
+    if (filter.exitOutcome.trim().toLowerCase() === 'none recorded') {
+      whereClauses.push(`(dt.exit_outcome IS NULL OR TRIM(dt.exit_outcome) = '')`);
+    } else {
+      whereClauses.push(`LOWER(TRIM(dt.exit_outcome)) = LOWER(?)`);
+      params.push(filter.exitOutcome.trim());
+    }
+  }
   if (filter.judgeOrdered && filter.judgeOrdered.trim()) {
     if (filter.judgeOrdered.trim().toLowerCase() === 'no order recorded') {
       whereClauses.push(`NOT EXISTS (SELECT 1 FROM legal_proceedings lp WHERE lp.detention_id = dt.id AND lp.judge_ordered IS NOT NULL AND TRIM(lp.judge_ordered) != '')`);
@@ -451,6 +476,8 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
       dt.days_prior_facility,
       f_from.name AS came_from,
       f_to.name AS sent_to,
+      dt.exit_outcome,
+      dt.sent_to_note,
       a.name AS delivering_agency,
       (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) AS charge_count,
       (SELECT GROUP_CONCAT(c.charge_description, ' ;; ') FROM charges c WHERE c.detention_id = dt.id) AS charges_summary,
@@ -504,7 +531,7 @@ function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string;
 }
 
 export async function getAnalyticsFilterOptions(db: D1Database): Promise<AnalyticsOptions> {
-  const [countriesRes, agenciesRes, cameFromRes, sentToRes, judgeRes, sexRes] = await Promise.all([
+  const [countriesRes, agenciesRes, cameFromRes, sentToRes, exitOutcomeRes, judgeRes, sexRes] = await Promise.all([
     db.prepare(`
       SELECT MIN(TRIM(country)) AS val
       FROM detainees
@@ -541,6 +568,12 @@ export async function getAnalyticsFilterOptions(db: D1Database): Promise<Analyti
       LIMIT 100
     `).all<{ val: string }>(),
     db.prepare(`
+      SELECT DISTINCT TRIM(exit_outcome) AS val
+      FROM detentions
+      WHERE exit_outcome IS NOT NULL AND TRIM(exit_outcome) != ''
+      ORDER BY val ASC
+    `).all<{ val: string }>(),
+    db.prepare(`
       SELECT DISTINCT TRIM(judge_ordered) AS val
       FROM legal_proceedings
       WHERE judge_ordered IS NOT NULL AND TRIM(judge_ordered) != ''
@@ -560,6 +593,7 @@ export async function getAnalyticsFilterOptions(db: D1Database): Promise<Analyti
     agencies: (agenciesRes.results || []).map(r => r.val),
     cameFromFacilities: (cameFromRes.results || []).map(r => r.val),
     sentToFacilities: (sentToRes.results || []).map(r => r.val),
+    exitOutcomes: (exitOutcomeRes.results || []).map(r => r.val),
     judgeOrders: (judgeRes.results || []).map(r => r.val),
     sexes: (sexRes.results || []).map(r => r.val),
     ageGroups: ['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']
@@ -607,10 +641,13 @@ export async function runAnalyticsSummary(
   const judgeCounts = new Map<string, number>();
   const stayByCharged = new Map<string, number[]>();
 
-  // Facility Flow accumulators
+  // Facility Flow & Exit Outcome accumulators
   const originMap = new Map<string, { label: string; count: number; priorSum: number; priorCount: number }>();
-  const destMap = new Map<string, { label: string; count: number }>();
+  const destMap = new Map<string, { label: string; count: number; withNoteCount: number }>();
   const pairMap = new Map<string, { from: string; to: string; count: number }>();
+  const exitOutcomeMap = new Map<string, { label: string; count: number }>();
+  let attributedExitCount = 0;
+  let unmappedDestinationCount = 0;
 
   // Legal / Charges / Habeas accumulators
   const agencyChargedMap = new Map<string, { label: string; charged: number; uncharged: number }>();
@@ -696,9 +733,22 @@ export async function runAnalyticsSummary(
       stayByCharged.set(chargedLabel, list);
     }
 
-    // 3. Facility Flows
+    // 3. Facility Flows & Exit Outcomes
     const fromName = row.came_from?.trim();
     const toName = row.sent_to?.trim();
+    const outcomeName = row.exit_outcome?.trim();
+    const destNote = row.sent_to_note?.trim();
+
+    if (outcomeName) {
+      attributedExitCount++;
+      const oKey = outcomeName.toLowerCase();
+      const oEntry = exitOutcomeMap.get(oKey) || { label: outcomeName, count: 0 };
+      oEntry.count++;
+      exitOutcomeMap.set(oKey, oEntry);
+    } else if (!toName && destNote) {
+      unmappedDestinationCount++;
+    }
+
     if (fromName) {
       const key = fromName.toLowerCase();
       const entry = originMap.get(key) || { label: fromName, count: 0, priorSum: 0, priorCount: 0 };
@@ -711,8 +761,9 @@ export async function runAnalyticsSummary(
     }
     if (toName) {
       const key = toName.toLowerCase();
-      const entry = destMap.get(key) || { label: toName, count: 0 };
+      const entry = destMap.get(key) || { label: toName, count: 0, withNoteCount: 0 };
       entry.count++;
+      if (destNote) entry.withNoteCount++;
       destMap.set(key, entry);
     }
     if (fromName && toName) {
@@ -802,7 +853,15 @@ export async function runAnalyticsSummary(
     return { label, count: vals.length, meanDays: p.mean, medianDays: p.median };
   });
 
-  // Finalize Facility Flows
+  // Finalize Facility Flows & Exit Outcomes
+  const exitOutcomes = Array.from(exitOutcomeMap.values())
+    .sort((a, b) => b.count - a.count)
+    .map(e => ({
+      outcome: e.label,
+      count: e.count,
+      percentage: attributedExitCount > 0 ? Number(((e.count / attributedExitCount) * 100).toFixed(1)) : 0,
+    }));
+
   const topOrigins = Array.from(originMap.values())
     .sort((a, b) => b.count - a.count)
     .slice(0, 10)
@@ -815,7 +874,7 @@ export async function runAnalyticsSummary(
   const topDestinations = Array.from(destMap.values())
     .sort((a, b) => b.count - a.count)
     .slice(0, 10)
-    .map(e => ({ facility: e.label, count: e.count }));
+    .map(e => ({ facility: e.label, count: e.count, withNoteCount: e.withNoteCount }));
 
   const topPairs = Array.from(pairMap.values())
     .sort((a, b) => b.count - a.count)
@@ -891,6 +950,9 @@ export async function runAnalyticsSummary(
       byChargedStatus
     },
     facilityFlows: {
+      exitOutcomes,
+      attributedExitCount,
+      unmappedDestinationCount,
       topOrigins,
       topDestinations,
       topPairs
@@ -1022,6 +1084,15 @@ export async function runAnalyticsDrilldown(
     const target = slice.sentTo.trim().toLowerCase();
     rows = rows.filter(r => (r.sent_to?.trim().toLowerCase() || '') === target);
   }
+  if (slice.exitOutcome) {
+    const target = slice.exitOutcome.trim().toLowerCase();
+    rows = rows.filter(r => (r.exit_outcome?.trim().toLowerCase() || 'none recorded') === target);
+  }
+  if (slice.unmappedDestination) {
+    rows = rows.filter(
+      r => !r.sent_to?.trim() && !r.exit_outcome?.trim() && Boolean(r.sent_to_note?.trim())
+    );
+  }
   if (slice.agency) {
     const target = slice.agency.trim().toLowerCase();
     rows = rows.filter(r => (r.delivering_agency?.trim().toLowerCase() || 'unknown') === target);
@@ -1099,6 +1170,16 @@ export async function runAnalyticsDrilldown(
       case 'came_from':
         primary = compareNullableText(a.came_from, b.came_from, dir);
         break;
+      case 'sent_to':
+        primary = compareNullableText(
+          a.sent_to || a.exit_outcome || a.sent_to_note,
+          b.sent_to || b.exit_outcome || b.sent_to_note,
+          dir
+        );
+        break;
+      case 'exit_outcome':
+        primary = compareNullableText(a.exit_outcome, b.exit_outcome, dir);
+        break;
       case 'judge_ordered':
         primary = compareNullableText(a.judge_ordered, b.judge_ordered, dir);
         break;
@@ -1135,7 +1216,8 @@ export async function runAnalyticsDrilldown(
     days_prior_facility: r.days_prior_facility,
     came_from: r.came_from,
     sent_to: r.sent_to,
-    sent_to_note: r.sent_to,
+    exit_outcome: r.exit_outcome,
+    sent_to_note: r.sent_to_note,
     delivering_agency: r.delivering_agency,
     charge_count: r.charge_count,
     charges_summary: r.charges_summary ? r.charges_summary.replace(/ ;; /g, '; ') : null,

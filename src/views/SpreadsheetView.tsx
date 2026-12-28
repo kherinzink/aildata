@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView } from 'react-native';
-import { DynamicRecord, getDetainees, getDetaineeDetail, getPenpalVolunteers, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
+import { DynamicRecord, EXIT_OUTCOMES, getDetainees, getDetaineeDetail, getPenpalVolunteers, getUnmappedDestinations, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
+import { DestinationCleanupModal } from '../components/DestinationCleanupModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
@@ -25,7 +26,9 @@ const COLUMN_FIELD_MAP: Record<string, string> = {
   Cell: 'cell',
   'Days Prior': 'days_prior_facility',
   'Came From': 'came_from',
+  'Exit Outcome': 'exit_outcome',
   'Sent To': 'sent_to',
+  'Sent To Note': 'sent_to_note',
   Agency: 'delivering_agency',
   'Returned?': 'stay_count',
   Charges: 'charges',
@@ -143,6 +146,22 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
   const [penpalVolunteersLoaded, setPenpalVolunteersLoaded] = useState(false);
   const [penpalVolunteersLoading, setPenpalVolunteersLoading] = useState(false);
   const [confirmEndPenpalCell, setConfirmEndPenpalCell] = useState(false);
+  const [unmappedDestCount, setUnmappedDestCount] = useState(0);
+  const [destCleanupVisible, setDestCleanupVisible] = useState(false);
+
+  const loadUnmappedDestCount = async () => {
+    if (!isFullEditor) return;
+    try {
+      const res = await getUnmappedDestinations({ limit: 1, offset: 0 });
+      setUnmappedDestCount(res.totalDistinctUnmapped || 0);
+    } catch {
+      // Non-fatal badge fetch
+    }
+  };
+
+  useEffect(() => {
+    loadUnmappedDestCount();
+  }, [isFullEditor, refreshKey]);
 
   const loadPenpalVolunteers = async (force = false) => {
     if (!(isFullEditor || isCoordinator)) return [];
@@ -229,7 +248,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       Cell: d?.cell || '',
       'Days Prior': d?.days_prior_facility != null ? String(d.days_prior_facility) : '',
       'Came From': d?.came_from || '',
-      'Sent To': d?.sent_to_note || d?.sent_to || '',
+      'Exit Outcome': d?.exit_outcome || '',
+      'Sent To': d?.sent_to || '',
+      'Sent To Note': d?.sent_to_note || '',
       Agency: d?.delivering_agency || '',
       'Returned?': d?.stay_count && d.stay_count > 1 ? `Yes (${d.stay_count}x)` : '',
       Charges: d?.charges_summary || '',
@@ -260,7 +281,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       'Cell',
       'Days Prior',
       'Came From',
+      'Exit Outcome',
       'Sent To',
+      'Sent To Note',
       'Agency',
       'Returned?',
       'Charges',
@@ -494,7 +517,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           updated.days_prior_facility = trimmed && !Number.isNaN(parsed) ? parsed : null;
         }
         else if (fieldKey === 'came_from') updated.came_from = trimmed;
-        else if (fieldKey === 'sent_to') { updated.sent_to = trimmed; updated.sent_to_note = trimmed; }
+        else if (fieldKey === 'exit_outcome') updated.exit_outcome = trimmed;
+        else if (fieldKey === 'sent_to') updated.sent_to = trimmed;
+        else if (fieldKey === 'sent_to_note') updated.sent_to_note = trimmed;
         else if (fieldKey === 'delivering_agency') updated.delivering_agency = trimmed;
         else if (fieldKey === 'charges') updated.charges_summary = trimmed;
         else if (fieldKey === 'judge_ordered') updated.judge_ordered = trimmed;
@@ -510,7 +535,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       await updateDetainee(rowId, { [fieldKey]: trimmed });
       setToastMessage(`✓ Saved ${field}`);
       setTimeout(() => setToastMessage(null), 2500);
-      if (fieldKey === 'book_date_gcj' || fieldKey === 'departure_date' || fieldKey === 'decision_date') {
+      if (fieldKey === 'book_date_gcj' || fieldKey === 'departure_date' || fieldKey === 'decision_date' || fieldKey === 'sent_to') {
         loadNormalizedDetainees(currentPage, searchQuery, sortField, sortAsc);
       }
     } catch (e: any) {
@@ -534,7 +559,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
             reverted.days_prior_facility = originalValue && !Number.isNaN(parsed) ? parsed : null;
           }
           else if (fieldKey === 'came_from') reverted.came_from = originalValue;
-          else if (fieldKey === 'sent_to') { reverted.sent_to = originalValue; reverted.sent_to_note = originalValue; }
+          else if (fieldKey === 'exit_outcome') reverted.exit_outcome = originalValue;
+          else if (fieldKey === 'sent_to') reverted.sent_to = originalValue;
+          else if (fieldKey === 'sent_to_note') reverted.sent_to_note = originalValue;
           else if (fieldKey === 'delivering_agency') reverted.delivering_agency = originalValue;
           else if (fieldKey === 'charges') reverted.charges_summary = originalValue;
           else if (fieldKey === 'judge_ordered') reverted.judge_ordered = originalValue;
@@ -570,7 +597,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         days_prior_facility: d.days_prior_facility != null ? String(d.days_prior_facility) : undefined,
         cell: d.cell,
         came_from: d.came_from,
-        sent_to_note: d.sent_to_note || d.sent_to,
+        sent_to: d.sent_to,
+        exit_outcome: d.exit_outcome,
+        sent_to_note: d.sent_to_note,
         delivering_agency: d.delivering_agency,
         duplicate_jacket_returned: d.stay_count && d.stay_count > 1 ? `Yes (${d.stay_count}x)` : undefined,
         charges: d.charges_summary ? d.charges_summary.split(';').map(c => c.trim()).filter(Boolean) : [],
@@ -608,7 +637,9 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 cell: latestStay?.cell ?? prev.cell,
                 days_prior_facility: latestStay?.days_prior_facility != null ? String(latestStay.days_prior_facility) : prev.days_prior_facility,
                 came_from: latestStay?.came_from ?? prev.came_from,
-                sent_to_note: latestStay?.sent_to_note ?? latestStay?.sent_to ?? prev.sent_to_note,
+                sent_to: latestStay?.sent_to ?? prev.sent_to,
+                exit_outcome: latestStay?.exit_outcome ?? prev.exit_outcome,
+                sent_to_note: latestStay?.sent_to_note ?? prev.sent_to_note,
                 delivering_agency: latestStay?.delivering_agency ?? prev.delivering_agency,
                 charges: latestStay ? latestStay.charges : prev.charges,
                 judge_ordered: latestStay?.judge_ordered ?? prev.judge_ordered,
@@ -706,6 +737,16 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           >
             <Text style={styles.refreshButtonText}>🔄 Refresh</Text>
           </TouchableOpacity>
+          {isFullEditor && unmappedDestCount > 0 && (
+            <TouchableOpacity
+              style={[styles.refreshButton, { backgroundColor: theme.warningBg, borderColor: theme.warningBorder }]}
+              onPress={() => setDestCleanupVisible(true)}
+            >
+              <Text style={[styles.refreshButtonText, { color: theme.warningText }]}>
+                🏷️ Unmapped Destinations ({unmappedDestCount})
+              </Text>
+            </TouchableOpacity>
+          )}
           <Text style={styles.rowCount}>
             Showing {startCount} - {endCount} of {sortedRows.length} (Total: {activeRows.length})
           </Text>
@@ -1050,6 +1091,31 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
               </View>
             ) : (
               <>
+                {editingCell?.field === 'Exit Outcome' && (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                    {EXIT_OUTCOMES.map(opt => {
+                      const active = (editingCell.value || '').trim().toLowerCase() === opt.toLowerCase();
+                      return (
+                        <TouchableOpacity
+                          key={opt}
+                          onPress={() => setEditingCell(prev => (prev ? { ...prev, value: active ? '' : opt } : null))}
+                          style={{
+                            paddingHorizontal: 10,
+                            paddingVertical: 6,
+                            borderRadius: 999,
+                            borderWidth: 1,
+                            borderColor: active ? theme.primary : theme.border,
+                            backgroundColor: active ? theme.primary : theme.surfaceSubtle,
+                          }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: active ? theme.textOnPrimary : theme.textSecondary }}>
+                            {opt}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
                 <TextInput
                   style={[styles.editorInput, editingCell && isDateColumn(editingCell.field) && styles.inlineDateInput]}
                   value={editingCell?.value ?? ''}
@@ -1109,6 +1175,18 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           setCellDatePickerVisible(false);
         }}
       />
+
+      {isFullEditor && (
+        <DestinationCleanupModal
+          visible={destCleanupVisible}
+          initialTab="unmapped"
+          onClose={() => setDestCleanupVisible(false)}
+          onChanged={async () => {
+            await loadUnmappedDestCount();
+            await loadNormalizedDetainees();
+          }}
+        />
+      )}
     </View>
   );
 }

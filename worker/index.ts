@@ -1,4 +1,4 @@
-import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
+import { normalizeSpreadsheetRow, normalizeDateString, normalizeStrictDateString, normalizeCountry, normalizeIceCaseNumber, normalizePenpal, normalizeLocNote, normalizeHabeasNotes, normalizeFacilityName, normalizeAgencyName, normalizeExitOutcome, normalizeSentToNote, normalizeFacilityAliasKey, classifyDestinationText, EXIT_OUTCOMES, NormalizedEntity, normalizeJudgeOrdered } from './src/normalizer';
 import { runRetentionJob } from './src/retention';
 import {
   analyzeSpreadsheetRows,
@@ -9,7 +9,7 @@ import {
 } from './src/deduplicator';
 import { recordAuditLog } from './src/auditLogger';
 import { PENPAL_GROUP_COLORS, isValidGroupColor, isGroupEligibleRole, sanitizeGroupName, coordinatorDetaineeScopeSql, coordinatorCanAccessDetainee, coordinatorCanAssignUser, COORD_GROUP_MEMBERS_SQL } from './src/penpalGroups';
-import { resolveLookupIds, resolveSingleLookupId, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
+import { resolveLookupIds, resolveSingleLookupId, loadFacilityAliasMap, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
 import {
   getAnalyticsFilterOptions,
   runAnalyticsSummary,
@@ -2106,6 +2106,7 @@ export default {
 
         await env.DB.batch([
           env.DB.prepare('UPDATE penpal_group_members SET added_by_user_id = NULL WHERE added_by_user_id = ?').bind(userId),
+          env.DB.prepare('UPDATE facility_aliases SET created_by_user_id = NULL WHERE created_by_user_id = ?').bind(userId),
           env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId),
         ]);
         await recordAuditLog(env.DB, authUser, 'USER_DELETED', userId, { email: targetUser.email, role: targetUser.role, autoEndedMatches }, request);
@@ -2263,6 +2264,8 @@ export default {
           days_prior_facility: 'dt.days_prior_facility',
           came_from: 'f_from.name',
           sent_to: 'f_to.name',
+          exit_outcome: 'dt.exit_outcome',
+          sent_to_note: 'dt.sent_to_note',
           delivering_agency: 'a.name',
           stay_count: 'stay_count',
           charges: 'charges_summary',
@@ -2375,7 +2378,7 @@ export default {
           SELECT 
             d.id, dt.jacket_number, d.name, d.age, d.race, d.sex, d.country, d.ice_case_number, d.created_at, d.updated_at,
             dt.id as detention_id, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
-            f_from.name as came_from, f_to.name as sent_to, f_to.name as sent_to_note,
+            f_from.name as came_from, f_to.name as sent_to, dt.exit_outcome, dt.sent_to_note,
             a.name as delivering_agency,
             ${stayCountSql},
             CASE
@@ -2485,6 +2488,8 @@ export default {
             `CAST(COALESCE(dt.days_prior_facility, '') AS TEXT) LIKE ?`,
             `LOWER(COALESCE(f_from.name, '')) LIKE ?`,
             `LOWER(COALESCE(f_to.name, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.exit_outcome, '')) LIKE ?`,
+            `LOWER(COALESCE(dt.sent_to_note, '')) LIKE ?`,
             `LOWER(COALESCE(a.name, '')) LIKE ?`,
             `EXISTS (SELECT 1 FROM charges c WHERE c.detention_id = dt.id AND LOWER(COALESCE(c.charge_description, '')) LIKE ?)`,
             `EXISTS (SELECT 1 FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND (LOWER(COALESCE(lp.judge_ordered, '')) LIKE ? OR LOWER(COALESCE(lp.decision_date, '')) LIKE ? OR LOWER(COALESCE(h.notes, '')) LIKE ?))`,
@@ -2495,7 +2500,7 @@ export default {
               ? `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND ${penpalStayVisibilitySql('d_jk')} AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
               : `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
           ];
-          for (let i = 0; i < 17; i++) whereParams.push(likePattern);
+          for (let i = 0; i < 19; i++) whereParams.push(likePattern);
           if (isPenpalScopedList) {
             whereParams.push(authUser.id, likePattern, likePattern);
             whereParams.push(authUser.id, authUser.id, authUser.id, likePattern);
@@ -3643,7 +3648,8 @@ export default {
                      dt.days_prior_facility,
                      f_from.name AS came_from,
                      f_to.name AS sent_to,
-                     f_to.name AS sent_to_note,
+                     dt.exit_outcome,
+                     dt.sent_to_note,
                      a.name AS delivering_agency,
                      dt.created_at
               FROM detentions dt
@@ -3665,7 +3671,8 @@ export default {
                      dt.days_prior_facility,
                      f_from.name AS came_from,
                      f_to.name AS sent_to,
-                     f_to.name AS sent_to_note,
+                     dt.exit_outcome,
+                     dt.sent_to_note,
                      a.name AS delivering_agency,
                      dt.created_at
               FROM detentions dt
@@ -3890,6 +3897,8 @@ export default {
               SELECT dt.id, dt.jacket_number, dt.book_date_gcj, dt.departure_date, dt.cell, dt.days_prior_facility,
                      f_from.name AS came_from,
                      f_to.name AS sent_to,
+                     dt.exit_outcome,
+                     dt.sent_to_note,
                      a.name AS delivering_agency
               FROM detentions dt
               LEFT JOIN facilities f_from ON f_from.id = dt.came_from
@@ -3960,6 +3969,8 @@ export default {
           days_prior_facility: 'days_prior_facility',
           came_from: 'came_from',
           sent_to: 'sent_to',
+          exit_outcome: 'exit_outcome',
+          sent_to_note: 'sent_to_note',
           delivering_agency: 'delivering_agency'
         };
 
@@ -3972,6 +3983,7 @@ export default {
             if (hasDetentionFields) {
               const detentionUpdates: string[] = [];
               const detentionParams: any[] = [];
+              let setSentToFacilityNonEmpty = false;
               for (const [key, col] of Object.entries(detentionFields)) {
                 if (body[key] !== undefined) {
                   changedFields.push(`detention_${key}`);
@@ -3982,7 +3994,26 @@ export default {
                   } else if (col === 'days_prior_facility') {
                     newVal = parseOptionalInt(rawNewVal);
                   } else if (col === 'came_from' || col === 'sent_to') {
+                    if (rawNewVal && /^[=+@]/.test(rawNewVal)) {
+                      return new Response(JSON.stringify({ error: 'Facility name cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+                    }
                     newVal = normalizeFacilityName(rawNewVal) ?? null;
+                    if (col === 'sent_to' && newVal) setSentToFacilityNonEmpty = true;
+                  } else if (col === 'exit_outcome') {
+                    if (rawNewVal) {
+                      const normOutcome = normalizeExitOutcome(rawNewVal);
+                      if (!normOutcome) {
+                        return new Response(
+                          JSON.stringify({ error: `Invalid exit_outcome. Must be one of: ${EXIT_OUTCOMES.join(', ')}` }),
+                          { status: 400, headers: corsHeaders }
+                        );
+                      }
+                      newVal = normOutcome;
+                    } else {
+                      newVal = null;
+                    }
+                  } else if (col === 'sent_to_note') {
+                    newVal = rawNewVal ? (normalizeSentToNote(rawNewVal) ?? null) : null;
                   } else if (col === 'delivering_agency') {
                     newVal = normalizeAgencyName(rawNewVal) ?? null;
                   }
@@ -3999,6 +4030,14 @@ export default {
                     detentionParams.push(newVal);
                   }
                 }
+              }
+
+              // Auto-set exit_outcome = 'Transferred' when a destination facility is assigned and exit_outcome was not explicitly specified
+              if (setSentToFacilityNonEmpty && body.exit_outcome === undefined && !existingDetention?.exit_outcome) {
+                changedFields.push('detention_exit_outcome');
+                diffs.push({ field: 'detention_exit_outcome', before: null, after: 'Transferred' });
+                detentionUpdates.push('exit_outcome = ?');
+                detentionParams.push('Transferred');
               }
 
               if (detentionUpdates.length > 0) {
@@ -5142,6 +5181,8 @@ export default {
             dt.book_date_gcj,
             dt.departure_date,
             f_to.name as sent_to,
+            dt.exit_outcome,
+            dt.sent_to_note,
             (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} ORDER BY cp.id DESC LIMIT 1) as penpal,
             (SELECT u.email FROM correspondence cp LEFT JOIN user u ON u.id = cp.penpal_user_id WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_email,
             ${penpalGroupColSql},
@@ -5168,7 +5209,9 @@ export default {
           'Cell',
           'Book Date',
           'Departure Date',
+          'Exit Outcome',
           'Sent To',
+          'Sent To Note',
           'Active Penpal',
           'Penpal Email',
           'Penpal Group',
@@ -5190,7 +5233,9 @@ export default {
               (!r.departure_date || ['present', 'today', 'ongoing', 'in custody', 'active', 'current'].includes(String(r.departure_date).trim().toLowerCase()))
                 ? 'In Custody'
                 : r.departure_date,
+              r.exit_outcome,
               r.sent_to,
+              r.sent_to_note,
               r.penpal,
               r.penpal_email,
               r.penpal_group,
@@ -5224,6 +5269,678 @@ export default {
           rowCount: rows.length,
           csv
         }), { status: 200, headers: corsHeaders });
+      }
+
+      // ======================================================================
+      // Destination & Facility Curation Endpoints (Analyst | Admin)
+      // - Unmapped destination triage, canonical facility aliases, merge & legacy outcome conversion
+      // ======================================================================
+      if (path === '/api/facilities/unmapped' && method === 'GET') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Managing facilities requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 200);
+        const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
+        const searchParam = url.searchParams.get('search')?.toLowerCase().trim() || '';
+
+        const unmappedWhereParts = [
+          'sent_to IS NULL',
+          "(exit_outcome IS NULL OR TRIM(exit_outcome) = '')",
+          "sent_to_note IS NOT NULL AND TRIM(sent_to_note) != ''",
+        ];
+        const unmappedParams: any[] = [];
+        if (searchParam) {
+          unmappedWhereParts.push("LOWER(TRIM(sent_to_note)) LIKE ?");
+          unmappedParams.push(`%${searchParam}%`);
+        }
+        const unmappedWhereSql = `WHERE ${unmappedWhereParts.join(' AND ')}`;
+
+        const [unmappedRes, totalsRow, facilitiesRes] = await Promise.all([
+          env.DB.prepare(`
+            SELECT
+              MIN(TRIM(sent_to_note)) AS rawText,
+              LOWER(TRIM(sent_to_note)) AS normText,
+              COUNT(*) AS stayCount,
+              COUNT(DISTINCT detainee_id) AS detaineeCount
+            FROM detentions
+            ${unmappedWhereSql}
+            GROUP BY LOWER(TRIM(sent_to_note))
+            ORDER BY stayCount DESC, rawText ASC
+            LIMIT ? OFFSET ?
+          `).bind(...unmappedParams, limit, offset).all<any>(),
+          env.DB.prepare(`
+            SELECT
+              COUNT(*) AS totalUnmappedStays,
+              COUNT(DISTINCT LOWER(TRIM(sent_to_note))) AS totalDistinctUnmapped
+            FROM detentions
+            WHERE sent_to IS NULL
+              AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
+              AND sent_to_note IS NOT NULL
+              AND TRIM(sent_to_note) != ''
+          `).first<{ totalUnmappedStays: number; totalDistinctUnmapped: number }>(),
+          env.DB.prepare(`
+            SELECT
+              f.id,
+              f.name,
+              COALESCE(cf.c, 0) AS cameFromCount,
+              COALESCE(st.c, 0) AS sentToCount,
+              COALESCE(al.aliases, '') AS aliases
+            FROM facilities f
+            LEFT JOIN (SELECT came_from AS fid, COUNT(*) AS c FROM detentions WHERE came_from IS NOT NULL GROUP BY came_from) cf ON cf.fid = f.id
+            LEFT JOIN (SELECT sent_to AS fid, COUNT(*) AS c FROM detentions WHERE sent_to IS NOT NULL GROUP BY sent_to) st ON st.fid = f.id
+            LEFT JOIN (SELECT facility_id AS fid, GROUP_CONCAT(alias_norm, '||') AS aliases FROM facility_aliases GROUP BY facility_id) al ON al.fid = f.id
+            ORDER BY (COALESCE(cf.c, 0) + COALESCE(st.c, 0)) DESC, LOWER(f.name) ASC
+            LIMIT 500
+          `).all<any>(),
+        ]);
+
+        const facilities = (facilitiesRes.results || []).map((f: any) => ({
+          id: Number(f.id),
+          name: f.name,
+          cameFromCount: Number(f.cameFromCount || 0),
+          sentToCount: Number(f.sentToCount || 0),
+          aliases: f.aliases ? String(f.aliases).split('||').filter(Boolean) : [],
+        }));
+
+        const unmapped = (unmappedRes.results || []).map((u: any) => ({
+          rawText: u.rawText,
+          normText: u.normText,
+          stayCount: Number(u.stayCount || 0),
+          detaineeCount: Number(u.detaineeCount || 0),
+        }));
+
+        return new Response(
+          JSON.stringify({
+            unmapped,
+            totalUnmappedStays: Number(totalsRow?.totalUnmappedStays || 0),
+            totalDistinctUnmapped: Number(totalsRow?.totalDistinctUnmapped || 0),
+            facilities,
+            exitOutcomes: EXIT_OUTCOMES,
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      // Helper: re-run deterministic destination classification across all remaining unmapped stays
+      // whenever a canonical facility or alias is learned/merged, or on manual re-scan.
+      // Auto-applies rows that match a canonical facility/alias OR standard "City, ST" format
+      // (including "<Facility> - <note>" and "<note> - <Facility>" splits, preserving extracted notes).
+      const reapplyUnmappedDestinations = async (): Promise<{
+        autoMatchedDistinct: number;
+        autoMatchedStays: number;
+      }> => {
+        const aliasMap = await loadFacilityAliasMap(env.DB);
+        const unmappedRows = await env.DB.prepare(
+          `SELECT DISTINCT TRIM(sent_to_note) AS rawText
+           FROM detentions
+           WHERE sent_to IS NULL
+             AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
+             AND sent_to_note IS NOT NULL
+             AND TRIM(sent_to_note) != ''
+           LIMIT 2000`
+        ).all<{ rawText: string }>();
+
+        const seenNorm = new Set<string>();
+        const matchedItems: Array<{
+          normKey: string;
+          sentToId?: number;
+          sentToName: string;
+          exitOutcome: string;
+          note: string | null;
+        }> = [];
+        const newFacilityNames: string[] = [];
+
+        for (const row of unmappedRows.results || []) {
+          const raw = typeof row.rawText === 'string' ? row.rawText.trim() : '';
+          if (!raw) continue;
+          const normKey = normalizeFacilityAliasKey(raw);
+          if (!normKey || seenNorm.has(normKey)) continue;
+          seenNorm.add(normKey);
+
+          const classified = classifyDestinationText(raw, aliasMap);
+          if (!classified.sent_to) continue;
+
+          if (!classified.sent_to_id) {
+            newFacilityNames.push(classified.sent_to);
+          }
+          matchedItems.push({
+            normKey,
+            sentToId: classified.sent_to_id,
+            sentToName: classified.sent_to,
+            exitOutcome: classified.exit_outcome || 'Transferred',
+            note: classified.sent_to_note ?? null,
+          });
+        }
+
+        if (matchedItems.length === 0) {
+          return { autoMatchedDistinct: 0, autoMatchedStays: 0 };
+        }
+
+        const resolvedNewFacMap =
+          newFacilityNames.length > 0
+            ? await resolveLookupIds(env.DB, 'facilities', newFacilityNames, aliasMap)
+            : new Map<string, number>();
+
+        const updateStmts: D1PreparedStatement[] = [];
+        for (const item of matchedItems) {
+          const facId = item.sentToId ?? resolvedNewFacMap.get(item.sentToName);
+          if (!facId) continue;
+          updateStmts.push(
+            env.DB.prepare(
+              `UPDATE detentions
+               SET sent_to = ?,
+                   exit_outcome = ?,
+                   sent_to_note = ?
+               WHERE sent_to IS NULL
+                 AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
+                 AND LOWER(TRIM(sent_to_note)) = ?`
+            ).bind(facId, item.exitOutcome, item.note, item.normKey)
+          );
+        }
+
+        if (updateStmts.length === 0) {
+          return { autoMatchedDistinct: 0, autoMatchedStays: 0 };
+        }
+
+        let autoMatchedStays = 0;
+        let autoMatchedDistinct = 0;
+        const CHUNK_SIZE = 50;
+        for (let i = 0; i < updateStmts.length; i += CHUNK_SIZE) {
+          const chunk = updateStmts.slice(i, i + CHUNK_SIZE);
+          const batchRes = await env.DB.batch(chunk);
+          for (const res of batchRes) {
+            const ch = Number((res as any)?.meta?.changes || 0);
+            if (ch > 0) {
+              autoMatchedDistinct += 1;
+              autoMatchedStays += ch;
+            }
+          }
+        }
+        return { autoMatchedDistinct, autoMatchedStays };
+      };
+
+      if (path === '/api/facilities/reapply-unmapped' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Re-scanning unmapped destinations requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const { autoMatchedDistinct, autoMatchedStays } = await reapplyUnmappedDestinations();
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'DESTINATION_UNMAPPED_REAPPLIED',
+          null,
+          { autoMatchedDistinct, autoMatchedStays },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({ success: true, autoMatchedDistinct, autoMatchedStays }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      if (path === '/api/facilities/resolve-unmapped' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Resolving destinations requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const rawText = typeof body?.rawText === 'string' ? body.rawText.trim() : '';
+        const mode = typeof body?.mode === 'string' ? body.mode.trim() : 'resolve';
+        if (!rawText) {
+          return new Response(JSON.stringify({ error: 'rawText is required' }), { status: 400, headers: corsHeaders });
+        }
+        const normText = normalizeFacilityAliasKey(rawText);
+
+        if (!['resolve', 'map_alias', 'create_facility', 'set_outcome'].includes(mode)) {
+          return new Response(
+            JSON.stringify({ error: 'mode must be one of: resolve, map_alias, create_facility, set_outcome' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const hasTargetFacilityId = body?.targetFacilityId !== undefined && body?.targetFacilityId !== null && body?.targetFacilityId !== '';
+        const rawNewFacilityName = typeof body?.newFacilityName === 'string' ? body.newFacilityName.trim() : '';
+        const hasNewFacilityName = rawNewFacilityName.length > 0;
+
+        if (hasTargetFacilityId && hasNewFacilityName) {
+          return new Response(
+            JSON.stringify({ error: 'Provide either targetFacilityId or newFacilityName, not both' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        // Resolve optional canonical facility (existing or newly created)
+        let facilityId: number | null = null;
+        let facilityName: string | null = null;
+        let createdNewFacility = false;
+
+        if (mode === 'map_alias' || (mode === 'resolve' && hasTargetFacilityId)) {
+          const targetFacilityId = Number(body?.targetFacilityId);
+          if (!Number.isSafeInteger(targetFacilityId) || targetFacilityId <= 0) {
+            return new Response(JSON.stringify({ error: 'Valid targetFacilityId is required' }), { status: 400, headers: corsHeaders });
+          }
+          const targetFac = await env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?')
+            .bind(targetFacilityId)
+            .first<{ id: number; name: string }>();
+          if (!targetFac) {
+            return new Response(JSON.stringify({ error: 'Target facility not found' }), { status: 404, headers: corsHeaders });
+          }
+          facilityId = targetFac.id;
+          facilityName = targetFac.name;
+        } else if (mode === 'create_facility' || (mode === 'resolve' && hasNewFacilityName)) {
+          const requestedName = hasNewFacilityName ? rawNewFacilityName : rawText;
+          const cleanedName = normalizeFacilityName(requestedName);
+          if (!cleanedName || cleanedName.length > 120) {
+            return new Response(JSON.stringify({ error: 'Valid facility name is required (1–120 chars)' }), { status: 400, headers: corsHeaders });
+          }
+          if (/^[=+@]/.test(cleanedName)) {
+            return new Response(JSON.stringify({ error: 'Facility name cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+          }
+
+          const existingFac = await env.DB.prepare('SELECT id, name FROM facilities WHERE LOWER(TRIM(name)) = ? LIMIT 1')
+            .bind(normalizeFacilityAliasKey(cleanedName))
+            .first<{ id: number; name: string }>();
+          if (existingFac) {
+            facilityId = existingFac.id;
+            facilityName = existingFac.name;
+          } else {
+            const ins = await env.DB.prepare('INSERT INTO facilities (name) VALUES (?)').bind(cleanedName).run();
+            facilityId = Number((ins as any).meta?.last_row_id);
+            facilityName = cleanedName;
+            createdNewFacility = true;
+          }
+        }
+
+        // Resolve Exit Outcome (composable with facility; defaults to 'Transferred' when a facility is set)
+        let exitOutcome: string | undefined;
+        if (body?.exitOutcome !== undefined && body?.exitOutcome !== null && String(body.exitOutcome).trim() !== '') {
+          exitOutcome = normalizeExitOutcome(body.exitOutcome);
+          if (!exitOutcome) {
+            return new Response(
+              JSON.stringify({ error: `Valid exitOutcome is required (${EXIT_OUTCOMES.join(', ')})` }),
+              { status: 400, headers: corsHeaders }
+            );
+          }
+        } else if (facilityId !== null) {
+          exitOutcome = 'Transferred';
+        }
+
+        if (facilityId === null && !exitOutcome) {
+          return new Response(
+            JSON.stringify({ error: 'Select a facility, an exit outcome, or both' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        // Resolve editable Destination Note (fully independent of facility!)
+        // - If `body.note` is explicitly provided (string or null): use it (empty/null clears note)
+        // - Otherwise fallback for backward compatibility: `keepNote === true` or no facility keeps rawText; else clears
+        let finalNote: string | null;
+        if (body?.note !== undefined) {
+          const rawNote = body.note === null ? '' : String(body.note);
+          finalNote = rawNote.trim() ? (normalizeSentToNote(rawNote) ?? null) : null;
+        } else if (facilityId === null) {
+          finalNote = normalizeSentToNote(rawText) ?? rawText;
+        } else {
+          finalNote = body?.keepNote === true ? (normalizeSentToNote(rawText) ?? rawText) : null;
+        }
+
+        // Resolve optional alias saving (only when a facility is set)
+        // Explicit `saveAlias` boolean wins; legacy `map_alias`/`create_facility` without explicit `note` default to true
+        const shouldSaveAlias =
+          facilityId !== null &&
+          (typeof body?.saveAlias === 'boolean'
+            ? body.saveAlias
+            : body?.note === undefined && (mode === 'map_alias' || mode === 'create_facility'));
+
+        let savedAliasNorm: string | null = null;
+        if (shouldSaveAlias && facilityId !== null && facilityName !== null) {
+          const aliasCandidate =
+            typeof body?.aliasText === 'string' && body.aliasText.trim()
+              ? body.aliasText.trim()
+              : rawText;
+          if (/^[=+@]/.test(aliasCandidate)) {
+            return new Response(JSON.stringify({ error: 'Alias cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+          }
+          const aliasNorm = normalizeFacilityAliasKey(aliasCandidate);
+          if (aliasNorm.length < 2 || aliasNorm.length > 120) {
+            return new Response(JSON.stringify({ error: 'Alias must be 2–120 characters' }), { status: 400, headers: corsHeaders });
+          }
+          if (aliasNorm !== normalizeFacilityAliasKey(facilityName)) {
+            savedAliasNorm = aliasNorm;
+          }
+        }
+
+        const batchStmts: D1PreparedStatement[] = [
+          env.DB.prepare(
+            `UPDATE detentions
+             SET sent_to = ?,
+                 exit_outcome = ?,
+                 sent_to_note = ?
+             WHERE sent_to IS NULL
+               AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
+               AND LOWER(TRIM(sent_to_note)) = ?`
+          ).bind(facilityId, exitOutcome || null, finalNote, normText),
+        ];
+        if (savedAliasNorm && facilityId !== null) {
+          batchStmts.push(
+            env.DB.prepare(
+              `INSERT INTO facility_aliases (alias_norm, facility_id, created_by_user_id)
+               VALUES (?, ?, ?)
+               ON CONFLICT(alias_norm) DO UPDATE SET facility_id = excluded.facility_id`
+            ).bind(savedAliasNorm, facilityId, authUser.id)
+          );
+        }
+
+        const results = await env.DB.batch(batchStmts);
+        const updatedStays = Number((results[0] as any)?.meta?.changes || 0);
+
+        // Whenever we confirm/create a facility or save an alias, immediately re-scan remaining
+        // unmapped destination notes so partial/compound matches (e.g., "<Facility> - <note>") resolve too!
+        let autoMatchedDistinct = 0;
+        let autoMatchedStays = 0;
+        if (facilityId !== null && (createdNewFacility || savedAliasNorm !== null)) {
+          const sweep = await reapplyUnmappedDestinations();
+          autoMatchedDistinct = sweep.autoMatchedDistinct;
+          autoMatchedStays = sweep.autoMatchedStays;
+        }
+
+        const auditAction = createdNewFacility
+          ? 'FACILITY_CREATED'
+          : facilityId !== null
+            ? 'FACILITY_ALIAS_CREATED'
+            : 'DESTINATION_OUTCOME_ATTRIBUTED';
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          auditAction,
+          facilityId !== null ? String(facilityId) : null,
+          {
+            rawText,
+            facilityId,
+            facilityName,
+            exitOutcome: exitOutcome || null,
+            savedNote: finalNote,
+            savedAlias: savedAliasNorm,
+            updatedStays,
+            autoMatchedDistinct,
+            autoMatchedStays,
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            mode,
+            facilityId,
+            facilityName,
+            exitOutcome: exitOutcome || null,
+            savedNote: finalNote,
+            savedAlias: savedAliasNorm,
+            updatedStays,
+            autoMatchedDistinct,
+            autoMatchedStays,
+          }),
+          { status: createdNewFacility ? 201 : 200, headers: corsHeaders }
+        );
+      }
+
+      if (path === '/api/facilities/merge' && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Merging facilities requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const sourceFacilityId = Number(body?.sourceFacilityId);
+        const targetFacilityId = Number(body?.targetFacilityId);
+        if (
+          !Number.isSafeInteger(sourceFacilityId) ||
+          !Number.isSafeInteger(targetFacilityId) ||
+          sourceFacilityId <= 0 ||
+          targetFacilityId <= 0 ||
+          sourceFacilityId === targetFacilityId
+        ) {
+          return new Response(
+            JSON.stringify({ error: 'Valid distinct sourceFacilityId and targetFacilityId are required' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const [sourceFac, targetFac] = await Promise.all([
+          env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?').bind(sourceFacilityId).first<{ id: number; name: string }>(),
+          env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?').bind(targetFacilityId).first<{ id: number; name: string }>(),
+        ]);
+        if (!sourceFac || !targetFac) {
+          return new Response(JSON.stringify({ error: 'Source or target facility not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        // Optional note extraction & exit outcome override when splitting a legacy compound facility row
+        // (e.g. "Chase - mom called 4/12" -> Target: "Chase", extractedNote: "mom called 4/12")
+        const extractedNote =
+          typeof body?.extractedNote === 'string' && body.extractedNote.trim()
+            ? (normalizeSentToNote(body.extractedNote) ?? null)
+            : null;
+
+        let exitOutcomeOverride: string | null = null;
+        if (body?.exitOutcome !== undefined && body?.exitOutcome !== null && String(body.exitOutcome).trim() !== '') {
+          const parsedOutcome = normalizeExitOutcome(body.exitOutcome);
+          if (!parsedOutcome) {
+            return new Response(
+              JSON.stringify({ error: `Valid exitOutcome is required (${EXIT_OUTCOMES.join(', ')})` }),
+              { status: 400, headers: corsHeaders }
+            );
+          }
+          exitOutcomeOverride = parsedOutcome;
+        }
+
+        const shouldSaveAlias =
+          typeof body?.saveAlias === 'boolean' ? body.saveAlias : !extractedNote;
+
+        const targetNorm = normalizeFacilityAliasKey(targetFac.name);
+        let savedAliasNorm: string | null = null;
+        if (shouldSaveAlias) {
+          const aliasCandidate =
+            typeof body?.aliasText === 'string' && body.aliasText.trim()
+              ? body.aliasText.trim()
+              : sourceFac.name;
+          if (/^[=+@]/.test(aliasCandidate)) {
+            return new Response(JSON.stringify({ error: 'Alias cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+          }
+          const aliasNorm = normalizeFacilityAliasKey(aliasCandidate);
+          if (aliasNorm.length >= 2 && aliasNorm.length <= 120 && aliasNorm !== targetNorm) {
+            savedAliasNorm = aliasNorm;
+          }
+        }
+
+        const updateSentToStmt = extractedNote
+          ? env.DB.prepare(
+              `UPDATE detentions
+               SET sent_to = ?,
+                   exit_outcome = COALESCE(?, NULLIF(TRIM(exit_outcome), ''), 'Transferred'),
+                   sent_to_note = CASE
+                     WHEN sent_to_note IS NULL OR TRIM(sent_to_note) = '' THEN ?
+                     WHEN LOWER(TRIM(sent_to_note)) = LOWER(TRIM(?)) THEN sent_to_note
+                     ELSE substr(TRIM(sent_to_note) || ' — ' || ?, 1, 500)
+                   END
+               WHERE sent_to = ?`
+            ).bind(targetFac.id, exitOutcomeOverride, extractedNote, extractedNote, extractedNote, sourceFac.id)
+          : exitOutcomeOverride
+            ? env.DB.prepare(
+                'UPDATE detentions SET sent_to = ?, exit_outcome = ? WHERE sent_to = ?'
+              ).bind(targetFac.id, exitOutcomeOverride, sourceFac.id)
+            : env.DB.prepare('UPDATE detentions SET sent_to = ? WHERE sent_to = ?').bind(targetFac.id, sourceFac.id);
+
+        const mergeStmts: D1PreparedStatement[] = [
+          env.DB.prepare('UPDATE detentions SET came_from = ? WHERE came_from = ?').bind(targetFac.id, sourceFac.id),
+          updateSentToStmt,
+          env.DB.prepare('UPDATE facility_aliases SET facility_id = ? WHERE facility_id = ?').bind(targetFac.id, sourceFac.id),
+          env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(sourceFac.id),
+        ];
+        if (savedAliasNorm) {
+          mergeStmts.push(
+            env.DB.prepare(
+              `INSERT INTO facility_aliases (alias_norm, facility_id, created_by_user_id)
+               VALUES (?, ?, ?)
+               ON CONFLICT(alias_norm) DO UPDATE SET facility_id = excluded.facility_id`
+            ).bind(savedAliasNorm, targetFac.id, authUser.id)
+          );
+        }
+
+        const results = await env.DB.batch(mergeStmts);
+        const updatedCameFrom = Number((results[0] as any)?.meta?.changes || 0);
+        const updatedSentTo = Number((results[1] as any)?.meta?.changes || 0);
+
+        let autoMatchedDistinct = 0;
+        let autoMatchedStays = 0;
+        if (savedAliasNorm) {
+          const sweep = await reapplyUnmappedDestinations();
+          autoMatchedDistinct = sweep.autoMatchedDistinct;
+          autoMatchedStays = sweep.autoMatchedStays;
+        }
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'FACILITY_MERGED',
+          String(targetFac.id),
+          {
+            sourceFacilityId: sourceFac.id,
+            sourceName: sourceFac.name,
+            targetFacilityId: targetFac.id,
+            targetName: targetFac.name,
+            extractedNote,
+            exitOutcome: exitOutcomeOverride,
+            savedAlias: savedAliasNorm,
+            updatedCameFrom,
+            updatedSentTo,
+            autoMatchedDistinct,
+            autoMatchedStays,
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            sourceName: sourceFac.name,
+            targetName: targetFac.name,
+            extractedNote,
+            savedAlias: savedAliasNorm,
+            updatedCameFrom,
+            updatedSentTo,
+            autoMatchedDistinct,
+            autoMatchedStays,
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      if (path.startsWith('/api/facilities/') && path.endsWith('/convert-to-outcome') && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Converting facility rows requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const rawId = path.slice('/api/facilities/'.length, -'/convert-to-outcome'.length).trim();
+        const facilityId = /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+        if (!Number.isSafeInteger(facilityId) || facilityId <= 0) {
+          return new Response(JSON.stringify({ error: 'Valid numeric facility ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const exitOutcome = normalizeExitOutcome(body?.exitOutcome);
+        if (!exitOutcome) {
+          return new Response(
+            JSON.stringify({ error: `Valid exitOutcome is required (${EXIT_OUTCOMES.join(', ')})` }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const fac = await env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?')
+          .bind(facilityId)
+          .first<{ id: number; name: string }>();
+        if (!fac) {
+          return new Response(JSON.stringify({ error: 'Facility not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        const noteToKeep =
+          body?.note !== undefined
+            ? (body.note === null || String(body.note).trim() === '' ? null : (normalizeSentToNote(body.note) ?? null))
+            : fac.name;
+
+        const cameFromCountRow = await env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE came_from = ?')
+          .bind(fac.id)
+          .first<{ c: number }>();
+        const stillUsedByCameFrom = Number(cameFromCountRow?.c || 0) > 0;
+
+        const batchStmts: D1PreparedStatement[] = [
+          noteToKeep !== null
+            ? env.DB.prepare(
+                `UPDATE detentions
+                 SET sent_to = NULL,
+                     exit_outcome = ?,
+                     sent_to_note = COALESCE(NULLIF(TRIM(sent_to_note), ''), ?)
+                 WHERE sent_to = ?`
+              ).bind(exitOutcome, noteToKeep, fac.id)
+            : env.DB.prepare(
+                `UPDATE detentions
+                 SET sent_to = NULL,
+                     exit_outcome = ?
+                 WHERE sent_to = ?`
+              ).bind(exitOutcome, fac.id),
+        ];
+        if (!stillUsedByCameFrom) {
+          batchStmts.push(env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(fac.id));
+        }
+
+        const results = await env.DB.batch(batchStmts);
+        const updatedStays = Number((results[0] as any)?.meta?.changes || 0);
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'FACILITY_CONVERTED_TO_OUTCOME',
+          String(fac.id),
+          {
+            facilityName: fac.name,
+            exitOutcome,
+            savedNote: noteToKeep,
+            updatedStays,
+            deletedFacilityRow: !stillUsedByCameFrom,
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            facilityName: fac.name,
+            exitOutcome,
+            savedNote: noteToKeep,
+            updatedStays,
+            deletedFacilityRow: !stillUsedByCameFrom,
+          }),
+          { status: 200, headers: corsHeaders }
+        );
       }
 
       // 10b. Pre-Flight Analysis for Curation & Deduplication (Analyst+)
@@ -5362,6 +6079,8 @@ export default {
                    dt.days_prior_facility,
                    f_from.name AS came_from,
                    f_to.name AS sent_to,
+                   dt.exit_outcome,
+                   dt.sent_to_note,
                    a.name AS delivering_agency,
                    dt.created_at
             FROM detentions dt
@@ -5396,7 +6115,34 @@ export default {
           return new Response(JSON.stringify({ error: `Too many rows: maximum ${MAX_INGESTION_ROWS} rows per batch request` }), { status: 413, headers: corsHeaders });
         }
 
-        const normalizedRows = rows.map((row: any) => normalizeSpreadsheetRow(row));
+        const facilityAliasMap = await loadFacilityAliasMap(env.DB);
+        const normalizedRows = rows.map((row: any) => {
+          const norm = normalizeSpreadsheetRow(row);
+          if (norm.detention.came_from) {
+            const originHit = facilityAliasMap.get(normalizeFacilityAliasKey(norm.detention.came_from));
+            if (originHit) norm.detention.came_from = originHit.name;
+          }
+          if (category === 'manual_entry') {
+            if (norm.detention.sent_to) {
+              const hit = facilityAliasMap.get(normalizeFacilityAliasKey(norm.detention.sent_to));
+              if (hit) norm.detention.sent_to = hit.name;
+              if (!norm.detention.exit_outcome) norm.detention.exit_outcome = 'Transferred';
+            }
+            norm.detention.exit_outcome = normalizeExitOutcome(norm.detention.exit_outcome);
+            norm.detention.sent_to_note = normalizeSentToNote(norm.detention.sent_to_note);
+          } else {
+            const dest = classifyDestinationText(
+              norm.detention.sent_to,
+              facilityAliasMap,
+              norm.detention.exit_outcome,
+              norm.detention.sent_to_note
+            );
+            norm.detention.exit_outcome = dest.exit_outcome;
+            norm.detention.sent_to = dest.sent_to;
+            norm.detention.sent_to_note = dest.sent_to_note;
+          }
+          return norm;
+        });
 
         // Resolve lookup tables (facilities, agencies, habeas) before building relational inserts
         const facilityNames: (string | null | undefined)[] = [];
@@ -5407,7 +6153,7 @@ export default {
         }
 
         const [facilityMap, agencyMap] = await Promise.all([
-          resolveLookupIds(env.DB, 'facilities', facilityNames),
+          resolveLookupIds(env.DB, 'facilities', facilityNames, facilityAliasMap),
           resolveLookupIds(env.DB, 'agencies', agencyNames)
         ]);
         const habeasIds = await insertHabeasRecords(
@@ -5495,8 +6241,8 @@ export default {
           // Insert detention
           statements.push(
             env.DB.prepare(`
-              INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, delivering_agency, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
+              INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, days_prior_facility, came_from, sent_to, exit_outcome, sent_to_note, delivering_agency, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP);
             `).bind(
               detentionId,
               detaineeId,
@@ -5508,6 +6254,8 @@ export default {
               parseOptionalInt(dt.days_prior_facility),
               lookupId(facilityMap, dt.came_from),
               lookupId(facilityMap, dt.sent_to),
+              dt.exit_outcome || null,
+              dt.sent_to_note || null,
               lookupId(agencyMap, dt.delivering_agency)
             )
           );
