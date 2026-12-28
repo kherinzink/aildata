@@ -213,6 +213,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [penpalEditMode, setPenpalEditMode] = useState<'account' | 'freetext'>('account');
   const [selectedVolunteerId, setSelectedVolunteerId] = useState<string>('');
   const [penpalDraft, setPenpalDraft] = useState<string>('');
+  const [confirmDisablePenpal, setConfirmDisablePenpal] = useState<boolean>(false);
   const [fetchedVolunteers, setFetchedVolunteers] = useState<PenpalVolunteer[]>([]);
   const [volunteersLoaded, setVolunteersLoaded] = useState<boolean>(false);
   const [loadingVolunteers, setLoadingVolunteers] = useState<boolean>(false);
@@ -252,6 +253,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
         decision_date: firstStay ? (firstStay.decision_date || '') : (detainee.decision_date || '')
       });
       setActivePenpal(detainee.penpal || '');
+      setConfirmDisablePenpal(false);
       const initialActiveRow = Array.isArray(detainee.correspondenceHistory)
         ? detainee.correspondenceHistory.find(
             c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
@@ -280,6 +282,8 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   }, [detainee?.id]);
 
   // Fetch logged commissary / support amounts for this detainee when profile opens
+  const supportReportsMineOnly =
+    authUser?.role === 'penpal_coordinator' && detainee?.canEditCorrespondence === false;
   useEffect(() => {
     if (!visible || !detainee?.id || !canViewSupportReports) {
       setSupportReports([]);
@@ -288,7 +292,12 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     }
     let cancelled = false;
     setLoadingSupportReports(true);
-    getSupportReports({ detaineeId: detainee.id, limit: 100, offset: 0 })
+    getSupportReports({
+      detaineeId: detainee.id,
+      mineOnly: supportReportsMineOnly || undefined,
+      limit: 100,
+      offset: 0,
+    })
       .then(res => {
         if (cancelled) return;
         setSupportReports(res.reports || []);
@@ -305,7 +314,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     return () => {
       cancelled = true;
     };
-  }, [visible, detainee?.id, canViewSupportReports]);
+  }, [visible, detainee?.id, canViewSupportReports, supportReportsMineOnly]);
 
   const formatSupportCents = (cents: number) =>
     `$${(Number(cents || 0) / 100).toLocaleString('en-US', {
@@ -331,6 +340,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     if (Array.isArray(detainee.correspondenceHistory)) {
       setCorrespondenceHistory(detainee.correspondenceHistory);
       setActivePenpal(detainee.penpal || '');
+      setConfirmDisablePenpal(false);
       const hydratedActive = detainee.correspondenceHistory.find(
         c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== ''
       );
@@ -915,6 +925,11 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                           disabled={savingField === 'penpal'}
                           placeholder="Search and select a volunteer account…"
                           inlineMaxHeight={200}
+                          emptyMessage={
+                            !canUseFreeTextPenpal
+                              ? 'No active volunteer accounts are available in your group(s).'
+                              : undefined
+                          }
                         />
                       ) : (
                         <TextInput
@@ -973,17 +988,59 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                               {activePenpal ? '✏️ Change' : '➕ Assign'}
                             </Text>
                           </TouchableOpacity>
-                          {Boolean(activePenpal) && (
+                          {Boolean(activePenpal) && !confirmDisablePenpal && (
                             <TouchableOpacity
                               style={styles.penpalDisableBtn}
                               disabled={savingField === 'penpal'}
-                              onPress={() => handleSavePenpal({ disable: true })}
+                              onPress={() => {
+                                if (!canUseFreeTextPenpal) {
+                                  setConfirmDisablePenpal(true);
+                                } else {
+                                  handleSavePenpal({ disable: true });
+                                }
+                              }}
                             >
                               <Text style={styles.penpalDisableBtnText}>Disable</Text>
                             </TouchableOpacity>
                           )}
                         </View>
                       )}
+                    </View>
+                  )}
+                  {confirmDisablePenpal && !editingPenpal && (
+                    <View
+                      style={{
+                        marginTop: 8,
+                        padding: 10,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: theme.warningBorder,
+                        backgroundColor: theme.warningBg,
+                        gap: 8,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: theme.warningText, lineHeight: 17 }}>
+                        Ending this match without reassigning removes this detainee from your group's roster (only an Analyst or Admin can rematch them). To keep them in your group, tap Change instead.
+                      </Text>
+                      <View style={styles.penpalActionRow}>
+                        <TouchableOpacity
+                          style={styles.penpalDisableBtn}
+                          disabled={savingField === 'penpal'}
+                          onPress={() => {
+                            setConfirmDisablePenpal(false);
+                            handleSavePenpal({ disable: true });
+                          }}
+                        >
+                          <Text style={styles.penpalDisableBtnText}>Confirm End Match</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.penpalCancelBtn}
+                          disabled={savingField === 'penpal'}
+                          onPress={() => setConfirmDisablePenpal(false)}
+                        >
+                          <Text style={styles.penpalCancelBtnText}>Cancel</Text>
+                        </TouchableOpacity>
+                      </View>
                     </View>
                   )}
                 </View>

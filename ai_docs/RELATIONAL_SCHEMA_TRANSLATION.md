@@ -18,9 +18,11 @@ The normalized database separates subjects, bookings, lookup tables (`facilities
      +---(1:N)---> [ correspondence_notes ]   (also FK → detainees)
      +---(1:N)---> [ penpal_change_reports ]  (optional FK → detentions)
      +---(1:N)---> [ penpal_support_reports ]
+
+[ penpal_groups ] <---(1:N)---> [ penpal_group_members ] ---(N:1)---> [ user ]
 ```
 
-> **Penpal-workflow tables (not populated by spreadsheet import):** `correspondence` also carries `penpal_user_id` (link to a registered volunteer account), `is_active`, `assigned_at`, and `ended_at` (match history). `correspondence_notes` (outreach notes, with admin-only `is_hidden` moderation), `penpal_change_reports` (A#, Country of Origin, EOIR Case Status corrections reviewed by analysts/admins), and `penpal_support_reports` (Commissary / IC Solutions / Goldpass / Other amounts) are written only through the authenticated API. See [relational-layer-redesign.md](../relational-layer-redesign.md) for column definitions.
+> **Penpal-workflow tables (not populated by spreadsheet import):** `correspondence` also carries `penpal_user_id` (link to a registered volunteer account), `is_active`, `assigned_at`, and `ended_at` (match history). `correspondence_notes` (outreach notes, with admin-only `is_hidden` moderation), `penpal_change_reports` (A#, Country of Origin, EOIR Case Status corrections reviewed by analysts/admins), `penpal_support_reports` (Commissary / IC Solutions / Goldpass / Other amounts), and `penpal_groups` / `penpal_group_members` (color-themed outreach groups scoping `penpal_coordinator` visibility, added in `migrations/0025_penpal_groups.sql`) are written only through the authenticated API. See [relational-layer-redesign.md](../relational-layer-redesign.md) for column definitions.
 
 ---
 

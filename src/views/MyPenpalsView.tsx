@@ -75,9 +75,15 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const { theme } = useTheme();
   const styles = useThemedStyles(baseStyles);
   const [myGroups, setMyGroups] = useState<PenpalGroup[]>([]);
+  const isGroupMemberRole =
+    currentUser?.role === 'penpal' || currentUser?.role === 'penpal_coordinator';
   useEffect(() => {
+    if (!isGroupMemberRole) {
+      setMyGroups([]);
+      return;
+    }
     getPenpalGroups().then(r => setMyGroups(r.groups)).catch(() => setMyGroups([]));
-  }, [refreshKey]);
+  }, [refreshKey, isGroupMemberRole]);
   const [matchStatus, setMatchStatus] = useState<'active' | 'former' | 'all'>('active');
   const [custodyFilter, setCustodyFilter] = useState<'all' | 'active' | 'released'>('active');
   const [searchQuery, setSearchQuery] = useState<string>('');

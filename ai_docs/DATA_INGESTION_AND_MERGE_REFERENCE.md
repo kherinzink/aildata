@@ -24,7 +24,7 @@ Bulk file ingestion is restricted to `analyst` and `admin` roles (with mandatory
 flowchart TD
     A["User selects CSV / XLSX / XLS / ODS in browser"] --> B["SheetJS parses file client-side<br/>Header detection (first 5 rows), =TODAY() strip, row filter"]
     B --> C["Phase 1: POST /api/records/analyze<br/>Max 100 MB / 50,000 rows"]
-    C --> D["Normalize rows & query D1 candidates<br/>by reliable ICE A# (7+ digits) and Canonical Name"]
+    C --> D["Normalize rows & query D1 candidates<br/>by reliable ICE A# (7+ digits), active-custody Jacket #, and Canonical Name"]
     D --> E{"Any flagged matches<br/>or conflicts?"}
     E -- "No (0 flagged)" --> G["Phase 2: POST /api/records/commit<br/>Auto-commit cleanRows"]
     E -- "Yes (>= 1 flagged)" --> F["IngestionReviewModal<br/>Analyst chooses skip / merge / create_new + optional field overrides"]
@@ -121,7 +121,7 @@ For each logical field, the normalizer checks in strict priority order and retur
 | **Came From** | `came from`, `prior facility`, `transfer from` | `normalizeFacilityName`: strips cross-sheet match suffixes (`A#match w/...`, `FullMatch`, `PartMatch`, `F/LMatch`, `NearMatch`, `BN match`, `Criminal list match`, `exact name match`), strips trailing punctuation, nulls errors/placeholders/`0`/`false`/`true`/`Unclear...`. Resolved via `INSERT OR IGNORE INTO facilities (name)`. | `detentions.came_from` (`INTEGER` FK → `facilities.id`) | Case-sensitive exact match against `facilities.name` (`UNIQUE`). |
 | **Sent To** | `sent to`, `sent to note`, `sent to (or note)`, `destination` | Same `normalizeFacilityName` + `facilities` FK resolution. | `detentions.sent_to` (`INTEGER` FK → `facilities.id`) | Shares the `facilities` lookup table with `came_from`. |
 | **Delivering Agency** | `delivering agency`, `agency`, `arresting agency` | `normalizeAgencyName`: trims; nulls errors, `Unclear...`, `0`, `false`, `true`, empty placeholders. Resolved via `INSERT OR IGNORE INTO agencies (name)`. | `detentions.delivering_agency` (`INTEGER` FK → `agencies.id`) | Case-sensitive exact match against `agencies.name` (`UNIQUE`). |
-| *(Category Tag)* | *(Sheet name)* | `import_<sheetName>` | `detentions.category` (`TEXT`) | Used by Admin scoped deletion (`DELETE /api/records/category/:cat`). |
+| *(Category Tag)* | *(Upload batch label)* | `<fileName> (YYYY-MM-DD HH:MM:SS)` or `<fileName> [<sheetName>] (YYYY-MM-DD HH:MM:SS)` | `detentions.category` (`TEXT`) | Used by Admin scoped deletion (`DELETE /api/records/category/:cat`). |
 
 #### C. Charges → `charges`
 | Logical Field | Accepted Header Aliases | Sanitization / Normalization | Target Column | Merge / Special Behavior |
@@ -175,7 +175,7 @@ Ingestion **never creates or modifies `user` records**, but it reads and validat
      - *Reason:* All roles can self-edit their own display name (`PATCH /api/auth/profile`). Matching on display names during import would let a `penpal` user rename themselves to match a spreadsheet volunteer name and hijack row-level access to detainees.
    - Behavior on CSV import:
      - If the `Penpal` cell contains a volunteer's **verified account email** (unambiguous match) → auto-links `penpal_user_id = user.id`, sets `penpal = user.name || user.email`, and increments `autoLinkedPenpalMatches` in the commit audit log.
-     - If the `Penpal` cell contains a **plain name** (e.g., `"Hollie"`) → stores `penpal = "Hollie"` with `penpal_user_id = NULL` (unlinked). Coordinators/analysts/admins can later bind legacy names in **Penpal Coordination → Legacy Linker** (`POST /api/penpals/link-legacy`).
+     - If the `Penpal` cell contains a **plain name** (e.g., `"Hollie"`) → stores `penpal = "Hollie"` with `penpal_user_id = NULL` (unlinked). Analysts and administrators can later bind legacy names in **Penpal Coord → Legacy Linker** (`POST /api/penpals/link-legacy`).
    - **Opportunistic Merge Upgrade:** During a merge where the incoming row has no `penpal` value (and no manual override), if the existing DB active correspondence row is unlinked (`penpal_user_id IS NULL`) and its existing `penpal` text matches an active account's email, the merge upgrades it to linked.
    - **Manual Override Clearing:** If an analyst manually edits `penpal` in `IngestionReviewModal`, `penpal_user_id` is reset to `undefined` so the edited text is re-evaluated through the email auto-linker (or saved unlinked if plain text).
 
@@ -242,7 +242,7 @@ Queries D1 in 30-item chunks:
 
 3. **No Match:** Row is added to `cleanRows`.
 
-- **Staging Import Report (`migrations/0019_staging_import_report.sql`):** Every committed row (including `SKIPPED` rows, `CLEAN_INSERTED`, `INTRA_BATCH_MERGED_STAY`, `INTRA_BATCH_REPEAT_STAY`, `CURATED_MERGED_STAY`, `CURATED_REPEAT_STAY`, `CURATED_CREATED_NEW`, and `BATCH_INSERTED`) stores `import_run_id`, `source_row_index`, `import_outcome`, `match_type`, `match_reason`, `target_detainee_id`, `target_detention_id`, and `report_json` (incoming snapshot, authoritative before/existing snapshot, matched same-file row index if intra-batch, and effective `before -> after` `fieldChanges`) directly on `dynamic_records`. Admins inspect or CSV-export reports per category from **Admin → Imported Spreadsheets & Categories → View Report** (`GET /api/admin/import-reports/:category`). Deleting or purging staging clears the report automatically.
+- **Staging Import Report (`migrations/0019_staging_import_report.sql`):** Every committed row (including `SKIPPED` rows, `CLEAN_INSERTED`, `INTRA_BATCH_MERGED_STAY`, `INTRA_BATCH_REPEAT_STAY`, `CURATED_MERGED_STAY`, `CURATED_REPEAT_STAY`, `CURATED_CREATED_NEW`, and `BATCH_INSERTED`) stores `import_run_id`, `source_row_index`, `import_outcome`, `match_type`, `match_reason`, `target_detainee_id`, `target_detention_id`, and `report_json` (incoming snapshot, authoritative before/existing snapshot, matched same-file row index if intra-batch, and effective `before -> after` `fieldChanges`) directly on `dynamic_records`. Admins inspect or CSV-export reports per category from **Admin → Imported Files & Batches → View Report** (`GET /api/admin/import-reports/:category`). Deleting or purging staging clears the report automatically.
 
 ### Step 3: Stay Matching Priority (Non-Conflict Matches)
 Evaluates the matched detainee's existing `detentions` in strict order:
@@ -264,10 +264,10 @@ If none of 1–4 match (all prior stays are closed/departed and incoming booking
 
 | `matchType` | Condition | Severity | Suggested Action | `matchedStayId` |
 |---|---|---|---|---|
-| `KEY_CONFLICT` | Reliable ICE A# matches DB with incompatible Full Name, **or** Name-only match fails `checkConcurrentCustodyConflict()` / `checkAgeCompatibility()` | `danger` | `create_new` | `null` (ICE conflict) or matched stay ID (age/custody conflict) |
-| `EXACT_DUPLICATE` | Existing stay matched (ICE+Name or Name-only) AND no `added`/`changed` diffs | `info` | `skip` | Matched stay ID |
-| `AMBIGUOUS_MATCH` | Matched by Name/Country **without** a reliable incoming ICE A#, AND has `added`/`changed` diffs (or no matching stay) | `warning` | `merge` | Matched stay ID or `null` |
-| `STAY_UPDATE` | Matched by reliable ICE+Name to an existing stay AND has `added`/`changed` diffs | `warning` | `merge` | Matched stay ID |
+| `KEY_CONFLICT` | Reliable ICE A# matches DB with incompatible Full Name, active-custody Jacket # matches DB with conflicting reliable ICE A# or incompatible Full Name, **or** Name-only match fails `checkConcurrentCustodyConflict()` / `checkAgeCompatibility()` | `danger` | `create_new` (or `merge` for same-name active-jacket ICE conflict) | `null` (ICE conflict) or matched stay ID (active-jacket / age / custody conflict) |
+| `EXACT_DUPLICATE` | Existing stay matched (ICE+Name, Active-Custody Jacket+Name, or Name-only) AND no `added`/`changed` diffs | `info` | `skip` | Matched stay ID |
+| `AMBIGUOUS_MATCH` | Matched by Name/Country **without** a reliable incoming ICE A# or active-custody Jacket # match, AND has `added`/`changed` diffs (or no matching stay) | `warning` | `merge` | Matched stay ID or `null` |
+| `STAY_UPDATE` | Matched by reliable ICE+Name or Active-Custody Jacket+Name to an existing stay AND has `added`/`changed` diffs | `warning` | `merge` | Matched stay ID |
 | `REPEAT_BOOKING` | Matched by reliable ICE+Name, all prior stays are closed/departed, and booking date is new | `info` | `merge` | `null` (inserts new stay) |
 
 ---

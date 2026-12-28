@@ -161,7 +161,7 @@ function AppWorkspace({
     );
   }
 
-  // Mandatory MFA gate across all roles (viewer, analyst, admin)
+  // Mandatory MFA gate across all 5 roles (penpal, viewer, penpal_coordinator, analyst, admin)
   if (currentUser && currentUser.mfaEnrolled === false) {
     return (
       <SafeAreaView style={styles.container}>

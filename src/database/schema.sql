@@ -117,14 +117,14 @@ CREATE TABLE IF NOT EXISTS correspondence (
     FOREIGN KEY(penpal_user_id) REFERENCES user(id) ON DELETE SET NULL
 );
 
--- Chronological Penpal Outreach & Check-In Notes
+-- Correspondence Check-In Notes (Chronological outreach updates by penpals & coordinators)
 CREATE TABLE IF NOT EXISTS correspondence_notes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     detainee_id TEXT NOT NULL,
     correspondence_id INTEGER,
     author_user_id TEXT,
-    author_name TEXT NOT NULL,
     author_email TEXT,
+    author_name TEXT,
     note TEXT NOT NULL,
     is_hidden INTEGER NOT NULL DEFAULT 0,
     hidden_at DATETIME,
@@ -207,6 +207,7 @@ CREATE TABLE IF NOT EXISTS session (
     ipAddress TEXT,
     userAgent TEXT,
     userId TEXT NOT NULL,
+    stepUpVerifiedAt INTEGER,
     FOREIGN KEY(userId) REFERENCES user(id) ON DELETE CASCADE
 );
 
@@ -308,6 +309,16 @@ CREATE INDEX IF NOT EXISTS idx_detentions_book_dep ON detentions(book_date_gcj, 
 CREATE INDEX IF NOT EXISTS idx_charges_detention_id ON charges(detention_id);
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_id ON correspondence(detainee_id);
 CREATE INDEX IF NOT EXISTS idx_correspondence_detainee_active ON correspondence(detainee_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_correspondence_penpal_user ON correspondence(penpal_user_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_correspondence_notes_detainee ON correspondence_notes(detainee_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_correspondence_notes_detainee_hidden ON correspondence_notes(detainee_id, is_hidden, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_correspondence_notes_author ON correspondence_notes(author_user_id);
+CREATE INDEX IF NOT EXISTS idx_penpal_change_reports_status ON penpal_change_reports(status, submitted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_change_reports_detainee ON penpal_change_reports(detainee_id, status, submitted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_change_reports_submitter ON penpal_change_reports(submitted_by_user_id, submitted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_support_reports_detainee ON penpal_support_reports(detainee_id, report_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_support_reports_submitter ON penpal_support_reports(submitted_by_user_id, report_date DESC, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_penpal_support_reports_date_type ON penpal_support_reports(report_date DESC, product_type);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_detention_id ON legal_proceedings(detention_id);
 CREATE INDEX IF NOT EXISTS idx_legal_proceedings_habeus_id ON legal_proceedings(habeus_id);
 CREATE INDEX IF NOT EXISTS idx_detentions_detainee_book ON detentions(detainee_id, book_date_gcj DESC);

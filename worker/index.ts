@@ -1918,6 +1918,7 @@ export default {
         }
 
         let autoEndedMatches = 0;
+        let removedFromGroupIds: number[] = [];
         if (newStatus === 'suspended') {
           // Immediately revoke any unused invite/reset link so a suspended user cannot self-reactivate
           await env.DB.prepare(
@@ -1925,11 +1926,25 @@ export default {
           ).bind(newStatus, Date.now(), userId).run();
           // Automatically deactivate any active penpal assignments linked to the suspended user
           autoEndedMatches = await autoEndPenpalAssignments(env.DB, authUser, targetUser, 'user_suspended', request);
+          // Remove suspended user from any penpal groups so group rosters and coordinator scopes stay consistent
+          const existingGroups = await env.DB.prepare('SELECT group_id FROM penpal_group_members WHERE user_id = ?').bind(userId).all<{ group_id: number }>();
+          removedFromGroupIds = (existingGroups.results || []).map((r) => Number(r.group_id));
+          if (removedFromGroupIds.length > 0) {
+            await env.DB.prepare('DELETE FROM penpal_group_members WHERE user_id = ?').bind(userId).run();
+          }
         } else {
           await env.DB.prepare('UPDATE user SET status = ?, updatedAt = ? WHERE id = ?').bind(newStatus, Date.now(), userId).run();
         }
         await revokeAllUserSessions(env.DB, userId);
-        await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, { field: 'status', before: targetUser.status, after: newStatus, previousStatus: targetUser.status, newStatus, autoEndedMatches }, request);
+        await recordAuditLog(env.DB, authUser, 'STATUS_CHANGED', userId, {
+          field: 'status',
+          before: targetUser.status,
+          after: newStatus,
+          previousStatus: targetUser.status,
+          newStatus,
+          autoEndedMatches,
+          ...(removedFromGroupIds.length > 0 ? { removedFromGroupIds } : {})
+        }, request);
 
         return new Response(JSON.stringify({
           success: true,
@@ -2089,7 +2104,10 @@ export default {
         // Auto-end any active penpal matches BEFORE deleting user (ON DELETE SET NULL would clear penpal_user_id)
         const autoEndedMatches = await autoEndPenpalAssignments(env.DB, authUser, targetUser, 'user_deleted', request);
 
-        await env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId).run();
+        await env.DB.batch([
+          env.DB.prepare('UPDATE penpal_group_members SET added_by_user_id = NULL WHERE added_by_user_id = ?').bind(userId),
+          env.DB.prepare('DELETE FROM user WHERE id = ?').bind(userId),
+        ]);
         await recordAuditLog(env.DB, authUser, 'USER_DELETED', userId, { email: targetUser.email, role: targetUser.role, autoEndedMatches }, request);
 
         return new Response(JSON.stringify({
@@ -2217,11 +2235,16 @@ export default {
         const custodyFilter = (url.searchParams.get('custody') || 'all').toLowerCase().trim();
         const penpalFilter = (url.searchParams.get('penpalFilter') || 'all').toLowerCase().trim();
         const penpalUserIdFilter = url.searchParams.get('penpalUserId')?.trim() || '';
+        const rawGroupId = url.searchParams.get('groupId')?.trim() || '';
+        const groupIdFilter = /^\d+$/.test(rawGroupId) && Number(rawGroupId) > 0 ? Number(rawGroupId) : null;
         const isPenpalRole = authUser.role === 'penpal';
         const scopeToMyMatches =
           isPenpalRole ||
           url.searchParams.get('myMatches') === 'true' ||
           url.searchParams.get('myMatches') === '1';
+        // Coordinators viewing their own My Penpals tab receive the same temporal & replacement-penpal isolation
+        // as `penpal` accounts so former personal matches never leak another group's active penpal or post-match stays.
+        const isPenpalScopedList = isPenpalRole || (authUser.role === 'penpal_coordinator' && scopeToMyMatches);
 
         const today = new Date().toISOString().split('T')[0];
 
@@ -2278,7 +2301,7 @@ export default {
           )
         )`;
 
-        const fromJoins = isPenpalRole
+        const fromJoins = isPenpalScopedList
           ? `
             FROM detainees d
             LEFT JOIN detentions dt ON dt.detainee_id = d.id AND dt.id = (
@@ -2300,20 +2323,20 @@ export default {
             LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
             LEFT JOIN agencies a ON a.id = dt.delivering_agency
           `;
-        const fromParams: any[] = isPenpalRole ? [authUser.id, authUser.id, authUser.id] : [];
+        const fromParams: any[] = isPenpalScopedList ? [authUser.id, authUser.id, authUser.id] : [];
 
-        const stayCountSql = isPenpalRole
+        const stayCountSql = isPenpalScopedList
           ? `(SELECT COUNT(*) FROM detentions d2 WHERE d2.detainee_id = d.id AND ${penpalStayVisibilitySql('d2')}) as stay_count`
           : `(SELECT COUNT(*) FROM detentions d2 WHERE d2.detainee_id = d.id) as stay_count`;
 
-        const selectParams: any[] = isPenpalRole ? [authUser.id, authUser.id, authUser.id, today] : [today];
+        const selectParams: any[] = isPenpalScopedList ? [authUser.id, authUser.id, authUser.id, today] : [today];
         const penpalSelectExtra = scopeToMyMatches
           ? `,
             EXISTS (SELECT 1 FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? AND COALESCE(cp_me.is_active, 1) = 1) as my_match_active,
             (SELECT cp_me.assigned_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_assigned_at,
             (SELECT cp_me.ended_at FROM correspondence cp_me WHERE cp_me.detainee_id = d.id AND cp_me.penpal_user_id = ? ORDER BY COALESCE(cp_me.is_active, 1) DESC, cp_me.id DESC LIMIT 1) as my_ended_at`
           : '';
-        const correspondenceSummarySql = isPenpalRole
+        const correspondenceSummarySql = isPenpalScopedList
           ? `
             (SELECT penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as penpal,
             (SELECT penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as penpal_user_id,
@@ -2341,7 +2364,7 @@ export default {
             ${authUser.role === 'admin'
               ? '(SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id) as note_count'
               : '(SELECT COUNT(*) FROM correspondence_notes cn WHERE cn.detainee_id = d.id AND COALESCE(cn.is_hidden, 0) = 0) as note_count'}`;
-        if (isPenpalRole) {
+        if (isPenpalScopedList) {
           selectParams.push(authUser.id, authUser.id, authUser.id, authUser.id, authUser.id, authUser.id);
         }
         if (scopeToMyMatches) {
@@ -2435,6 +2458,16 @@ export default {
             whereParts.push(`d.id IN (SELECT cp.detainee_id FROM correspondence cp WHERE cp.detainee_id IS NOT NULL AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
             whereParams.push(penpalUserIdFilter);
           }
+
+          if (groupIdFilter !== null && canViewPenpalUserIds) {
+            if (authUser.role === 'penpal_coordinator') {
+              whereParts.push(`d.id IN (SELECT cp_g.detainee_id FROM correspondence cp_g INNER JOIN penpal_group_members gm_f ON gm_f.user_id = cp_g.penpal_user_id INNER JOIN penpal_group_members gm_self ON gm_self.group_id = gm_f.group_id AND gm_self.user_id = ? WHERE cp_g.detainee_id IS NOT NULL AND COALESCE(cp_g.is_active, 1) = 1 AND gm_f.group_id = ?)`);
+              whereParams.push(authUser.id, groupIdFilter);
+            } else {
+              whereParts.push(`d.id IN (SELECT cp_g.detainee_id FROM correspondence cp_g INNER JOIN penpal_group_members gm_f ON gm_f.user_id = cp_g.penpal_user_id WHERE cp_g.detainee_id IS NOT NULL AND COALESCE(cp_g.is_active, 1) = 1 AND gm_f.group_id = ?)`);
+              whereParams.push(groupIdFilter);
+            }
+          }
         }
 
         if (search) {
@@ -2455,15 +2488,15 @@ export default {
             `LOWER(COALESCE(a.name, '')) LIKE ?`,
             `EXISTS (SELECT 1 FROM charges c WHERE c.detention_id = dt.id AND LOWER(COALESCE(c.charge_description, '')) LIKE ?)`,
             `EXISTS (SELECT 1 FROM legal_proceedings lp LEFT JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND (LOWER(COALESCE(lp.judge_ordered, '')) LIKE ? OR LOWER(COALESCE(lp.decision_date, '')) LIKE ? OR LOWER(COALESCE(h.notes, '')) LIKE ?))`,
-            isPenpalRole
+            isPenpalScopedList
               ? `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal_user_id = ? AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`
               : `EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND (LOWER(COALESCE(cp.penpal, '')) LIKE ? OR LOWER(COALESCE(cp.loc_note, '')) LIKE ?))`,
-            isPenpalRole
+            isPenpalScopedList
               ? `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND ${penpalStayVisibilitySql('d_jk')} AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
               : `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
           ];
           for (let i = 0; i < 17; i++) whereParams.push(likePattern);
-          if (isPenpalRole) {
+          if (isPenpalScopedList) {
             whereParams.push(authUser.id, likePattern, likePattern);
             whereParams.push(authUser.id, authUser.id, authUser.id, likePattern);
           } else {
@@ -2594,7 +2627,8 @@ export default {
 
       // 8c. Detainees: Submit Penpal Data Change Report (A#, Country of Origin, EOIR Case Status)
       // - `penpal`: strictly scoped to own active penpal matches (404 non-matched, 403 former-only)
-      // - `penpal_coordinator` | `analyst` | `admin`: allowed on any detainee
+      // - `penpal_coordinator`: scoped to in-group active matches or own active matches (404 out of scope, 403 former-only)
+      // - `analyst` | `admin`: allowed on any detainee
       // - `viewer`: blocked (403)
       if (path.startsWith('/api/detainees/') && path.endsWith('/change-reports') && method === 'POST') {
         if (authUser.role === 'viewer') {
@@ -3186,7 +3220,8 @@ export default {
 
       // 8f. Detainees: Submit Penpal Support / Commissary Report (Commissary, IC Solutions, Goldpass, Other)
       // - `penpal`: strictly scoped to own matched detainees (404 non-matched, 403 former-only)
-      // - `penpal_coordinator` | `analyst` | `admin`: allowed on any existing detainee
+      // - `penpal_coordinator`: scoped to in-group active matches or own active matches (404 out of scope, 403 former-only)
+      // - `analyst` | `admin`: allowed on any existing detainee
       // - `viewer`: blocked (403)
       if (path.startsWith('/api/detainees/') && path.endsWith('/support-reports') && method === 'POST') {
         if (authUser.role === 'viewer') {
@@ -3367,7 +3402,7 @@ export default {
         );
       }
 
-      // 8g. Support Reports: List (Coordinator/Analyst/Admin see all; Penpal sees own submissions only; Viewer blocked)
+      // 8g. Support Reports: List (Analyst/Admin see all; Coordinator scoped to own group(s); Penpal sees own submissions only; Viewer blocked)
       if (path === '/api/support-reports' && method === 'GET') {
         if (authUser.role === 'viewer') {
           return new Response(
@@ -3380,6 +3415,8 @@ export default {
         const mineOnly = !canViewAll || url.searchParams.get('mineOnly') === 'true' || url.searchParams.get('mineOnly') === '1';
         const productTypeParam = (url.searchParams.get('productType') || 'all').trim();
         const detaineeIdParam = url.searchParams.get('detaineeId')?.trim() || '';
+        const rawSupGroupId = url.searchParams.get('groupId')?.trim() || '';
+        const supportGroupIdFilter = /^\d+$/.test(rawSupGroupId) && Number(rawSupGroupId) > 0 ? Number(rawSupGroupId) : null;
         const dateFromParam = url.searchParams.get('dateFrom')?.trim() || '';
         const dateToParam = url.searchParams.get('dateTo')?.trim() || '';
         const searchParam = url.searchParams.get('search')?.toLowerCase().trim() || '';
@@ -3393,8 +3430,30 @@ export default {
           whereParts.push('r.submitted_by_user_id = ?');
           whereParams.push(authUser.id);
         } else if (authUser.role === 'penpal_coordinator') {
-          whereParts.push(coordinatorDetaineeScopeSql('r.detainee_id'));
-          whereParams.push(authUser.id);
+          // Coordinators see their own submitted reports (including on personal out-of-group matches)
+          // plus reports on in-group detainees submitted by members of their group(s), analysts/admins, or deleted users
+          // (preventing cross-group volunteer report/email leakage if a detainee transferred between groups).
+          whereParts.push(`(
+            r.submitted_by_user_id = ?
+            OR (
+              ${coordinatorDetaineeScopeSql('r.detainee_id')}
+              AND (
+                r.submitted_by_user_id IS NULL
+                OR r.submitted_by_user_id IN ${COORD_GROUP_MEMBERS_SQL}
+                OR EXISTS (SELECT 1 FROM user u_sr WHERE u_sr.id = r.submitted_by_user_id AND u_sr.role IN ('admin', 'analyst'))
+              )
+            )
+          )`);
+          whereParams.push(authUser.id, authUser.id, authUser.id);
+        }
+        if (supportGroupIdFilter !== null && !mineOnly && canViewAll) {
+          if (authUser.role === 'penpal_coordinator') {
+            whereParts.push(`r.detainee_id IN (SELECT cp_g.detainee_id FROM correspondence cp_g INNER JOIN penpal_group_members gm_f ON gm_f.user_id = cp_g.penpal_user_id INNER JOIN penpal_group_members gm_self ON gm_self.group_id = gm_f.group_id AND gm_self.user_id = ? WHERE cp_g.detainee_id IS NOT NULL AND COALESCE(cp_g.is_active, 1) = 1 AND gm_f.group_id = ?)`);
+            whereParams.push(authUser.id, supportGroupIdFilter);
+          } else {
+            whereParts.push(`r.detainee_id IN (SELECT cp_g.detainee_id FROM correspondence cp_g INNER JOIN penpal_group_members gm_f ON gm_f.user_id = cp_g.penpal_user_id WHERE cp_g.detainee_id IS NOT NULL AND COALESCE(cp_g.is_active, 1) = 1 AND gm_f.group_id = ?)`);
+            whereParams.push(supportGroupIdFilter);
+          }
         }
         if (['Commissary', 'IC Solutions', 'Goldpass', 'Other'].includes(productTypeParam)) {
           whereParts.push('r.product_type = ?');
@@ -4572,7 +4631,7 @@ export default {
         }), { status: 200, headers: corsHeaders });
       }
 
-      // 10a. Advanced Analytics: Filter Options (Penpal Coordinator, Analyst & Admin)
+      // 10a. Advanced Analytics: Filter Options (Analyst & Admin only)
       if (path === '/api/analytics/options' && method === 'GET') {
         if (!canAccessAnalytics(authUser.role)) {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
@@ -4581,7 +4640,7 @@ export default {
         return new Response(JSON.stringify(options), { status: 200, headers: corsHeaders });
       }
 
-      // 10a2. Advanced Analytics: Cohort Summary, Pivot, LOS, Facility Flows, Legal & Charges (Penpal Coordinator, Analyst & Admin)
+      // 10a2. Advanced Analytics: Cohort Summary, Pivot, LOS, Facility Flows, Legal & Charges (Analyst & Admin only)
       if (path === '/api/analytics/summary' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
@@ -4595,7 +4654,7 @@ export default {
         return new Response(JSON.stringify(summary), { status: 200, headers: corsHeaders });
       }
 
-      // 10a3. Advanced Analytics: Paginated Cohort Drill-Down (Penpal Coordinator, Analyst & Admin)
+      // 10a3. Advanced Analytics: Paginated Cohort Drill-Down (Analyst & Admin only)
       if (path === '/api/analytics/drilldown' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics drill-down requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
@@ -4616,7 +4675,7 @@ export default {
         return new Response(JSON.stringify(drilldown), { status: 200, headers: corsHeaders });
       }
 
-      // 10a4. Advanced Analytics: Historical Census & Net-Flow Time Series (Penpal Coordinator, Analyst & Admin)
+      // 10a4. Advanced Analytics: Historical Census & Net-Flow Time Series (Analyst & Admin only)
       if (path === '/api/analytics/timeseries' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics time series requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
@@ -4634,7 +4693,7 @@ export default {
         return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
       }
 
-      // 10a5. Advanced Analytics: Period-over-Period Comparison (Penpal Coordinator, Analyst & Admin)
+      // 10a5. Advanced Analytics: Period-over-Period Comparison (Analyst & Admin only)
       if (path === '/api/analytics/compare' && method === 'POST') {
         if (!canAccessAnalytics(authUser.role)) {
           return new Response(JSON.stringify({ error: 'Forbidden: Advanced Analytics comparison requires analyst or admin permissions' }), { status: 403, headers: corsHeaders });
@@ -4691,10 +4750,11 @@ export default {
           let memberRows: any[] = [];
           if (ids.length > 0 && authUser.role !== 'penpal') {
             const placeholders = ids.map(() => '?').join(',');
+            const activeOnlySql = isGroupManager ? '' : "AND COALESCE(u.status, 'active') = 'active'";
             const memRes = await env.DB.prepare(
               `SELECT gm.group_id, u.id AS user_id, u.name, u.email, u.role, COALESCE(u.status, 'active') AS status
                FROM penpal_group_members gm JOIN user u ON u.id = gm.user_id
-               WHERE gm.group_id IN (${placeholders})
+               WHERE gm.group_id IN (${placeholders}) ${activeOnlySql}
                ORDER BY CASE WHEN u.role = 'penpal_coordinator' THEN 0 ELSE 1 END, LOWER(COALESCE(u.name, u.email)) ASC`
             ).bind(...ids).all<any>();
             memberRows = memRes.results || [];
@@ -4814,9 +4874,8 @@ export default {
           if (target.role === 'penpal') {
             const prev = await env.DB.prepare('SELECT group_id FROM penpal_group_members WHERE user_id = ? AND group_id != ?').bind(userId, group.id).all<{ group_id: number }>();
             movedFrom = (prev.results || []).map((r) => Number(r.group_id));
-            if (movedFrom.length > 0) {
-              batchStmts.push(env.DB.prepare('DELETE FROM penpal_group_members WHERE user_id = ? AND group_id != ?').bind(userId, group.id));
-            }
+            // Always delete any other group memberships inside the same atomic batch to prevent concurrent multi-group races
+            batchStmts.push(env.DB.prepare('DELETE FROM penpal_group_members WHERE user_id = ? AND group_id != ?').bind(userId, group.id));
           }
           batchStmts.push(env.DB.prepare('INSERT OR IGNORE INTO penpal_group_members (group_id, user_id, added_by_user_id) VALUES (?, ?, ?)').bind(group.id, userId, authUser.id));
           await env.DB.batch(batchStmts);
@@ -5025,6 +5084,8 @@ export default {
         // Scoped coordinators can only export matches within their own group(s)
         if (isScopedCoordinator && scope !== 'all_matches') scope = 'active_matches';
         const penpalUserId = typeof body?.penpalUserId === 'string' ? body.penpalUserId.trim() : '';
+        const rawExportGroupId = body?.groupId !== undefined && body?.groupId !== null ? String(body.groupId).trim() : '';
+        const exportGroupId = /^\d+$/.test(rawExportGroupId) && Number(rawExportGroupId) > 0 ? Number(rawExportGroupId) : null;
         const today = new Date().toISOString().split('T')[0];
 
         const whereParts: string[] = [];
@@ -5050,12 +5111,25 @@ export default {
           whereParts.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal_user_id = ?)`);
           params.push(penpalUserId);
         }
+        if (exportGroupId !== null) {
+          if (isScopedCoordinator) {
+            whereParts.push(`d.id IN (SELECT cp_g.detainee_id FROM correspondence cp_g INNER JOIN penpal_group_members gm_f ON gm_f.user_id = cp_g.penpal_user_id INNER JOIN penpal_group_members gm_self ON gm_self.group_id = gm_f.group_id AND gm_self.user_id = ? WHERE cp_g.detainee_id IS NOT NULL AND COALESCE(cp_g.is_active, 1) = 1 AND gm_f.group_id = ?)`);
+            params.push(authUser.id, exportGroupId);
+          } else {
+            whereParts.push(`d.id IN (SELECT cp_g.detainee_id FROM correspondence cp_g INNER JOIN penpal_group_members gm_f ON gm_f.user_id = cp_g.penpal_user_id WHERE cp_g.detainee_id IS NOT NULL AND COALESCE(cp_g.is_active, 1) = 1 AND gm_f.group_id = ?)`);
+            params.push(exportGroupId);
+          }
+        }
         if (isScopedCoordinator) {
           whereParts.push(coordinatorDetaineeScopeSql('d.id'));
           params.push(authUser.id);
         }
 
         const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+        const exportSelectParams: any[] = isScopedCoordinator ? [authUser.id] : [];
+        const penpalGroupColSql = isScopedCoordinator
+          ? `(SELECT GROUP_CONCAT(g.name, ', ') FROM penpal_groups g INNER JOIN penpal_group_members gm ON gm.group_id = g.id INNER JOIN penpal_group_members gm_self ON gm_self.group_id = g.id AND gm_self.user_id = ? WHERE gm.user_id = (SELECT cp.penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1)) as penpal_group`
+          : `(SELECT GROUP_CONCAT(g.name, ', ') FROM penpal_groups g INNER JOIN penpal_group_members gm ON gm.group_id = g.id WHERE gm.user_id = (SELECT cp.penpal_user_id FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1)) as penpal_group`;
         const rowsRes = await env.DB.prepare(`
           SELECT
             d.name,
@@ -5070,6 +5144,7 @@ export default {
             f_to.name as sent_to,
             (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} ORDER BY cp.id DESC LIMIT 1) as penpal,
             (SELECT u.email FROM correspondence cp LEFT JOIN user u ON u.id = cp.penpal_user_id WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 ORDER BY cp.id DESC LIMIT 1) as penpal_email,
+            ${penpalGroupColSql},
             (SELECT cp.loc_note FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.loc_note IS NOT NULL AND TRIM(cp.loc_note) != '' ORDER BY COALESCE(cp.is_active, 1) DESC, cp.id DESC LIMIT 1) as loc_note,
             (SELECT cp.assigned_at FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND ${VALID_PENPAL_NAME_SQL} ORDER BY cp.id DESC LIMIT 1) as assigned_at
           FROM detainees d
@@ -5080,7 +5155,7 @@ export default {
           ${whereSql}
           ORDER BY COALESCE(d.name, '') ASC
           LIMIT 10000;
-        `).bind(...params).all();
+        `).bind(...exportSelectParams, ...params).all();
 
         const rows = rowsRes.results || [];
         const headers = [
@@ -5096,6 +5171,7 @@ export default {
           'Sent To',
           'Active Penpal',
           'Penpal Email',
+          'Penpal Group',
           'LocNote / Fmr. Penpal',
           'Assigned At'
         ];
@@ -5117,6 +5193,7 @@ export default {
               r.sent_to,
               r.penpal,
               r.penpal_email,
+              r.penpal_group,
               r.loc_note,
               r.assigned_at
             ].map(escapeCsvCell).join(',')
@@ -5134,6 +5211,7 @@ export default {
           {
             scope,
             penpalUserId: penpalUserId || null,
+            groupId: exportGroupId,
             rowCount: rows.length,
             filename
           },

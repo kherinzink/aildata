@@ -11,9 +11,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { PenpalVolunteer } from '../services/dataService';
+import { PenpalGroup, PenpalVolunteer } from '../services/dataService';
 import { ThemeColors } from '../theme/colors';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
+import { PenpalGroupBadge } from './PenpalGroupBadge';
 
 export type VolunteerSortMode = 'name' | 'least_active' | 'most_active';
 
@@ -41,6 +42,10 @@ interface PenpalVolunteerPickerProps {
   compact?: boolean;
   /** Max height of the scrollable list in inline mode (default 220). */
   inlineMaxHeight?: number;
+  /** Optional map of groupId -> PenpalGroup to display color-themed group badges on volunteer rows. */
+  groupById?: Map<number, PenpalGroup>;
+  /** Optional message shown when `volunteers` is empty (overrides default hint). */
+  emptyMessage?: string;
 }
 
 function getMatchScore(volunteer: PenpalVolunteer, hint: string): number {
@@ -103,6 +108,8 @@ interface VolunteerSearchListProps {
   maxListHeight?: number;
   autoFocusSearch?: boolean;
   onRequestClose?: () => void;
+  groupById?: Map<number, PenpalGroup>;
+  emptyMessage?: string;
 }
 
 function VolunteerSearchList({
@@ -117,6 +124,8 @@ function VolunteerSearchList({
   maxListHeight = 320,
   autoFocusSearch = false,
   onRequestClose,
+  groupById,
+  emptyMessage,
 }: VolunteerSearchListProps) {
   const { theme } = useTheme();
   const styles = useThemedStyles(baseStyles);
@@ -223,7 +232,7 @@ function VolunteerSearchList({
     return (
       <View style={styles.stateBox}>
         <Text style={styles.stateText}>
-          No active penpal-eligible accounts are available yet. Ask an Admin to invite volunteer accounts, or use Free-Text mode.
+          {emptyMessage || 'No active penpal-eligible accounts are available yet. Ask an Admin to invite volunteer accounts.'}
         </Text>
       </View>
     );
@@ -381,6 +390,10 @@ function VolunteerSearchList({
                         <Text style={styles.roleTagText}>{roleTag}</Text>
                       </View>
                     )}
+                    {groupById && (item.groupIds || []).map(gid => {
+                      const g = groupById.get(gid);
+                      return g ? <PenpalGroupBadge key={gid} name={g.name} color={g.color} /> : null;
+                    })}
                     {isSuggested && (
                       <View style={styles.suggestedPill}>
                         <Text style={styles.suggestedPillText}>Likely match</Text>
@@ -430,6 +443,8 @@ export function PenpalVolunteerPicker({
   suggestedMatchText,
   compact = false,
   inlineMaxHeight = 220,
+  groupById,
+  emptyMessage,
 }: PenpalVolunteerPickerProps) {
   const styles = useThemedStyles(baseStyles);
   const [modalOpen, setModalOpen] = useState(false);
@@ -545,6 +560,8 @@ export function PenpalVolunteerPicker({
             maxListHeight={inlineMaxHeight}
             autoFocusSearch
             onRequestClose={() => setInlineExpanded(false)}
+            groupById={groupById}
+            emptyMessage={emptyMessage}
           />
         </View>
       )}
@@ -593,6 +610,8 @@ export function PenpalVolunteerPicker({
                   maxListHeight={360}
                   autoFocusSearch
                   onRequestClose={() => setModalOpen(false)}
+                  groupById={groupById}
+                  emptyMessage={emptyMessage}
                 />
               </View>
             </View>

@@ -45,7 +45,7 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./src/database/d1_schema.sql
   ```
-- **Existing D1 database:** Check applied migrations (`npx wrangler d1 execute aildata-db --remote --command="SELECT migration_name FROM schema_migrations ORDER BY migration_name;"`) and run any pending files in `migrations/` (`0002_indexes_and_lifecycle.sql` through `0024_drop_detainees_jacket_number.sql`) in numeric order *(note: for zero-downtime deployment, run `0023_add_detentions_jacket_number.sql` before `wrangler deploy`, then `0024_drop_detainees_jacket_number.sql` after)*:
+- **Existing D1 database:** Check applied migrations (`npx wrangler d1 execute aildata-db --remote --command="SELECT migration_name FROM schema_migrations ORDER BY migration_name;"`) and run any pending files in `migrations/` (`0002_indexes_and_lifecycle.sql` through `0025_penpal_groups.sql`) in numeric order *(note: for zero-downtime deployment, run `0023_add_detentions_jacket_number.sql` before `wrangler deploy`, then `0024_drop_detainees_jacket_number.sql` after)*:
   ```bash
   npx wrangler d1 execute aildata-db --remote --file=./migrations/<next_migration>.sql
   ```
@@ -123,7 +123,7 @@ node scripts/bootstrap_admin.mjs admin@example.org --remote
 - **10-Minute Step-Up Re-Authentication:** High-risk admin actions (DB reset, import batch/category delete, creating/inviting/promoting/demoting/suspending an `admin`, terminating an `admin` session, user deletion, and password/credential resets) require a session authenticated within the last 10 minutes (in-session Passkey confirmation, `POST /api/auth/step-up` password confirmation for TOTP+password accounts, or fresh re-sign-in).
 - **No Admin-Managed Passwords:** From the **🛡️ Admin** tab, enter a colleague's email and role (`penpal`, `viewer`, `penpal_coordinator`, `analyst`, `admin`) to generate a 7-day activation link using a URL fragment (e.g. `https://aildata-web.pages.dev/#invite=inv_...`) so tokens are never sent in HTTP requests or logged in server access logs. Only the `SHA-256` hash of the invite token is stored in D1.
 - Invited colleagues can either open the link to set their own friendly display name and password (`>= 8` characters), or immediately click **Sign in with Google** (if Google OAuth is configured) using their invited email address.
-- **Account Security Self-Service:** Signed-in users tap their header badge (`🔐 display name • ROLE`) to update their friendly display name and manage **Passkeys (Face ID / Touch ID / Windows Hello / YubiKey)**, **Authenticator App 2FA (TOTP QR + backup codes)**, and active sessions.
+- **Account Security Self-Service:** Signed-in users tap their header badge (`👤 display name • ROLE`) to update their friendly display name and manage **Passkeys (Face ID / Touch ID / Windows Hello / YubiKey)**, **Authenticator App 2FA (TOTP QR + backup codes)**, and active sessions.
 
 ### Recommended Cloudflare Dashboard Settings (Custom Domain)
 - **SSL/TLS:** Set encryption mode to **Full (strict)** and enable **Always Use HTTPS** + **HSTS**.

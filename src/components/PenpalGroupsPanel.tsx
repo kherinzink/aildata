@@ -147,6 +147,10 @@ export function PenpalGroupsPanel({
     () => volunteers.filter(v => v.role === 'penpal' || v.role === 'penpal_coordinator'),
     [volunteers]
   );
+  const ungroupedCoordinators = useMemo(
+    () => eligible.filter(v => v.role === 'penpal_coordinator' && !(v.groupIds && v.groupIds.length > 0)),
+    [eligible]
+  );
   const ungroupedPenpals = useMemo(
     () => eligible.filter(v => v.role === 'penpal' && !(v.groupIds && v.groupIds.length > 0)),
     [eligible]
@@ -385,6 +389,18 @@ export function PenpalGroupsPanel({
             </View>
           );
         })
+      )}
+
+      {canManage && ungroupedCoordinators.length > 0 && (
+        <View style={[s.card, { backgroundColor: theme.warningBg, borderColor: theme.warningBorder }]}>
+          <Text style={[s.title, { color: theme.warningText }]}>
+            Coordinators without a group ({ungroupedCoordinators.length})
+          </Text>
+          <Text style={[s.hint, { color: theme.warningText }]}>
+            Ungrouped coordinators see zero detainees in coordination views until added to at least one group:{' '}
+            {ungroupedCoordinators.map(c => c.name).join(', ')}
+          </Text>
+        </View>
       )}
 
       {canManage && ungroupedPenpals.length > 0 && (

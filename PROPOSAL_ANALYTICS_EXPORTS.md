@@ -1,5 +1,7 @@
 # Proposal: Audit-Logged Aggregate & Cohort Exports (Module 6)
 
+> **Status: Proposed / Not Yet Implemented.** This document is a design specification for a future analytics export module. The `/api/analytics/export/*` routes below do not currently exist in `worker/index.ts`.
+
 ## 1. Purpose & Motivation
 Analysts and administrators working in the **Analytics** tab (`src/views/AnalyticsView.tsx`) frequently need to share findings with legal teams, partner organizations, oversight bodies, or researchers. Today, `POST /api/export` (`worker/index.ts`, restricted to `analyst` and `admin`) only dumps raw unfiltered tables (`LIMIT 1000`) with full PII rather than filtered/anonymized analytics exports.
 
@@ -43,7 +45,7 @@ Every export call writes an immutable `audit_logs` record capturing:
 - Add an **⬇️ Export** button in the Analytics Workbench header and inside the **Cohort Drill-Down Modal**:
   - **Export Aggregate Report (Safe / No PII):** CSV or JSON + optional `Suppress counts < 5` toggle.
   - **Export Matching Cohort:** Choose `Pseudonymized (Recommended for sharing)` or `Full Record (Internal PII)` + optional export justification note (recorded in `audit_logs`).
-- Legacy `POST /api/export` in `worker/index.ts` is already restricted to `analyst` and `admin` roles (`403` for `viewer`).
+- Legacy `POST /api/export` in `worker/index.ts` is already restricted to `analyst` and `admin` roles (`403` for `penpal`, `viewer`, and `penpal_coordinator`).
 
 ---
 

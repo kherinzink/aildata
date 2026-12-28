@@ -1,7 +1,7 @@
 # Relational Layer Reference: Current Schema & Ingestion Mapping
 
 ## Objective
-Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0024_drop_detainees_jacket_number.sql`) and spreadsheet normalization rules in the Aildata repository.
+Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0025_penpal_groups.sql`) and spreadsheet normalization rules in the Aildata repository.
 
 ---
 
@@ -10,7 +10,7 @@ Provide a clean, comprehensive reference of the **current** relational database 
 ### `detainees` (Core Subject Profiles)
 | Column Name | Data Type | Description |
 | :--- | :--- | :--- |
-| `id` | `TEXT PRIMARY KEY` | Unique identifier (e.g. `det_<identifier>_<rand>`) |
+| `id` | `TEXT PRIMARY KEY` | Opaque unique identifier (`det_<uuid>` via `crypto.randomUUID()`) |
 | `name` | `TEXT` | Detainee full name |
 | `age` | `TEXT` | Age |
 | `race` | `TEXT` | Race |
@@ -42,9 +42,9 @@ Provide a clean, comprehensive reference of the **current** relational database 
 ### `detentions` (Booking & Facility Stays)
 | Column Name | Data Type | Description |
 | :--- | :--- | :--- |
-| `id` | `TEXT PRIMARY KEY` | Unique identifier (`dtn_<timestamp>_<rand>`) |
+| `id` | `TEXT PRIMARY KEY` | Opaque unique identifier (`dtn_<uuid>` via `crypto.randomUUID()`) |
 | `detainee_id` | `TEXT` | FK → `detainees(id)` (`ON DELETE CASCADE`) |
-| `category` | `TEXT` | Source import category / sheet name (`manual_entry` or `import_<sheet>`) |
+| `category` | `TEXT` | Source import batch label (`manual_entry`, `<fileName> (YYYY-MM-DD HH:MM:SS)`, or `<fileName> [<sheetName>] (YYYY-MM-DD HH:MM:SS)`) |
 | `jacket_number` | `TEXT` | Per-stay jacket/booking number (moved from `detainees` in `migrations/0023_add_detentions_jacket_number.sql` / `0024_drop_detainees_jacket_number.sql`) |
 | `book_date_gcj` | `TEXT` | GCJ booking date (`YYYY-MM-DD`) |
 | `departure_date` | `TEXT` | Departure / release date (`YYYY-MM-DD`, or `NULL` if currently in custody) |
@@ -120,6 +120,23 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | `report_date` | `TEXT NOT NULL` | Calendar date of the support (`YYYY-MM-DD`) |
 | `notes` | `TEXT` | Optional notes |
 | `submitted_by_user_id` / `submitted_by_email` / `submitted_by_name`, `created_at` | `TEXT` / `DATETIME` | Submitter (FK → `user(id)`, `ON DELETE SET NULL`) and timestamp (`migrations/0022_penpal_support_reports.sql`) |
+
+### `penpal_groups` (Color-Themed Outreach Groups)
+| Column Name | Data Type | Description |
+| :--- | :--- | :--- |
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Auto-incrementing group ID (`migrations/0025_penpal_groups.sql`) |
+| `name` | `TEXT NOT NULL` | Unique case-insensitive group name (`idx_penpal_groups_name` on `LOWER(name)`, max 60 chars) |
+| `color` | `TEXT NOT NULL DEFAULT 'blue'` | Color token (`blue`, `orange`, `green`, `purple`, `red`, `teal`, `pink`, `yellow`) |
+| `created_by_user_id` | `TEXT` | Optional FK → `user(id)` (`ON DELETE SET NULL`) |
+| `created_at` | `DATETIME` | Creation timestamp |
+
+### `penpal_group_members` (Group Memberships for Penpals & Coordinators)
+| Column Name | Data Type | Description |
+| :--- | :--- | :--- |
+| `group_id` | `INTEGER NOT NULL` | Composite PK part 1; FK → `penpal_groups(id)` (`ON DELETE CASCADE`) |
+| `user_id` | `TEXT NOT NULL` | Composite PK part 2; FK → `user(id)` (`ON DELETE CASCADE`); indexed via `(user_id, group_id)`. A `penpal` belongs to at most 1 group; a `penpal_coordinator` may belong to several |
+| `added_by_user_id` | `TEXT` | User ID of the analyst/admin who added the member |
+| `added_at` | `DATETIME` | Membership timestamp |
 
 ---
 

@@ -142,6 +142,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
   const [penpalVolunteers, setPenpalVolunteers] = useState<PenpalVolunteer[]>([]);
   const [penpalVolunteersLoaded, setPenpalVolunteersLoaded] = useState(false);
   const [penpalVolunteersLoading, setPenpalVolunteersLoading] = useState(false);
+  const [confirmEndPenpalCell, setConfirmEndPenpalCell] = useState(false);
 
   const loadPenpalVolunteers = async (force = false) => {
     if (!(isFullEditor || isCoordinator)) return [];
@@ -346,6 +347,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           : cleanVal
           ? 'freetext'
           : 'account';
+      setConfirmEndPenpalCell(false);
       setEditingCell({
         rowId: row.id,
         field: col,
@@ -377,6 +379,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
   };
 
   const handleCancelCell = () => {
+    setConfirmEndPenpalCell(false);
     setEditingCell(null);
     setCellDatePickerVisible(false);
   };
@@ -948,6 +951,11 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                     loading={penpalVolunteersLoading}
                     placeholder="Search and select a volunteer account…"
                     inlineMaxHeight={220}
+                    emptyMessage={
+                      isCoordinator
+                        ? 'No active volunteer accounts are available in your group(s).'
+                        : undefined
+                    }
                   />
                 ) : (
                   <TextInput
@@ -971,11 +979,51 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                   />
                 )}
 
+                {confirmEndPenpalCell && (
+                  <View
+                    style={{
+                      padding: 10,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: theme.warningBorder,
+                      backgroundColor: theme.warningBg,
+                      gap: 8,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, color: theme.warningText, lineHeight: 17 }}>
+                      Ending this match without reassigning removes this detainee from your group's roster (only an Analyst or Admin can rematch them). To keep them in your group, select another volunteer and tap Save instead.
+                    </Text>
+                    <View style={styles.editorButtons}>
+                      <TouchableOpacity
+                        style={styles.editorDangerBtn}
+                        onPress={() => {
+                          setConfirmEndPenpalCell(false);
+                          handleSaveCell({ clearPenpal: true });
+                        }}
+                      >
+                        <Text style={styles.editorDangerText}>Confirm End Match</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.editorCancelBtn}
+                        onPress={() => setConfirmEndPenpalCell(false)}
+                      >
+                        <Text style={styles.editorCancelText}>Keep Match</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
                 <View style={styles.editorFooter}>
-                  {Boolean(editingCell.originalValue && editingCell.originalValue !== '—') ? (
+                  {Boolean(editingCell.originalValue && editingCell.originalValue !== '—') && !confirmEndPenpalCell ? (
                     <TouchableOpacity
                       style={styles.editorDangerBtn}
-                      onPress={() => handleSaveCell({ clearPenpal: true })}
+                      onPress={() => {
+                        if (isCoordinator) {
+                          setConfirmEndPenpalCell(true);
+                        } else {
+                          handleSaveCell({ clearPenpal: true });
+                        }
+                      }}
                     >
                       <Text style={styles.editorDangerText}>End Match</Text>
                     </TouchableOpacity>

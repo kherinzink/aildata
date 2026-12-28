@@ -25,6 +25,7 @@ export function sanitizeGroupName(raw: unknown): { value?: string; error?: strin
   const cleaned = raw.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!cleaned) return { error: 'Group name cannot be empty' };
   if (cleaned.length > 60) return { error: 'Group name must be 60 characters or fewer' };
+  if (/^[=+@]/.test(cleaned)) return { error: 'Group name cannot start with =, +, or @' };
   return { value: cleaned };
 }
 

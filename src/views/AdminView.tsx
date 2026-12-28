@@ -17,11 +17,13 @@ import {
   AuditLogEntry,
   DashboardStats,
   EntityTableName,
+  PenpalGroup,
   UserRole,
   getAdminSessions,
   getAdminUsers,
   getAuditLogs,
   getDashboardStats,
+  getPenpalGroups,
   getStorageMode,
   getRecords,
   getSpreadsheetCategories,
@@ -47,6 +49,7 @@ import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 import { isWebAuthnSupported } from '../services/authClient';
 import { AdminEntityInspectorModal } from '../components/AdminEntityInspectorModal';
 import { ImportReportModal } from '../components/ImportReportModal';
+import { PenpalGroupBadge } from '../components/PenpalGroupBadge';
 
 interface AdminViewProps {
   currentUser?: {
@@ -221,6 +224,18 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // State: Filter, Search & Pagination (Team Directory)
+  const [penpalGroups, setPenpalGroups] = useState<PenpalGroup[]>([]);
+  const userGroupsMap = useMemo(() => {
+    const map = new Map<string, PenpalGroup[]>();
+    for (const g of penpalGroups) {
+      for (const m of g.members || []) {
+        const list = map.get(m.userId) || [];
+        list.push(g);
+        map.set(m.userId, list);
+      }
+    }
+    return map;
+  }, [penpalGroups]);
   const [directoryViewMode, setDirectoryViewMode] = useState<'users' | 'sessions'>('users');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
@@ -371,8 +386,12 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     if (!isSilent) setLoadingUsers(true);
     setErrorMessage(null);
     try {
-      const userList = await getAdminUsers();
+      const [userList, groupsRes] = await Promise.all([
+        getAdminUsers(),
+        getPenpalGroups().catch(() => ({ groups: [] as PenpalGroup[], colors: [] as string[], canManage: true })),
+      ]);
       setUsers(userList);
+      setPenpalGroups(groupsRes.groups || []);
     } catch (err: any) {
       setErrorMessage(err.message || 'Failed to load user directory');
     } finally {
@@ -1286,6 +1305,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                   </TouchableOpacity>
                 ))}
               </View>
+              {inviteRole === 'penpal_coordinator' && (
+                <Text style={{ fontSize: 11, color: theme.warningText, marginTop: 4 }}>
+                  Note: Coordinators only see detainees matched to penpals in their assigned group(s). After inviting, add them to a group in Penpal Coord → Groups.
+                </Text>
+              )}
             </View>
 
             <View style={{ flex: 1, minWidth: 180, maxWidth: '100%', justifyContent: 'flex-end' }}>
@@ -1491,6 +1515,16 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
                       {Boolean(user.has_google) && (
                         <View style={[styles.badgePill, styles.badgeGoogle]}>
                           <Text style={styles.badgeGoogleText}>🌐 GOOGLE</Text>
+                        </View>
+                      )}
+
+                      {/* Penpal Group Badges (for penpal & penpal_coordinator accounts) */}
+                      {(userGroupsMap.get(user.id) || []).map(g => (
+                        <PenpalGroupBadge key={g.id} name={g.name} color={g.color} />
+                      ))}
+                      {user.role === 'penpal_coordinator' && !isSuspended && (userGroupsMap.get(user.id) || []).length === 0 && (
+                        <View style={[styles.badgePill, styles.badgePending]}>
+                          <Text style={styles.badgePendingText}>⚠ NO GROUP</Text>
                         </View>
                       )}
                     </View>

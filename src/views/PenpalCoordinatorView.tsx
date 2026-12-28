@@ -89,6 +89,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const isScopedCoordinator = getAuthUser()?.role === 'penpal_coordinator';
   const [preset, setPreset] = useState<RosterPreset>(isScopedCoordinator ? 'assigned_active' : 'unassigned_active');
   const [filterVolunteerId, setFilterVolunteerId] = useState<string>('');
+  const [filterGroupId, setFilterGroupId] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
   const [page, setPage] = useState<number>(0);
@@ -105,6 +106,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   const [selectedVolunteerId, setSelectedVolunteerId] = useState<string>('');
   const [freeTextPenpal, setFreeTextPenpal] = useState<string>('');
   const [locNoteDraft, setLocNoteDraft] = useState<string>('');
+  const [confirmEndAssign, setConfirmEndAssign] = useState<boolean>(false);
   const [savingAssign, setSavingAssign] = useState<boolean>(false);
 
   // Legacy Linker state
@@ -125,6 +127,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
     byProductType: { Commissary: 0, 'IC Solutions': 0, Goldpass: 0, Other: 0 },
   });
   const [supportTypeFilter, setSupportTypeFilter] = useState<SupportProductType | 'all'>('all');
+  const [supportGroupFilter, setSupportGroupFilter] = useState<number | null>(null);
   const [supportSearch, setSupportSearch] = useState<string>('');
   const [supportLoading, setSupportLoading] = useState<boolean>(false);
   const [deletingSupportId, setDeletingSupportId] = useState<number | null>(null);
@@ -133,6 +136,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
   // Volunteers Directory filter/sort/pagination state
   const [volunteerSearch, setVolunteerSearch] = useState<string>('');
+  const [volunteerGroupFilter, setVolunteerGroupFilter] = useState<number | null>(null);
   const [volunteerSort, setVolunteerSort] = useState<VolunteerSortMode>('name');
   const [volunteerPage, setVolunteerPage] = useState<number>(0);
   const [showStaffVolunteers, setShowStaffVolunteers] = useState<boolean>(false);
@@ -140,6 +144,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   // Export CSV state
   const [exportScope, setExportScope] = useState<ExportScope>('active_matches');
   const [exportVolunteerId, setExportVolunteerId] = useState<string>('');
+  const [exportGroupId, setExportGroupId] = useState<number | null>(null);
   const [exporting, setExporting] = useState<boolean>(false);
   const [exportedCsvPreview, setExportedCsvPreview] = useState<{ filename: string; rowCount: number; csv: string } | null>(null);
 
@@ -184,6 +189,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
     try {
       const res = await getSupportReports({
         productType: supportTypeFilter,
+        groupId: supportGroupFilter ?? undefined,
         search: supportSearch.trim() || undefined,
         limit: 150,
         offset: 0,
@@ -202,7 +208,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
     } finally {
       setSupportLoading(false);
     }
-  }, [supportTypeFilter, supportSearch]);
+  }, [supportTypeFilter, supportGroupFilter, supportSearch]);
 
   useEffect(() => {
     if (subTab === 'support') {
@@ -254,6 +260,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         custody,
         penpalFilter,
         penpalUserId: filterVolunteerId || undefined,
+        groupId: filterGroupId ?? undefined,
       });
       setRoster(res.results || []);
       setRosterTotal(res.total || 0);
@@ -262,7 +269,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
     } finally {
       setRosterLoading(false);
     }
-  }, [preset, filterVolunteerId, debouncedSearch, page]);
+  }, [preset, filterVolunteerId, filterGroupId, debouncedSearch, page]);
 
   useEffect(() => {
     loadDirectory();
@@ -279,6 +286,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
 
   const openAssignModal = (d: DetaineeSummary) => {
     setAssignTarget(d);
+    setConfirmEndAssign(false);
     if (isScopedCoordinator || d.penpal_user_id) {
       setAssignMode('account');
       setSelectedVolunteerId(d.penpal_user_id || '');
@@ -302,7 +310,12 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       const payload: Record<string, any> = { loc_note: locNoteDraft.trim() };
       if (assignMode === 'account') {
         if (!selectedVolunteerId) {
-          showBanner('error', 'Select an active volunteer account or switch to Free-Text mode.');
+          showBanner(
+            'error',
+            isScopedCoordinator
+              ? 'Select an active volunteer account in your group.'
+              : 'Select an active volunteer account or switch to Free-Text mode.'
+          );
           setSavingAssign(false);
           return;
         }
@@ -332,6 +345,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
         penpal_user_id: null,
         loc_note: locNoteDraft.trim(),
       });
+      setConfirmEndAssign(false);
       setAssignTarget(null);
       showBanner('success', `Ended penpal match for ${assignTarget.name || 'detainee'} (moved to history).`);
       await refreshAll();
@@ -364,7 +378,11 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
     setExporting(true);
     setExportedCsvPreview(null);
     try {
-      const res = await exportPenpalRosterCsv(exportScope, exportVolunteerId || undefined);
+      const res = await exportPenpalRosterCsv(
+        exportScope,
+        exportVolunteerId || undefined,
+        exportScope !== 'unassigned_in_custody' ? (exportGroupId ?? undefined) : undefined
+      );
       if (Platform.OS === 'web' && typeof document !== 'undefined') {
         const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
@@ -453,8 +471,10 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       ? ((summary.inCustodyWithPenpal / summary.inCustodyTotal) * 100).toFixed(1)
       : '0.0';
   const groupById = useMemo(() => new Map(groupList.map(g => [g.id, g])), [groupList]);
+  const showGroupFilters = (!isScopedCoordinator && groupList.length > 0) || (isScopedCoordinator && groupList.length > 1);
 
   const volunteers: PenpalVolunteer[] = directory?.volunteers || [];
+  const volunteerById = useMemo(() => new Map(volunteers.map(v => [v.id, v])), [volunteers]);
   const unlinkedNames = directory?.unlinkedNames || [];
   const totalPages = Math.max(1, Math.ceil(rosterTotal / PAGE_SIZE));
   const activeVolunteerFilterObj = volunteers.find(v => v.id === filterVolunteerId);
@@ -474,12 +494,15 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
   );
 
   const filteredDirectoryVolunteers = useMemo(() => {
-    const basePool = showStaffVolunteers
+    const rolePool = showStaffVolunteers
       ? volunteers
       : volunteers.filter(v => {
           const r = (v.role || '').toLowerCase();
           return r !== 'admin' && r !== 'analyst';
         });
+    const basePool = volunteerGroupFilter !== null
+      ? rolePool.filter(v => (v.groupIds || []).includes(volunteerGroupFilter))
+      : rolePool;
     const tokens = volunteerSearch.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const list = tokens.length === 0
       ? [...basePool]
@@ -501,7 +524,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
       return (a.name || a.email).localeCompare(b.name || b.email, undefined, { sensitivity: 'base' });
     });
     return list;
-  }, [volunteers, showStaffVolunteers, volunteerSearch, volunteerSort]);
+  }, [volunteers, showStaffVolunteers, volunteerGroupFilter, volunteerSearch, volunteerSort]);
 
   const volunteerTotalPages = Math.max(1, Math.ceil(filteredDirectoryVolunteers.length / VOLUNTEERS_PAGE_SIZE));
   const safeVolunteerPage = Math.min(volunteerPage, volunteerTotalPages - 1);
@@ -615,12 +638,15 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 { key: 'all_active', label: 'All In Custody' },
                 { key: 'all', label: isScopedCoordinator ? 'All Group Matches' : 'All Detainees' },
               ] as const
-            ).filter(p => !isScopedCoordinator || (p.key !== 'unassigned_active' && p.key !== 'unlinked_active')).map(p => (
+            ).filter(p => !isScopedCoordinator || (p.key !== 'unassigned_active' && p.key !== 'unlinked_active' && p.key !== 'all_active')).map(p => (
               <TouchableOpacity
                 key={p.key}
                 style={[styles.filterPill, !filterVolunteerId && preset === p.key && styles.filterPillActive]}
                 onPress={() => {
                   setFilterVolunteerId('');
+                  if (p.key === 'unassigned_active' || p.key === 'unlinked_active') {
+                    setFilterGroupId(null);
+                  }
                   setPreset(p.key);
                   setPage(0);
                 }}
@@ -636,6 +662,34 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
               </TouchableOpacity>
             ))}
           </View>
+
+          {showGroupFilters && preset !== 'unassigned_active' && preset !== 'unlinked_active' && (
+            <View style={styles.pillRow}>
+              <TouchableOpacity
+                style={[styles.filterPill, filterGroupId === null && styles.filterPillActive]}
+                onPress={() => {
+                  setFilterGroupId(null);
+                  setPage(0);
+                }}
+              >
+                <Text style={[styles.filterPillText, filterGroupId === null && styles.filterPillTextActive]}>
+                  All Groups
+                </Text>
+              </TouchableOpacity>
+              {groupList.map(g => (
+                <TouchableOpacity
+                  key={g.id}
+                  style={[styles.filterPill, filterGroupId === g.id && styles.filterPillActive]}
+                  onPress={() => {
+                    setFilterGroupId(prev => (prev === g.id ? null : g.id));
+                    setPage(0);
+                  }}
+                >
+                  <PenpalGroupBadge name={g.name} color={g.color} />
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
 
           {activeVolunteerFilterObj && (
             <View style={styles.activeFilterTag}>
@@ -677,6 +731,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   modalTitle="Filter Roster by Volunteer"
                   modalSubtitle="Show matched detainees for a specific registered penpal volunteer."
                   defaultSort="most_active"
+                  groupById={groupById}
                 />
               </View>
             )}
@@ -730,6 +785,11 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                           <Text style={[styles.badgeText, styles.unassignedText]}>UNASSIGNED</Text>
                         </View>
                       )}
+                      {d.penpal_user_id &&
+                        (volunteerById.get(d.penpal_user_id)?.groupIds || []).map(gid => {
+                          const g = groupById.get(gid);
+                          return g ? <PenpalGroupBadge key={gid} name={g.name} color={g.color} /> : null;
+                        })}
                     </View>
                     <Text style={styles.detaineeMeta}>
                       Jacket: {d.jacket_number || 'N/A'} • Country: {d.country || 'Unknown'} • Cell: {d.cell || '—'} • Booked:{' '}
@@ -809,11 +869,40 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
           {volunteers.length === 0 ? (
             <View style={styles.emptyBox}>
               <Text style={styles.emptyText}>
-                No active penpal-eligible accounts exist yet. Ask an Administrator to invite volunteer accounts.
+                {isScopedCoordinator
+                  ? 'You are not currently assigned to a penpal group with active volunteers. Ask an Administrator or Analyst to add you to a group.'
+                  : 'No active penpal-eligible accounts exist yet. Ask an Administrator to invite volunteer accounts.'}
               </Text>
             </View>
           ) : (
             <>
+              {showGroupFilters && (
+                <View style={styles.pillRow}>
+                  <TouchableOpacity
+                    style={[styles.filterPill, volunteerGroupFilter === null && styles.filterPillActive]}
+                    onPress={() => {
+                      setVolunteerGroupFilter(null);
+                      setVolunteerPage(0);
+                    }}
+                  >
+                    <Text style={[styles.filterPillText, volunteerGroupFilter === null && styles.filterPillTextActive]}>
+                      All Groups
+                    </Text>
+                  </TouchableOpacity>
+                  {groupList.map(g => (
+                    <TouchableOpacity
+                      key={g.id}
+                      style={[styles.filterPill, volunteerGroupFilter === g.id && styles.filterPillActive]}
+                      onPress={() => {
+                        setVolunteerGroupFilter(prev => (prev === g.id ? null : g.id));
+                        setVolunteerPage(0);
+                      }}
+                    >
+                      <PenpalGroupBadge name={g.name} color={g.color} />
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
               <View style={styles.volunteerToolbar}>
                 <TextInput
                   style={[styles.searchInput, { flex: 1, minWidth: 200 }]}
@@ -1020,6 +1109,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                             modalTitle={`Link "${item.penpalName}"`}
                             modalSubtitle="Choose the registered penpal volunteer account to link to this legacy name."
                             suggestedMatchText={item.penpalName}
+                            groupById={groupById}
                           />
                         </View>
                         <TouchableOpacity
@@ -1098,6 +1188,28 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
               </TouchableOpacity>
             ))}
           </View>
+
+          {showGroupFilters && (
+            <View style={styles.pillRow}>
+              <TouchableOpacity
+                style={[styles.filterPill, supportGroupFilter === null && styles.filterPillActive]}
+                onPress={() => setSupportGroupFilter(null)}
+              >
+                <Text style={[styles.filterPillText, supportGroupFilter === null && styles.filterPillTextActive]}>
+                  All Groups
+                </Text>
+              </TouchableOpacity>
+              {groupList.map(g => (
+                <TouchableOpacity
+                  key={g.id}
+                  style={[styles.filterPill, supportGroupFilter === g.id && styles.filterPillActive]}
+                  onPress={() => setSupportGroupFilter(prev => (prev === g.id ? null : g.id))}
+                >
+                  <PenpalGroupBadge name={g.name} color={g.color} />
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
 
           <TextInput
             style={styles.searchInput}
@@ -1195,9 +1307,36 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
             ))}
           </View>
 
+          {showGroupFilters && exportScope !== 'unassigned_in_custody' && (
+            <View style={{ gap: 6 }}>
+              <Text style={styles.fieldLabel}>2. Optional: Filter by Penpal Group</Text>
+              <View style={styles.pillRow}>
+                <TouchableOpacity
+                  style={[styles.filterPill, exportGroupId === null && styles.filterPillActive]}
+                  onPress={() => setExportGroupId(null)}
+                >
+                  <Text style={[styles.filterPillText, exportGroupId === null && styles.filterPillTextActive]}>
+                    All Groups
+                  </Text>
+                </TouchableOpacity>
+                {groupList.map(g => (
+                  <TouchableOpacity
+                    key={g.id}
+                    style={[styles.filterPill, exportGroupId === g.id && styles.filterPillActive]}
+                    onPress={() => setExportGroupId(prev => (prev === g.id ? null : g.id))}
+                  >
+                    <PenpalGroupBadge name={g.name} color={g.color} />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+          )}
+
           {volunteers.length > 0 && exportScope !== 'unassigned_in_custody' && (
             <View style={{ gap: 6, maxWidth: 440 }}>
-              <Text style={styles.fieldLabel}>2. Optional: Filter to One Volunteer</Text>
+              <Text style={styles.fieldLabel}>
+                {showGroupFilters ? '3.' : '2.'} Optional: Filter to One Volunteer
+              </Text>
               <PenpalVolunteerPicker
                 volunteers={volunteers}
                 selectedId={exportVolunteerId}
@@ -1208,6 +1347,7 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                 modalTitle="Filter CSV Export by Volunteer"
                 modalSubtitle="Leave on All Volunteers to export the entire selected scope, or pick one volunteer."
                 defaultSort="most_active"
+                groupById={groupById}
               />
             </View>
           )}
@@ -1297,6 +1437,12 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                     loading={dirLoading && volunteers.length === 0}
                     placeholder="Search and select a volunteer account…"
                     inlineMaxHeight={220}
+                    groupById={groupById}
+                    emptyMessage={
+                      isScopedCoordinator
+                        ? 'No active volunteer accounts are available in your group(s).'
+                        : undefined
+                    }
                   />
                 </View>
               ) : (
@@ -1323,14 +1469,53 @@ export function PenpalCoordinatorView({ refreshKey, onDataChanged }: PenpalCoord
                   onChangeText={setLocNoteDraft}
                 />
               </View>
+
+              {confirmEndAssign && (
+                <View
+                  style={{
+                    padding: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: theme.warningBorder,
+                    backgroundColor: theme.warningBg,
+                    gap: 8,
+                  }}
+                >
+                  <Text style={{ fontSize: 12, color: theme.warningText, lineHeight: 17 }}>
+                    Ending this match without reassigning removes this detainee from your group's roster (only an Analyst or Admin can rematch them). To keep them in your group, select another volunteer above and tap Save Assignment instead.
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TouchableOpacity
+                      style={[styles.dangerBtn, savingAssign && styles.disabledBtn]}
+                      disabled={savingAssign}
+                      onPress={handleEndAssignment}
+                    >
+                      <Text style={styles.dangerBtnText}>Confirm End Match</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      disabled={savingAssign}
+                      onPress={() => setConfirmEndAssign(false)}
+                    >
+                      <Text style={styles.secondaryBtnText}>Keep Match</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
             </ScrollView>
 
             <View style={styles.modalFooter}>
-              {assignTarget?.penpal ? (
+              {assignTarget?.penpal && !confirmEndAssign ? (
                 <TouchableOpacity
                   style={[styles.dangerBtn, savingAssign && styles.disabledBtn]}
                   disabled={savingAssign}
-                  onPress={handleEndAssignment}
+                  onPress={() => {
+                    if (isScopedCoordinator) {
+                      setConfirmEndAssign(true);
+                    } else {
+                      handleEndAssignment();
+                    }
+                  }}
                 >
                   <Text style={styles.dangerBtnText}>End Current Match</Text>
                 </TouchableOpacity>

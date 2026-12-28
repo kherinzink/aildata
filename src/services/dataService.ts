@@ -1051,6 +1051,7 @@ export async function getDetainees(params?: {
   custody?: 'active' | 'released' | 'all';
   penpalFilter?: 'unassigned' | 'assigned' | 'linked' | 'unlinked' | 'all';
   penpalUserId?: string;
+  groupId?: number;
 }): Promise<DetaineeListResponse> {
   const query = new URLSearchParams();
   if (params?.search) query.set('search', params.search);
@@ -1063,6 +1064,7 @@ export async function getDetainees(params?: {
   if (params?.custody && params.custody !== 'all') query.set('custody', params.custody);
   if (params?.penpalFilter && params.penpalFilter !== 'all') query.set('penpalFilter', params.penpalFilter);
   if (params?.penpalUserId) query.set('penpalUserId', params.penpalUserId);
+  if (params?.groupId && params.groupId > 0) query.set('groupId', String(params.groupId));
 
   const url = `${API_URL}/api/detainees${query.toString() ? '?' + query.toString() : ''}`;
   const res = await apiFetch(url);
@@ -1237,6 +1239,7 @@ export async function submitSupportReport(
 export async function getSupportReports(params?: {
   productType?: SupportProductType | 'all';
   detaineeId?: string;
+  groupId?: number;
   dateFrom?: string;
   dateTo?: string;
   search?: string;
@@ -1247,6 +1250,7 @@ export async function getSupportReports(params?: {
   const query = new URLSearchParams();
   if (params?.productType && params.productType !== 'all') query.set('productType', params.productType);
   if (params?.detaineeId) query.set('detaineeId', params.detaineeId);
+  if (params?.groupId && params.groupId > 0) query.set('groupId', String(params.groupId));
   if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
   if (params?.dateTo) query.set('dateTo', params.dateTo);
   if (params?.search && params.search.trim()) query.set('search', params.search.trim());
@@ -1366,12 +1370,17 @@ export async function linkLegacyPenpal(
 
 export async function exportPenpalRosterCsv(
   scope: 'active_matches' | 'unassigned_in_custody' | 'all_in_custody' | 'all_matches' = 'active_matches',
-  penpalUserId?: string
+  penpalUserId?: string,
+  groupId?: number
 ): Promise<{ success: boolean; filename: string; rowCount: number; csv: string }> {
   const res = await apiFetch(`${API_URL}/api/penpals/export`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope, ...(penpalUserId ? { penpalUserId } : {}) })
+    body: JSON.stringify({
+      scope,
+      ...(penpalUserId ? { penpalUserId } : {}),
+      ...(groupId && groupId > 0 ? { groupId } : {}),
+    })
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || 'Failed to export penpal roster');

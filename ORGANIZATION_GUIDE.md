@@ -23,7 +23,7 @@ flowchart LR
     L2 --> L3["3. Cloud Database"]
 ```
 
-1. **Workspace:** The web and mobile interface (**My Penpals**, **Dashboard**, **Penpals**, **Change Reports**, **Analytics**, **Spreadsheet Grid**, **Import File**, **Add Record**, and **Admin**). Each user only sees the screens permitted by their role.
+1. **Workspace:** The web and mobile interface (**My Penpals**, **Dashboard**, **Penpal Coord**, **Change Reports**, **Analytics**, **Spreadsheet Grid**, **Import File**, **Add Record**, and **Admin**). Each user only sees the screens permitted by their role.
 2. **Security Gatekeeper:** A private cloud server that checks the user's sign-in status, multi-factor authentication, and role before any request touches the database.
 3. **Cloud Database:** A centralized, structured vault holding case records, user accounts, and security logs—replacing scattered spreadsheet files.
 
@@ -38,7 +38,7 @@ Rather than storing everything in one wide table, the database separates data in
    - **Detainee Profile:** Full name, federal **ICE A-Number** (a lifetime 7-to-9-digit identifier), country of origin, age, sex, and race.
    - **Detention Stays:** Arrival/booking date, local county jail **Jacket Number** (assigned per stay, so it can differ between stays), departure date, housing cell, prior facility days, transfer origin/destination, and delivering agency. Multiple stays for the same person are tracked separately under one profile.
    - **Charges & Legal Outcomes:** Individual charges, immigration judge orders, decision dates, and habeas notes—with days detained and post-decision wait times calculated automatically.
-   - **Penpals & Correspondence:** Active penpal assignment (linked to a registered volunteer account via searchable volunteer picker or recorded as a free-text name), former/disabled penpal history, chronological outreach check-in notes, and prior-facility notes. Reassigning or clearing a penpal preserves the previous volunteer in history rather than overwriting them. During spreadsheet imports, penpal cells containing a volunteer's verified account email auto-link automatically (plain volunteer names stay unlinked until bound by a coordinator in the Legacy Linker, preventing display-name spoofing).
+   - **Penpals & Correspondence:** Active penpal assignment (linked to a registered volunteer account via searchable volunteer picker or recorded as a free-text name), former/disabled penpal history, chronological outreach check-in notes, and prior-facility notes. Reassigning or clearing a penpal preserves the previous volunteer in history rather than overwriting them. During spreadsheet imports, penpal cells containing a volunteer's verified account email auto-link automatically (plain volunteer names stay unlinked until bound by an analyst or administrator in the Legacy Linker, preventing display-name spoofing).
 3. **Accounts, Audit Logs & Anonymous Summaries:** Stores team credentials, the permanent activity log, and anonymous daily count snapshots.
 
 ---
@@ -83,7 +83,7 @@ Every user—regardless of role—must enroll a second login factor before acces
 - **Active Session Controls & Instant Offboarding:** Administrators can view all active device sessions across the team (or for a specific user) and selectively or bulk-terminate sessions at any time. Suspending or deleting an account immediately ends all active sessions, cancels any unused invitation links, and automatically ends any active penpal matches linked to that account.
 
 ### Tamper-Proof Activity Log
-Aildata records sign-ins, failed login attempts, lockouts, role/status changes, exports, import overrides, **change-report submissions and decisions, support-amount entries, note hiding**, and exact **before-and-after field edits**. Database rules block any modification or deletion of past log entries—even by an administrator.
+Aildata records sign-ins, failed login attempts, lockouts, role/status changes, exports, import overrides, **penpal group and membership changes, change-report submissions and decisions, support-amount entries, note hiding**, and exact **before-and-after field edits**. Database rules block any modification or deletion of past log entries—even by an administrator.
 
 ---
 
