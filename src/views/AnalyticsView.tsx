@@ -298,7 +298,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
     loadComparison();
   }, [filter]);
 
-  // Load Module 6 Outreach & Support Analytics whenever filters change
+  // Load Module 6 Outreach & Support Analytics only when Module 6 is visible
   const loadOutreach = async () => {
     try {
       setOutreachLoading(true);
@@ -312,8 +312,10 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
   };
 
   useEffect(() => {
-    loadOutreach();
-  }, [filter]);
+    if (activeModule === 'all' || activeModule === 'outreach') {
+      loadOutreach();
+    }
+  }, [filter, activeModule]);
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
@@ -820,25 +822,25 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               <TouchableOpacity
                 style={[styles.kpiCard, { minWidth: 180 }]}
                 disabled={summary.dataQuality.activeMissingIceCount === 0}
-                onPress={() => openDrilldown('Active Stays Missing ICE A#', { missingIceNumber: true })}
+                onPress={() => openDrilldown('Stays Missing ICE A#', { missingIceNumber: true })}
               >
-                <Text style={styles.kpiLabel}>Active Missing A#</Text>
+                <Text style={styles.kpiLabel}>Missing A#</Text>
                 <Text style={[styles.kpiValue, { fontSize: 20, color: summary.dataQuality.activeMissingIceCount > 0 ? theme.warningText : theme.successText }]}>
                   {summary.dataQuality.activeMissingIceCount.toLocaleString()}
                 </Text>
-                <Text style={styles.kpiSub}>In-custody stays with blank ICE Case #</Text>
+                <Text style={styles.kpiSub}>Matching stays with blank ICE Case #</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={[styles.kpiCard, { minWidth: 180 }]}
                 disabled={summary.dataQuality.activeMissingCountryCount === 0}
-                onPress={() => openDrilldown('Active Stays Missing Country', { missingCountry: true })}
+                onPress={() => openDrilldown('Stays Missing Country', { missingCountry: true })}
               >
-                <Text style={styles.kpiLabel}>Active Missing Country</Text>
+                <Text style={styles.kpiLabel}>Missing Country</Text>
                 <Text style={[styles.kpiValue, { fontSize: 20, color: summary.dataQuality.activeMissingCountryCount > 0 ? theme.warningText : theme.successText }]}>
                   {summary.dataQuality.activeMissingCountryCount.toLocaleString()}
                 </Text>
-                <Text style={styles.kpiSub}>In-custody stays with blank Country</Text>
+                <Text style={styles.kpiSub}>Matching stays with blank Country</Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -850,7 +852,11 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 <Text style={[styles.kpiValue, { fontSize: 20, color: summary.dataQuality.departedMissingExitCount > 0 ? theme.warningText : theme.successText }]}>
                   {summary.dataQuality.departedMissingExitCount.toLocaleString()}
                 </Text>
-                <Text style={styles.kpiSub}>No Sent To, Exit Outcome, or Sent To Note</Text>
+                <Text style={styles.kpiSub}>
+                  {filter.custodyStatus === 'current'
+                    ? 'Applies to Left Facility / All Stays'
+                    : 'No Sent To, Exit Outcome, or Sent To Note'}
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -1201,6 +1207,25 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   </Text>
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  {filter.custodyStatus === 'current' &&
+                    summary.facilityFlows.topDestinations.length === 0 &&
+                    (summary.facilityFlows.attributedExitCount || 0) === 0 && (
+                      <TouchableOpacity
+                        style={{
+                          backgroundColor: theme.accentTint,
+                          borderColor: theme.accentBorder,
+                          borderWidth: 1,
+                          borderRadius: 8,
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                        }}
+                        onPress={() => setFilter(prev => ({ ...prev, custodyStatus: 'all' }))}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: theme.primaryText }}>
+                          ℹ️ Exits apply to departed stays — View All Stays →
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                   {(summary.facilityFlows.unmappedOriginCount || 0) > 0 && (
                     <TouchableOpacity
                       style={{
@@ -1755,7 +1780,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 <View style={{ flex: 1 }}>
                   <Text style={styles.sectionTitle}>5. Historical Census, Net-Flow & Period Comparison</Text>
                   <Text style={styles.sectionSub}>
-                    Active custody headcount over time (stitched with aggregate_rollups for purged historical windows), bookings vs. departures net flow, repeat bookings, and period comparisons.
+                    Uses its own Date Range across all custody states (global sub-filters like Country, Agency, Facility, Charges, Penpal, and Habeas still apply). Active custody headcount is stitched with aggregate_rollups for purged windows.
                   </Text>
                 </View>
                 {tsLoading && <ActivityIndicator size="small" color={theme.primaryText} />}
@@ -2239,6 +2264,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
             <AnalyticsOutreachSection
               outreach={outreach}
               loading={outreachLoading}
+              custodyStatus={filter.custodyStatus || 'current'}
               onOpenDrilldown={(title, slice) => openDrilldown(title, slice)}
             />
           )}

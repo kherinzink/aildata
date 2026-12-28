@@ -390,7 +390,11 @@ function getRowDimensionValue(row: CohortRow, dim: PivotDimension): string {
   }
 }
 
-export function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string; params: any[] } {
+export function buildCohortQuery(
+  filter: AnalyticsFilter,
+  asOf: string,
+  options: { lightweight?: boolean } = {}
+): { sql: string; params: any[] } {
   const whereClauses: string[] = [];
   const params: any[] = [];
 
@@ -542,6 +546,33 @@ export function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: 
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+  if (options.lightweight) {
+    const lightSql = `
+      SELECT
+        dt.id AS detention_id,
+        d.id AS detainee_id,
+        dt.book_date_gcj,
+        dt.departure_date,
+        (SELECT cp.penpal FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0') ORDER BY cp.id DESC LIMIT 1) AS penpal,
+        CASE
+          WHEN dt.departure_date IS NULL
+            OR TRIM(dt.departure_date) = ''
+            OR LOWER(TRIM(dt.departure_date)) IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
+            OR dt.departure_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+            OR substr(dt.departure_date, 1, 10) > ?
+          THEN 1
+          ELSE 0
+        END AS is_active
+      FROM detentions dt
+      INNER JOIN detainees d ON d.id = dt.detainee_id
+      LEFT JOIN facilities f_from ON f_from.id = dt.came_from
+      LEFT JOIN facilities f_to ON f_to.id = dt.sent_to
+      LEFT JOIN agencies a ON a.id = dt.delivering_agency
+      ${whereSql}
+    `;
+    return { sql: lightSql, params: [asOf, ...params] };
+  }
 
   const sql = `
     SELECT
@@ -927,12 +958,11 @@ export async function runAnalyticsSummary(
       }
     }
 
-    // 6. Data Quality & Completeness checks
-    if (row.is_active) {
-      if (!row.ice_case_number || !row.ice_case_number.trim()) activeMissingIceCount++;
-      if (!row.country || !row.country.trim()) activeMissingCountryCount++;
-    } else {
-      if (!toName && !outcomeName && !destNote) departedMissingExitCount++;
+    // 6. Data Quality & Completeness checks (scoped to the active filtered cohort)
+    if (!row.ice_case_number || !row.ice_case_number.trim()) activeMissingIceCount++;
+    if (!row.country || !row.country.trim()) activeMissingCountryCount++;
+    if (!row.is_active && !toName && !outcomeName && !destNote) {
+      departedMissingExitCount++;
     }
   }
 
@@ -1311,10 +1341,10 @@ export async function runAnalyticsDrilldown(
     });
   }
   if (slice.missingIceNumber) {
-    rows = rows.filter(r => Boolean(r.is_active) && (!r.ice_case_number || !r.ice_case_number.trim()));
+    rows = rows.filter(r => !r.ice_case_number || !r.ice_case_number.trim());
   }
   if (slice.missingCountry) {
-    rows = rows.filter(r => Boolean(r.is_active) && (!r.country || !r.country.trim()));
+    rows = rows.filter(r => !r.country || !r.country.trim());
   }
   if (slice.missingExitAttribution) {
     rows = rows.filter(
@@ -1343,7 +1373,7 @@ export async function runAnalyticsDrilldown(
     }
     const target = slice.outreachFreshness;
     rows = rows.filter(r => {
-      if (!r.is_active || !r.penpal || !r.penpal.trim()) return false;
+      if (!r.penpal || !r.penpal.trim()) return false;
       const lastIso = latestNoteMap.get(r.detainee_id);
       if (!lastIso) return target === '60d+';
       const daysSince = computeDaysBetweenIso(lastIso, asOf);
@@ -1366,7 +1396,7 @@ export async function runAnalyticsDrilldown(
         .all<{ detainee_id: string }>();
       const groupedDetainees = new Set((groupedRes.results || []).map(r => r.detainee_id));
       rows = rows.filter(
-        r => Boolean(r.is_active) && Boolean(r.penpal?.trim()) && !groupedDetainees.has(r.detainee_id)
+        r => Boolean(r.penpal?.trim()) && !groupedDetainees.has(r.detainee_id)
       );
     } else if (Number.isSafeInteger(Number(slice.penpalGroupId)) && Number(slice.penpalGroupId) > 0) {
       const gid = Number(slice.penpalGroupId);
@@ -1380,7 +1410,7 @@ export async function runAnalyticsDrilldown(
         .bind(gid)
         .all<{ detainee_id: string }>();
       const inGroup = new Set((groupRes.results || []).map(r => r.detainee_id));
-      rows = rows.filter(r => Boolean(r.is_active) && inGroup.has(r.detainee_id));
+      rows = rows.filter(r => inGroup.has(r.detainee_id));
     }
   }
   if (slice.agency) {

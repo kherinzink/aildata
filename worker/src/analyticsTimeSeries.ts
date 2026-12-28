@@ -210,9 +210,9 @@ function buildSubFilterClauses(filter: AnalyticsFilter): { clauses: string[]; pa
     }
   }
   if (filter.penpalStatus === 'yes') {
-    clauses.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
+    clauses.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
   } else if (filter.penpalStatus === 'no') {
-    clauses.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
+    clauses.push(`NOT EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
   }
   if (filter.habeasStatus === 'yes') {
     clauses.push(`EXISTS (SELECT 1 FROM legal_proceedings lp INNER JOIN habeas h ON h.id = lp.habeus_id WHERE lp.detention_id = dt.id AND h.notes IS NOT NULL AND TRIM(h.notes) != '')`);

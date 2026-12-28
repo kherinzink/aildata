@@ -10,6 +10,7 @@ import { useTheme } from '../theme/ThemeContext';
 interface AnalyticsOutreachSectionProps {
   outreach: AnalyticsOutreachResult | null;
   loading: boolean;
+  custodyStatus?: 'current' | 'departed' | 'all';
   onOpenDrilldown: (title: string, slice: AnalyticsDrilldownSlice) => void;
 }
 
@@ -23,6 +24,7 @@ function formatCents(cents: number): string {
 export function AnalyticsOutreachSection({
   outreach,
   loading,
+  custodyStatus = 'current',
   onOpenDrilldown,
 }: AnalyticsOutreachSectionProps) {
   const { theme, isDark } = useTheme();
@@ -96,8 +98,9 @@ export function AnalyticsOutreachSection({
                   : '—'}
               </Text>
               <Text style={[styles.kpiMeta, { color: theme.textMuted }]}>
-                {outreach.unmatchedDepartures.unmatchedCount.toLocaleString()} of{' '}
-                {outreach.unmatchedDepartures.departedTotal.toLocaleString()} departed stays
+                {custodyStatus === 'current'
+                  ? 'Applies to Left Facility / All Stays'
+                  : `${outreach.unmatchedDepartures.unmatchedCount.toLocaleString()} of ${outreach.unmatchedDepartures.departedTotal.toLocaleString()} departed stays`}
               </Text>
             </TouchableOpacity>
 
@@ -150,11 +153,11 @@ export function AnalyticsOutreachSection({
                 💬 Matched Check-In Freshness
               </Text>
               <Text style={[styles.subCardHint, { color: theme.textMuted }]}>
-                Days since latest visible correspondence check-in note for Matched in-custody detainees (click a bar to drill down).
+                Days since latest visible correspondence check-in note for Matched detainees in the current cohort (click a bar to drill down).
               </Text>
               {outreach.activeFreshness.activeMatchedCount === 0 ? (
                 <Text style={[styles.emptyText, { color: theme.textMuted }]}>
-                  No Matched in-custody detainees in the current cohort.
+                  No Matched detainees in the current cohort.
                 </Text>
               ) : (
                 <View style={{ gap: 10, marginTop: 6 }}>
@@ -205,7 +208,7 @@ export function AnalyticsOutreachSection({
                 🎨 Penpal Group Coverage & Caseload Balance
               </Text>
               <Text style={[styles.subCardHint, { color: theme.textMuted }]}>
-                Matched in-custody detainees, volunteers, and cohort support totals per group (click to drill down).
+                Matched detainees in cohort, group members, and cohort support totals per group (click to drill down).
               </Text>
               {outreach.groupCoverage.length === 0 ? (
                 <Text style={[styles.emptyText, { color: theme.textMuted }]}>

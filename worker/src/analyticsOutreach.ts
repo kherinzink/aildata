@@ -97,8 +97,8 @@ export async function runAnalyticsOutreach(
 ): Promise<AnalyticsOutreachResult> {
   const asOf = resolveAsOf(filter.asOfDate);
 
-  // Use the active cohort filters (same as Modules 1-4) so Outreach responds to country/agency/date filters.
-  const { sql: cohortSql, params: cohortParams } = buildCohortQuery(filter, asOf);
+  // Use lightweight cohort query (same WHERE filters as Modules 1-4, skipping unused charges/legal/habeas subqueries).
+  const { sql: cohortSql, params: cohortParams } = buildCohortQuery(filter, asOf, { lightweight: true });
   const hiddenClause = options.isAdmin ? '' : 'WHERE COALESCE(is_hidden, 0) = 0';
 
   const [
@@ -246,7 +246,7 @@ export async function runAnalyticsOutreach(
       }
     }
 
-    if (row.is_active && row.penpal && row.penpal.trim() && !activeMatchedDetainees.has(row.detainee_id)) {
+    if (row.penpal && row.penpal.trim() && !activeMatchedDetainees.has(row.detainee_id)) {
       activeMatchedDetainees.add(row.detainee_id);
       const lastIso = latestNoteByDetainee.get(row.detainee_id);
       if (!lastIso) {
