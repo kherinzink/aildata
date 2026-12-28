@@ -191,8 +191,34 @@ export const ALLOWED_DIMENSIONS = new Set<PivotDimension>([
   'habeas_status'
 ]);
 
-const VALID_AGE_GROUPS = new Set(['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']);
+const ORDERED_AGE_GROUPS = ['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown'] as const;
+const VALID_AGE_GROUPS = new Set<string>(ORDERED_AGE_GROUPS);
 const VALID_LOS_BUCKETS = ['0–30d', '31–60d', '61–90d', '91–180d', '180d+', 'Unknown'] as const;
+
+const ORDINAL_PIVOT_ORDER: Partial<Record<PivotDimension, Map<string, number>>> = {
+  age_group: new Map(ORDERED_AGE_GROUPS.map((label, idx) => [label.toLowerCase(), idx])),
+  los_bucket: new Map(VALID_LOS_BUCKETS.map((label, idx) => [label.toLowerCase(), idx])),
+};
+
+function sortPivotKeys(dim: PivotDimension, counts: Map<string, number>, maxCount: number): string[] {
+  const entries = Array.from(counts.entries());
+  const ordinalMap = ORDINAL_PIVOT_ORDER[dim];
+  if (ordinalMap) {
+    return entries
+      .sort((a, b) => {
+        const rankA = ordinalMap.get(a[0]) ?? Number.MAX_SAFE_INTEGER;
+        const rankB = ordinalMap.get(b[0]) ?? Number.MAX_SAFE_INTEGER;
+        if (rankA !== rankB) return rankA - rankB;
+        return b[1] - a[1];
+      })
+      .slice(0, maxCount)
+      .map(([k]) => k);
+  }
+  return entries
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, maxCount)
+    .map(([k]) => k);
+}
 
 function resolveAsOf(raw?: string): string {
   const today = new Date().toISOString().split('T')[0];
@@ -822,15 +848,9 @@ export async function runAnalyticsSummary(
     }
   }
 
-  // Finalize Pivot (Top 12 rows × Top 8 columns)
-  const sortedRowKeys = Array.from(rowCounts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 12)
-    .map(([k]) => k);
-  const sortedColKeys = Array.from(colCounts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 8)
-    .map(([k]) => k);
+  // Finalize Pivot (Top 12 rows × Top 8 columns; ordinal dimensions preserve sequential bucket order)
+  const sortedRowKeys = sortPivotKeys(rowDim, rowCounts, 12);
+  const sortedColKeys = sortPivotKeys(colDim, colCounts, 8);
 
   const rowLabels = sortedRowKeys.map(k => rowKeyToLabel.get(k)!);
   const colLabels = sortedColKeys.map(k => colKeyToLabel.get(k)!);
