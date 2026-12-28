@@ -1,6 +1,6 @@
-# Proposal: Audit-Logged Aggregate & Cohort Exports (Module 6)
+# Module 7: Audit-Logged Aggregate & Controlled Cohort Exports
 
-> **Status: Proposed / Not Yet Implemented.** This document is a design specification for a future analytics export module. The `/api/analytics/export/*` routes below do not currently exist in `worker/index.ts`.
+> **Status: Implemented.** Implemented in `worker/src/analyticsExport.ts`, mounted at `POST /api/analytics/export/aggregate` and `POST /api/analytics/export/cohort` in `worker/index.ts` (`analyst` and `admin` only), and exposed in `src/components/AnalyticsExportModal.tsx` (launched from `AnalyticsView.tsx` and the Cohort Drill-Down Modal).
 
 ## 1. Purpose & Motivation
 Analysts and administrators working in the **Analytics** tab (`src/views/AnalyticsView.tsx`) frequently need to share findings with legal teams, partner organizations, oversight bodies, or researchers. Today, `POST /api/export` (`worker/index.ts`, restricted to `analyst` and `admin`) only dumps raw unfiltered tables (`LIMIT 1000`) with full PII rather than filtered/anonymized analytics exports.
@@ -15,7 +15,7 @@ This proposal defines **Module 6: Controlled Aggregate & Filtered Cohort Exports
 | :--- | :--- | :--- | :--- | :--- |
 | **Aggregate Summary Export (CSV / JSON)** | Pivot matrix, LOS percentiles/buckets, facility transfer counts, charge frequencies, judge outcomes (counts & percentages only) | `analyst`, `admin` | **No** (PII-stripped) | `ANALYTICS_AGGREGATE_EXPORTED` |
 | **Filtered Cohort Export (CSV / JSON)** | Row-level detainee/detention records matching the active `AnalyticsFilter` + optional drill-down slice | `analyst`, `admin` (configurable: optional admin-only policy toggle) | **Yes** (or Pseudonymized) | `ANALYTICS_COHORT_EXPORTED` |
-| **Pseudonymized Cohort Export (CSV / JSON)** | Row-level matching stays with `name`, `jacket_number`, `ice_case_number`, `penpal`, and `habeas_notes` replaced by a per-export deterministic hash (`subj_<8hex>`) | `analyst`, `admin` | **Stripped / Hashed** | `ANALYTICS_PSEUDONYMIZED_EXPORTED` |
+| **Pseudonymized Cohort Export (CSV / JSON)** | Row-level matching stays (capped at 10,000 rows) with `name`, `jacket_number`, and `ice_case_number` replaced by a per-export salted SHA-256 ID (`subj_<8hex>`), exact age bucketed to `age_group`, `habeas_notes`/`penpal` reduced to `Yes`/`No`, and free-text notes stripped | `analyst`, `admin` | **Stripped / Hashed** | `ANALYTICS_PSEUDONYMIZED_EXPORTED` |
 
 ### Small-Cell Suppression (Optional Privacy Guard for Aggregate Exports)
 - For public-facing aggregate exports, provide an opt-in **"Suppress cells < 5"** checkbox that masks counts `1–4` as `<5` to prevent re-identification of individuals in sparse cross-tab intersections (e.g., rare country × rare facility × age group).
@@ -49,7 +49,7 @@ Every export call writes an immutable `audit_logs` record capturing:
 
 ---
 
-## 5. Phased Delivery Estimate
-1. **Phase 6A:** RFC 4180 CSV serializer with formula-injection neutralization + `POST /api/analytics/export/aggregate` (with optional `<5` cell suppression) + audit logging.
-2. **Phase 6B:** `POST /api/analytics/export/cohort` supporting `pseudonymized` and `full` modes + mandatory audit logging.
-3. **Phase 6C:** Frontend export modal in `AnalyticsView.tsx` and Drill-Down Modal + Admin audit log badges for export actions.
+## 5. Implementation Summary
+- **Backend:** `worker/src/analyticsExport.ts` implements RFC 4180 formula-safe CSV serialization (`escapeSafeCsvCell`), per-export salted SHA-256 pseudonymization (`subj_<8hex>`), `buildAggregateAnalyticsExport()` (with optional `<5` small-cell suppression), and `buildCohortAnalyticsExport()` (up to 10,000 rows in `pseudonymized` or `full` mode).
+- **Routes & Auditing:** `POST /api/analytics/export/aggregate` and `POST /api/analytics/export/cohort` in `worker/index.ts` enforce `canAccessAnalytics(authUser.role)` (`analyst` | `admin`) and log `ANALYTICS_AGGREGATE_EXPORTED`, `ANALYTICS_PSEUDONYMIZED_EXPORTED`, and `ANALYTICS_COHORT_EXPORTED` (without logging exported PII).
+- **Frontend & Admin:** `src/components/AnalyticsExportModal.tsx` is accessible from the `AnalyticsView` header and Cohort Drill-Down Modal; all 3 export actions are filterable in `AdminView.tsx` Audit Logs.

@@ -21,6 +21,8 @@ import {
   AnalyticsDrilldownSortOrder,
 } from './src/analytics';
 import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
+import { runAnalyticsOutreach } from './src/analyticsOutreach';
+import { buildAggregateAnalyticsExport, buildCohortAnalyticsExport, CohortRedactionMode, ExportFormat } from './src/analyticsExport';
 import { inspectAdminEntityTable, isAllowedEntityTable } from './src/entityInspector';
 import {
   AuthenticatedUser,
@@ -164,6 +166,7 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Confirm-Destructive',
+    'Access-Control-Expose-Headers': 'Content-Disposition, X-Export-Row-Count, X-Export-Truncated',
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
     'Pragma': 'no-cache',
@@ -4715,7 +4718,9 @@ export default {
           : 'book_date_gcj';
         const sortOrder: AnalyticsDrilldownSortOrder = body?.sortOrder === 'asc' ? 'asc' : 'desc';
 
-        const drilldown = await runAnalyticsDrilldown(env.DB, filter, slice, limit, offset, sortBy, sortOrder);
+        const drilldown = await runAnalyticsDrilldown(env.DB, filter, slice, limit, offset, sortBy, sortOrder, {
+          isAdmin: authUser.role === 'admin',
+        });
 
         return new Response(JSON.stringify(drilldown), { status: 200, headers: corsHeaders });
       }
@@ -4750,6 +4755,129 @@ export default {
 
         const result = await runAnalyticsPeriodCompare(env.DB, filter, periodA, periodB);
         return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a6. Advanced Analytics: Module 6 Outreach, Penpal Groups, Freshness & Support Trends (Analyst & Admin only)
+      if (path === '/api/analytics/outreach' && method === 'POST') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Outreach Analytics requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const result = await runAnalyticsOutreach(env.DB, filter, { isAdmin: authUser.role === 'admin' });
+        return new Response(JSON.stringify(result), { status: 200, headers: corsHeaders });
+      }
+
+      // 10a7. Advanced Analytics: Module 7 Aggregate Summary Export (PII-stripped, optional <5 suppression — Analyst & Admin only)
+      if (path === '/api/analytics/export/aggregate' && method === 'POST') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Aggregate analytics export requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const rowDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.rowDim) ? body.rowDim : 'country';
+        const colDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.colDim) ? body.colDim : 'judge_ordered';
+        const format: ExportFormat = body?.format === 'json' ? 'json' : 'csv';
+        const suppressSmallCells = Boolean(body?.suppressSmallCells);
+
+        const exp = await buildAggregateAnalyticsExport(env.DB, {
+          filter,
+          rowDim,
+          colDim,
+          format,
+          suppressSmallCells,
+        });
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'ANALYTICS_AGGREGATE_EXPORTED',
+          null,
+          {
+            format,
+            suppressSmallCells,
+            rowDim,
+            colDim,
+            rowCount: exp.rowCount,
+            asOfDate: exp.asOfDate,
+          },
+          request
+        );
+
+        return new Response(exp.content, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': exp.contentType,
+            'Content-Disposition': `attachment; filename="${exp.filename}"`,
+          },
+        });
+      }
+
+      // 10a8. Advanced Analytics: Module 7 Filtered Cohort Export (Pseudonymized or Full Internal PII — Analyst & Admin only)
+      if (path === '/api/analytics/export/cohort' && method === 'POST') {
+        if (!canAccessAnalytics(authUser.role)) {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Cohort analytics export requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        const filter = body?.filter && typeof body.filter === 'object' ? body.filter : {};
+        const slice = body?.slice && typeof body.slice === 'object' ? body.slice : {};
+        const format: ExportFormat = body?.format === 'json' ? 'json' : 'csv';
+        const redactionMode: CohortRedactionMode = body?.redactionMode === 'full' ? 'full' : 'pseudonymized';
+        const rawSortBy = typeof body?.sortBy === 'string' ? body.sortBy.trim() : '';
+        const sortBy: AnalyticsDrilldownSortBy = ALLOWED_DRILLDOWN_SORT_FIELDS.has(rawSortBy as AnalyticsDrilldownSortBy)
+          ? (rawSortBy as AnalyticsDrilldownSortBy)
+          : 'book_date_gcj';
+        const sortOrder: AnalyticsDrilldownSortOrder = body?.sortOrder === 'asc' ? 'asc' : 'desc';
+        const reason =
+          typeof body?.reason === 'string' ? body.reason.trim().slice(0, 300) || null : null;
+
+        const exp = await buildCohortAnalyticsExport(env.DB, {
+          filter,
+          slice,
+          format,
+          redactionMode,
+          sortBy,
+          sortOrder,
+          isAdmin: authUser.role === 'admin',
+        });
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          redactionMode === 'pseudonymized' ? 'ANALYTICS_PSEUDONYMIZED_EXPORTED' : 'ANALYTICS_COHORT_EXPORTED',
+          null,
+          {
+            format,
+            redactionMode,
+            rowCount: exp.rowCount,
+            totalMatching: exp.totalMatching,
+            truncated: exp.truncated,
+            asOfDate: exp.asOfDate,
+            reason,
+          },
+          request
+        );
+
+        return new Response(exp.content, {
+          status: 200,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': exp.contentType,
+            'Content-Disposition': `attachment; filename="${exp.filename}"`,
+            'X-Export-Row-Count': String(exp.rowCount),
+            'X-Export-Truncated': exp.truncated ? 'true' : 'false',
+          },
+        });
       }
 
       // ======================================================================

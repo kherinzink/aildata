@@ -82,6 +82,13 @@ export interface AnalyticsDrilldownSlice {
   unmappedOrigin?: boolean;
   hasCameFromNote?: boolean;
   hasSentToNote?: boolean;
+  postDecisionWaitBucket?: string;
+  missingIceNumber?: boolean;
+  missingCountry?: boolean;
+  missingExitAttribution?: boolean;
+  unmatchedDeparture?: boolean;
+  outreachFreshness?: '0-14d' | '15-30d' | '31-60d' | '60d+';
+  penpalGroupId?: number | 'ungrouped';
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -152,6 +159,12 @@ export interface AnalyticsSummary {
     attributedExitCount: number;
     unmappedDestinationCount: number;
     unmappedOriginCount: number;
+    capacityCoverage: {
+      originsWithCapacity: number;
+      originsTotal: number;
+      destinationsWithCapacity: number;
+      destinationsTotal: number;
+    };
     topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount: number; maxCapacity: number | null }[];
     topDestinations: { facility: string; count: number; withNoteCount: number; maxCapacity: number | null }[];
     topPairs: { from: string; to: string; count: number }[];
@@ -170,6 +183,20 @@ export interface AnalyticsSummary {
       withHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
       withoutHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
     };
+    postDecisionBottleneck: {
+      totalWaiting: number;
+      over30DaysCount: number;
+      over60DaysCount: number;
+      buckets: { label: string; count: number; percentage: number }[];
+      byJudgeOrder: { outcome: string; count: number; over30Days: number; avgWaitDays: number }[];
+    };
+  };
+  dataQuality: {
+    activeMissingIceCount: number;
+    activeMissingCountryCount: number;
+    departedMissingExitCount: number;
+    canonicalFacilitiesTotal: number;
+    facilitiesMissingCapacityCount: number;
   };
 }
 
@@ -220,7 +247,9 @@ function sortPivotKeys(dim: PivotDimension, counts: Map<string, number>, maxCoun
     .map(([k]) => k);
 }
 
-function resolveAsOf(raw?: string): string {
+const VALID_POST_DECISION_BUCKETS = ['0–14d', '15–30d', '31–60d', '60d+'] as const;
+
+export function resolveAsOf(raw?: string): string {
   const today = new Date().toISOString().split('T')[0];
   if (!raw) return today;
   const trimmed = String(raw).trim();
@@ -230,11 +259,28 @@ function resolveAsOf(raw?: string): string {
   return today;
 }
 
-function isValidIso(val?: string): val is string {
+export function isValidIso(val?: string): val is string {
   return Boolean(val && VALID_ISO_RE.test(val.trim()) && !isNaN(Date.parse(val.trim())));
 }
 
-function computeAgeGroup(ageRaw: string | null | undefined): string {
+export function computeDaysBetweenIso(startIso: string, endIso: string): number | null {
+  const s = startIso.trim().substring(0, 10);
+  const e = endIso.trim().substring(0, 10);
+  if (!VALID_ISO_RE.test(s) || !VALID_ISO_RE.test(e)) return null;
+  const [sy, sm, sd] = s.split('-').map(Number);
+  const [ey, em, ed] = e.split('-').map(Number);
+  const diff = (Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000;
+  return Number.isFinite(diff) ? Math.floor(diff) : null;
+}
+
+function computePostDecisionWaitBucket(days: number): (typeof VALID_POST_DECISION_BUCKETS)[number] {
+  if (days <= 14) return '0–14d';
+  if (days <= 30) return '15–30d';
+  if (days <= 60) return '31–60d';
+  return '60d+';
+}
+
+export function computeAgeGroup(ageRaw: string | null | undefined): string {
   if (!ageRaw) return 'Unknown';
   const n = parseInt(String(ageRaw).trim(), 10);
   if (Number.isNaN(n) || n <= 0) return 'Unknown';
@@ -254,7 +300,7 @@ function computeLosBucket(days: number | null): string {
   return '180d+';
 }
 
-function computePercentiles(values: number[]): PercentileStats {
+export function computePercentiles(values: number[]): PercentileStats {
   if (values.length === 0) {
     return { count: 0, mean: 0, median: 0, p75: 0, p90: 0, max: 0 };
   }
@@ -279,7 +325,7 @@ function computePercentiles(values: number[]): PercentileStats {
   };
 }
 
-interface CohortRow {
+export interface CohortRow {
   detention_id: string;
   detainee_id: string;
   jacket_number: string | null;
@@ -344,7 +390,7 @@ function getRowDimensionValue(row: CohortRow, dim: PivotDimension): string {
   }
 }
 
-function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string; params: any[] } {
+export function buildCohortQuery(filter: AnalyticsFilter, asOf: string): { sql: string; params: any[] } {
   const whereClauses: string[] = [];
   const params: any[] = [];
 
@@ -653,7 +699,14 @@ export async function runAnalyticsSummary(
   const asOf = resolveAsOf(filter.asOfDate);
 
   const { sql, params } = buildCohortQuery(filter, asOf);
-  const res = await db.prepare(sql).bind(...params).all<CohortRow>();
+  const [res, facCapSummary] = await Promise.all([
+    db.prepare(sql).bind(...params).all<CohortRow>(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS total, SUM(CASE WHEN max_capacity IS NULL THEN 1 ELSE 0 END) AS missing FROM facilities`
+      )
+      .first<{ total: number; missing: number | null }>(),
+  ]);
   const rows = res.results || [];
 
   // Cohort summary
@@ -692,13 +745,23 @@ export async function runAnalyticsSummary(
   let unmappedDestinationCount = 0;
   let unmappedOriginCount = 0;
 
-  // Legal / Charges / Habeas accumulators
+  // Legal / Charges / Habeas / Post-Decision Bottleneck & Data Quality accumulators
   const agencyChargedMap = new Map<string, { label: string; charged: number; uncharged: number }>();
   const chargeFreqMap = new Map<string, { label: string; count: number }>();
   const habeasStayVals: number[] = [];
   const nonHabeasStayVals: number[] = [];
   let habeasActive = 0;
   let nonHabeasActive = 0;
+
+  const postDecisionBuckets = new Map<string, number>(VALID_POST_DECISION_BUCKETS.map(b => [b, 0]));
+  const postDecisionByJudge = new Map<string, { count: number; over30Days: number; waitSum: number }>();
+  let postDecisionTotalWaiting = 0;
+  let postDecisionOver30 = 0;
+  let postDecisionOver60 = 0;
+
+  let activeMissingIceCount = 0;
+  let activeMissingCountryCount = 0;
+  let departedMissingExitCount = 0;
 
   for (const row of rows) {
     distinctDetainees.add(row.detainee_id);
@@ -846,6 +909,31 @@ export async function runAnalyticsSummary(
         chargeFreqMap.set(chKey, chEntry);
       }
     }
+
+    // 5. Active Post-Decision Bottleneck (in-custody stays already past a valid decision_date)
+    if (row.is_active && row.decision_date && isValidIso(row.decision_date.substring(0, 10))) {
+      const pendingDays = computeDaysBetweenIso(row.decision_date, asOf);
+      if (pendingDays !== null && pendingDays >= 0) {
+        postDecisionTotalWaiting++;
+        if (pendingDays > 30) postDecisionOver30++;
+        if (pendingDays > 60) postDecisionOver60++;
+        const pdBucket = computePostDecisionWaitBucket(pendingDays);
+        postDecisionBuckets.set(pdBucket, (postDecisionBuckets.get(pdBucket) || 0) + 1);
+        const pdJudge = postDecisionByJudge.get(judgeLabel) || { count: 0, over30Days: 0, waitSum: 0 };
+        pdJudge.count++;
+        if (pendingDays > 30) pdJudge.over30Days++;
+        pdJudge.waitSum += pendingDays;
+        postDecisionByJudge.set(judgeLabel, pdJudge);
+      }
+    }
+
+    // 6. Data Quality & Completeness checks
+    if (row.is_active) {
+      if (!row.ice_case_number || !row.ice_case_number.trim()) activeMissingIceCount++;
+      if (!row.country || !row.country.trim()) activeMissingCountryCount++;
+    } else {
+      if (!toName && !outcomeName && !destNote) departedMissingExitCount++;
+    }
   }
 
   // Finalize Pivot (Top 12 rows × Top 8 columns; ordinal dimensions preserve sequential bucket order)
@@ -932,6 +1020,35 @@ export async function runAnalyticsSummary(
     .sort((a, b) => b.count - a.count)
     .slice(0, 15);
 
+  const originsTotal = originMap.size;
+  let originsWithCapacity = 0;
+  for (const e of originMap.values()) {
+    if (e.maxCapacity != null) originsWithCapacity++;
+  }
+  const destinationsTotal = destMap.size;
+  let destinationsWithCapacity = 0;
+  for (const e of destMap.values()) {
+    if (e.maxCapacity != null) destinationsWithCapacity++;
+  }
+
+  const postDecisionBucketList = VALID_POST_DECISION_BUCKETS.map(label => {
+    const count = postDecisionBuckets.get(label) || 0;
+    return {
+      label,
+      count,
+      percentage: postDecisionTotalWaiting > 0 ? Number(((count / postDecisionTotalWaiting) * 100).toFixed(1)) : 0,
+    };
+  });
+
+  const postDecisionByJudgeList = Array.from(postDecisionByJudge.entries())
+    .map(([outcome, stat]) => ({
+      outcome,
+      count: stat.count,
+      over30Days: stat.over30Days,
+      avgWaitDays: Number((stat.waitSum / Math.max(stat.count, 1)).toFixed(1)),
+    }))
+    .sort((a, b) => b.over30Days - a.over30Days || b.count - a.count);
+
   // Finalize Legal & Charges
   const chargedByAgency = Array.from(agencyChargedMap.values())
     .map(e => {
@@ -1006,6 +1123,12 @@ export async function runAnalyticsSummary(
       attributedExitCount,
       unmappedDestinationCount,
       unmappedOriginCount,
+      capacityCoverage: {
+        originsWithCapacity,
+        originsTotal,
+        destinationsWithCapacity,
+        destinationsTotal,
+      },
       topOrigins,
       topDestinations,
       topPairs
@@ -1035,8 +1158,22 @@ export async function runAnalyticsSummary(
           medianStayDays: nonHabeasStats.median,
           activePct: nonHabeasCount > 0 ? Number(((nonHabeasActive / nonHabeasCount) * 100).toFixed(1)) : 0
         }
-      }
-    }
+      },
+      postDecisionBottleneck: {
+        totalWaiting: postDecisionTotalWaiting,
+        over30DaysCount: postDecisionOver30,
+        over60DaysCount: postDecisionOver60,
+        buckets: postDecisionBucketList,
+        byJudgeOrder: postDecisionByJudgeList,
+      },
+    },
+    dataQuality: {
+      activeMissingIceCount,
+      activeMissingCountryCount,
+      departedMissingExitCount,
+      canonicalFacilitiesTotal: Number(facCapSummary?.total || 0),
+      facilitiesMissingCapacityCount: Number(facCapSummary?.missing || 0),
+    },
   };
 }
 
@@ -1094,7 +1231,8 @@ export async function runAnalyticsDrilldown(
   limit = 50,
   offset = 0,
   sortBy: AnalyticsDrilldownSortBy = 'book_date_gcj',
-  sortOrder: AnalyticsDrilldownSortOrder = 'desc'
+  sortOrder: AnalyticsDrilldownSortOrder = 'desc',
+  options: { isAdmin?: boolean; maxLimit?: number } = {}
 ): Promise<{
   results: any[];
   total: number;
@@ -1105,7 +1243,8 @@ export async function runAnalyticsDrilldown(
   const asOf = resolveAsOf(filter.asOfDate);
   const parsedLimit = Number(limit);
   const parsedOffset = Number(offset);
-  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(1, Math.floor(parsedLimit)), 200) : 50;
+  const cap = Math.min(Math.max(1, Number(options.maxLimit) || 200), 10000);
+  const safeLimit = Number.isFinite(parsedLimit) ? Math.min(Math.max(1, Math.floor(parsedLimit)), cap) : 50;
   const safeOffset = Number.isFinite(parsedOffset) ? Math.max(0, Math.floor(parsedOffset)) : 0;
   const effectiveSortBy: AnalyticsDrilldownSortBy = ALLOWED_DRILLDOWN_SORT_FIELDS.has(sortBy)
     ? sortBy
@@ -1139,7 +1278,11 @@ export async function runAnalyticsDrilldown(
   }
   if (slice.exitOutcome) {
     const target = slice.exitOutcome.trim().toLowerCase();
-    rows = rows.filter(r => (r.exit_outcome?.trim().toLowerCase() || 'none recorded') === target);
+    if (target === 'unattributed' || target === 'none recorded') {
+      rows = rows.filter(r => !r.exit_outcome?.trim());
+    } else {
+      rows = rows.filter(r => (r.exit_outcome?.trim().toLowerCase() || '') === target);
+    }
   }
   if (slice.unmappedDestination) {
     rows = rows.filter(
@@ -1156,6 +1299,89 @@ export async function runAnalyticsDrilldown(
   }
   if (slice.hasSentToNote) {
     rows = rows.filter(r => Boolean(r.sent_to_note?.trim()));
+  }
+  if (slice.postDecisionWaitBucket) {
+    const targetBucket = String(slice.postDecisionWaitBucket).trim();
+    rows = rows.filter(r => {
+      if (!r.is_active || !r.decision_date || !isValidIso(r.decision_date.substring(0, 10))) return false;
+      const pendingDays = computeDaysBetweenIso(r.decision_date, asOf);
+      if (pendingDays === null || pendingDays < 0) return false;
+      if (targetBucket === '31d+') return pendingDays > 30;
+      return computePostDecisionWaitBucket(pendingDays) === targetBucket;
+    });
+  }
+  if (slice.missingIceNumber) {
+    rows = rows.filter(r => Boolean(r.is_active) && (!r.ice_case_number || !r.ice_case_number.trim()));
+  }
+  if (slice.missingCountry) {
+    rows = rows.filter(r => Boolean(r.is_active) && (!r.country || !r.country.trim()));
+  }
+  if (slice.missingExitAttribution) {
+    rows = rows.filter(
+      r => !r.is_active && !r.sent_to?.trim() && !r.exit_outcome?.trim() && !r.sent_to_note?.trim()
+    );
+  }
+  if (slice.unmatchedDeparture) {
+    const everMatchedRes = await db
+      .prepare(
+        `SELECT DISTINCT detainee_id FROM correspondence
+         WHERE penpal IS NOT NULL AND TRIM(penpal) != ''
+           AND LOWER(TRIM(penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0')`
+      )
+      .all<{ detainee_id: string }>();
+    const everMatched = new Set((everMatchedRes.results || []).map(r => r.detainee_id));
+    rows = rows.filter(r => !r.is_active && !everMatched.has(r.detainee_id));
+  }
+  if (slice.outreachFreshness) {
+    const hiddenFilter = options.isAdmin ? '' : 'WHERE COALESCE(is_hidden, 0) = 0';
+    const noteRes = await db
+      .prepare(`SELECT detainee_id, MAX(created_at) AS latest_note FROM correspondence_notes ${hiddenFilter} GROUP BY detainee_id`)
+      .all<{ detainee_id: string; latest_note: string | null }>();
+    const latestNoteMap = new Map<string, string>();
+    for (const nr of noteRes.results || []) {
+      if (nr.latest_note) latestNoteMap.set(nr.detainee_id, String(nr.latest_note).substring(0, 10));
+    }
+    const target = slice.outreachFreshness;
+    rows = rows.filter(r => {
+      if (!r.is_active || !r.penpal || !r.penpal.trim()) return false;
+      const lastIso = latestNoteMap.get(r.detainee_id);
+      if (!lastIso) return target === '60d+';
+      const daysSince = computeDaysBetweenIso(lastIso, asOf);
+      if (daysSince === null || daysSince < 0) return target === '0-14d';
+      if (target === '0-14d') return daysSince <= 14;
+      if (target === '15-30d') return daysSince >= 15 && daysSince <= 30;
+      if (target === '31-60d') return daysSince >= 31 && daysSince <= 60;
+      return daysSince > 60;
+    });
+  }
+  if (slice.penpalGroupId !== undefined) {
+    if (slice.penpalGroupId === 'ungrouped') {
+      const groupedRes = await db
+        .prepare(
+          `SELECT DISTINCT cp.detainee_id
+           FROM correspondence cp
+           INNER JOIN penpal_group_members pgm ON pgm.user_id = cp.penpal_user_id
+           WHERE COALESCE(cp.is_active, 1) = 1`
+        )
+        .all<{ detainee_id: string }>();
+      const groupedDetainees = new Set((groupedRes.results || []).map(r => r.detainee_id));
+      rows = rows.filter(
+        r => Boolean(r.is_active) && Boolean(r.penpal?.trim()) && !groupedDetainees.has(r.detainee_id)
+      );
+    } else if (Number.isSafeInteger(Number(slice.penpalGroupId)) && Number(slice.penpalGroupId) > 0) {
+      const gid = Number(slice.penpalGroupId);
+      const groupRes = await db
+        .prepare(
+          `SELECT DISTINCT cp.detainee_id
+           FROM correspondence cp
+           INNER JOIN penpal_group_members pgm ON pgm.user_id = cp.penpal_user_id
+           WHERE pgm.group_id = ? AND COALESCE(cp.is_active, 1) = 1`
+        )
+        .bind(gid)
+        .all<{ detainee_id: string }>();
+      const inGroup = new Set((groupRes.results || []).map(r => r.detainee_id));
+      rows = rows.filter(r => Boolean(r.is_active) && inGroup.has(r.detainee_id));
+    }
   }
   if (slice.agency) {
     const target = slice.agency.trim().toLowerCase();

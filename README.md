@@ -29,7 +29,7 @@
 - **🎨 Light/Dark Theme & Branding:** The app header reads **Abide In Love - Database**. A header toggle (also on the sign-in screen) switches the full app between Light (default) and Dark modes using the blue-teal two-tone theme; the choice is a per-user browser `localStorage` preference only (never stored in the database, never an auth token).
 - **🔬 Advanced Analytics & Historical Census:**
   - **UI notes:** The Admin tab's *Normalized Relational Entities* card shows live clickable counts for all 9 relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `correspondence_notes`, `facilities`, `agencies`, `habeas`), opening a server-paginated Admin Entity Inspector modal (`AdminEntityInspectorModal`) to audit grouped counts, repeats (`>1`), and raw rows. Spreadsheet cells open a centered multiline editor modal (Ctrl/Cmd+Enter saves, Esc cancels); derived columns (`Days in GCJ`, `Day Wait`, `Returned?`, `Corr. Notes`) are read-only. The Dashboard world heat map uses an 8-step red ramp on a square-root scale with a data-driven legend of count ranges and hover tooltips (country, detainee count, share).
-  - Analyst / Admin workbench (not available to group-scoped Penpal Coordinators) offering cohort filters (including `Exit Outcome`), allowlisted cross-tab pivots, length-of-stay & post-decision wait percentiles, **Facility Transfer Flows & Exit Outcomes** (with clickable exit outcome breakdown bars, unmapped destination & unmapped origin note drill-downs, clickable `N with note` pills, and inline 3-tab `DestinationCleanupModal` curation), legal/charge/habeas outcomes, server-sortable paginated drill-downs (with dedicated `Came From`, `Came From Note`, `Exit / Sent To`, and `Sent To Note` columns), and O(N+B) daily/weekly/monthly active census & period comparisons stitched with `aggregate_rollups`.
+  - Analyst / Admin workbench (not available to group-scoped Penpal Coordinators) offering cohort filters (including `Exit Outcome`), collapsible **Data Completeness & QA Scorecard**, allowlisted cross-tab pivots (sequential ordering for `age_group`/`los_bucket`), length-of-stay & post-decision wait percentiles, **Facility Transfer Flows & Exit Outcomes** (with clickable exit outcome breakdown bars, facility capacity coverage & sort toggle, unmapped destination & unmapped origin note drill-downs, clickable `N with note` pills, and inline 3-tab `DestinationCleanupModal` curation), legal/charge/habeas outcomes plus an active **Post-Decision Bottleneck Watchlist**, O(N+B) daily/weekly/monthly active census (with optional GCJ public capacity badge), **Exit Outcomes Over Time**, period comparisons, **Module 6: Outreach, Penpal Groups & Support Analytics** (`POST /api/analytics/outreach`), server-sortable paginated drill-downs (with dedicated `Came From`, `Came From Note`, `Exit / Sent To`, and `Sent To Note` columns), and **Controlled Aggregate & Pseudonymized Exports** (`POST /api/analytics/export/{aggregate,cohort}`).
 - **🧹 Automated 3-Year Retention Lifecycle:**
   - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` and purges completed detentions older than 3 years, cascading to orphaned charges, legal proceedings, `habeas` notes, `penpal_support_reports`, `penpal_change_reports`, correspondence notes, correspondence, detainees, and raw staging rows.
 
@@ -66,7 +66,7 @@ aildata/
 │   └── _headers                # Cloudflare Pages HTTP security headers (CSP, HSTS, X-Frame-Options, etc.)
 ├── src/
 │   ├── assets/                 # Bundled Natural Earth 110m worldCountries.json GeoJSON
-│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, DestinationCleanupModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, PenpalGroupsPanel, PenpalGroupBadge, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
+│   ├── components/             # AccountSecurityModal, AdminEntityInspectorModal, AnalyticsExportModal, AnalyticsOutreachSection, DestinationCleanupModal, ImportReportModal, QrCodeSvg, DetaineeDetailModal, PenpalVolunteerPicker, PenpalGroupsPanel, PenpalGroupBadge, Charts, WorldHeatMap, DatePicker, IngestionReviewModal
 │   ├── database/               # Cloudflare D1 schema (d1_schema.sql) and local SQLite schema (schema.sql)
 │   ├── services/               # Better Auth client (authClient.ts) & cookie-authenticated API client (dataService.ts)
 │   ├── theme/                  # Light/Dark two-tone deep teal / ice aqua theme tokens (colors.ts) and per-user toggle context (ThemeContext.tsx), penpal group color palette (groupColors.ts)
@@ -80,8 +80,10 @@ aildata/
 │       ├── normalizer.ts       # Header alias dictionary & Excel formula artifact sanitizers
 │       ├── lookupResolver.ts   # Allowlisted facilities, agencies, and habeas FK resolvers
 │       ├── deduplicator.ts     # Pre-flight duplicate analysis & curated ingestion commit engine
-│       ├── analytics.ts        # Multi-dimensional cohort pivot, LOS, facility flow, and drill-down engine
-│       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, and period comparison engine
+│       ├── analytics.ts        # Multi-dimensional cohort pivot, LOS, facility flow, bottleneck, QA, and drill-down engine
+│       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, exit outcomes over time, and period comparison engine
+│       ├── analyticsOutreach.ts # Module 6 outreach speed, check-in freshness, penpal group coverage & monthly support trends
+│       ├── analyticsExport.ts  # Formula-safe aggregate (optional <5 suppression) & pseudonymized/full cohort CSV/JSON exports
 │       ├── penpalGroups.ts     # Penpal group palette/validation & coordinator group-scope SQL helpers
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       ├── entityInspector.ts  # Allowlisted, bounded Admin entity counts, repeats (>1) & row inspector
@@ -163,8 +165,11 @@ aildata/
 | `GET /api/analytics/options` | **Analyst+** | Distinct filter dropdown values for Advanced Analytics & Add Record autocomplete |
 | `POST /api/analytics/summary` | **Analyst+** | Cohort KPIs, allowlisted cross-tab pivot, LOS/post-decision wait percentiles, facility flows, legal/charge breakdowns |
 | `POST /api/analytics/drilldown` | **Analyst+** | Deterministically paginated detainee drill-down with allowlisted full-slice sorting (`sortBy`, `sortOrder`) |
-| `POST /api/analytics/timeseries` | **Analyst+** | Daily/weekly/monthly active census, net-flow bookings vs. departures, and repeat bookings |
+| `POST /api/analytics/timeseries` | **Analyst+** | Daily/weekly/monthly active census (with optional GCJ public capacity badge), net-flow bookings vs. departures, exit outcomes over time, and repeat bookings |
 | `POST /api/analytics/compare` | **Analyst+** | Side-by-side custom date window comparison with metric deltas |
+| `POST /api/analytics/outreach` | **Analyst+** | Match speed percentiles, unmatched departures, Matched check-in freshness (excluding admin-hidden notes for non-admins), Penpal Group coverage balance, and 12-month support spending trends |
+| `POST /api/analytics/export/aggregate` | **Analyst+** | PII-stripped, formula-safe aggregate CSV/JSON export with optional `<5` small-cell suppression (`ANALYTICS_AGGREGATE_EXPORTED`) |
+| `POST /api/analytics/export/cohort` | **Analyst+** | Formula-safe filtered cohort CSV/JSON export (up to 10,000 rows) in **Pseudonymized** (`subj_<8hex>`, notes/PII stripped) or **Full Internal PII** mode (`ANALYTICS_PSEUDONYMIZED_EXPORTED` / `ANALYTICS_COHORT_EXPORTED`) |
 | `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped import batch deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`, optional `&runId=<import_run_id\|legacy>`) |
 | `DELETE /api/records` | **Admin** (+ Step-Up) | Scoped database reset (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`) |
 | `POST /api/maintenance/purge` | **Admin** | Triggers 3-year retention rollup and cascading ephemeral purge on demand |

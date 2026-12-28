@@ -136,6 +136,9 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'DATA_EXPORTED',
       'PENPAL_ROSTER_EXPORTED',
       'IMPORT_REPORT_EXPORTED',
+      'ANALYTICS_AGGREGATE_EXPORTED',
+      'ANALYTICS_COHORT_EXPORTED',
+      'ANALYTICS_PSEUDONYMIZED_EXPORTED',
     ],
   },
   {

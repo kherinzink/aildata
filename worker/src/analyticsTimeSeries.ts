@@ -17,6 +17,7 @@ export interface TimeSeriesPoint {
   departures: number;
   netFlow: number;
   repeatBookings: number;
+  exitOutcomes: Record<string, number>;
   source: 'live' | 'rollup';
 }
 
@@ -35,6 +36,11 @@ export interface AnalyticsTimeSeriesResult {
     repeatBookingRatePct: number;
     distinctReturnees: number;
     medianDaysBetweenStays: number | null;
+    homeFacilityCapacity: {
+      facilityName: string;
+      maxCapacity: number;
+      peakUtilizationPct: number;
+    } | null;
   };
   sourceBreakdown: {
     liveBuckets: number;
@@ -356,7 +362,8 @@ export async function runAnalyticsTimeSeries(
         repeatBookingsCount: 0,
         repeatBookingRatePct: 0,
         distinctReturnees: 0,
-        medianDaysBetweenStays: null
+        medianDaysBetweenStays: null,
+        homeFacilityCapacity: null
       },
       sourceBreakdown: { liveBuckets: 0, rollupBuckets: 0 },
       series: []
@@ -391,6 +398,7 @@ export async function runAnalyticsTimeSeries(
       END AS dep_date,
       COALESCE(NULLIF(TRIM(d.country), ''), 'Unknown') AS country,
       COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown') AS agency,
+      dt.exit_outcome,
       (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) AS charge_count
     FROM detentions dt
     INNER JOIN detainees d ON d.id = dt.detainee_id
@@ -442,6 +450,7 @@ export async function runAnalyticsTimeSeries(
   const bookingsArr = new Array<number>(bucketCount).fill(0);
   const departuresArr = new Array<number>(bucketCount).fill(0);
   const repeatArr = new Array<number>(bucketCount).fill(0);
+  const exitOutcomeBuckets: Record<string, number>[] = Array.from({ length: bucketCount }, () => ({}));
   // Sweep-line for active census at each bucketEnd
   const censusDiff = new Array<number>(bucketCount + 1).fill(0);
 
@@ -492,6 +501,9 @@ export async function runAnalyticsTimeSeries(
       if (dIdx >= 0) {
         departuresArr[dIdx]++;
         totalDepartures++;
+        const rawOutcome = (s as any).exit_outcome ? String((s as any).exit_outcome).trim() : '';
+        const outcomeKey = rawOutcome || 'Unattributed';
+        exitOutcomeBuckets[dIdx][outcomeKey] = (exitOutcomeBuckets[dIdx][outcomeKey] || 0) + 1;
       }
     }
 
@@ -555,9 +567,31 @@ export async function runAnalyticsTimeSeries(
       departures: departuresArr[i],
       netFlow: bookingsArr[i] - departuresArr[i],
       repeatBookings: repeatArr[i],
+      exitOutcomes: exitOutcomeBuckets[i],
       source
     };
   });
+
+  // Optional home-facility public capacity lookup (activates automatically if a canonical GCJ row has max_capacity set)
+  const homeCapRow = await db
+    .prepare(
+      `SELECT name, max_capacity
+       FROM facilities
+       WHERE max_capacity IS NOT NULL
+         AND LOWER(TRIM(name)) IN ('gcj', 'greene county jail', 'greene county', 'greene county, mo')
+       ORDER BY id ASC
+       LIMIT 1`
+    )
+    .first<{ name: string; max_capacity: number }>();
+
+  const homeFacilityCapacity =
+    homeCapRow && Number(homeCapRow.max_capacity) > 0
+      ? {
+          facilityName: homeCapRow.name,
+          maxCapacity: Number(homeCapRow.max_capacity),
+          peakUtilizationPct: Number(((peakCensus / Number(homeCapRow.max_capacity)) * 100).toFixed(1)),
+        }
+      : null;
 
   const avgCensus = Number((censusSum / Math.max(series.length, 1)).toFixed(1));
   const repeatBookingRatePct = totalBookings > 0
@@ -578,7 +612,8 @@ export async function runAnalyticsTimeSeries(
       repeatBookingsCount,
       repeatBookingRatePct,
       distinctReturnees: returneeDetaineeIdsInRange.size,
-      medianDaysBetweenStays: daysBetweenStays.length > 0 ? medianOf(daysBetweenStays) : null
+      medianDaysBetweenStays: daysBetweenStays.length > 0 ? medianOf(daysBetweenStays) : null,
+      homeFacilityCapacity,
     },
     sourceBreakdown: {
       liveBuckets,
@@ -616,6 +651,7 @@ async function computePeriodMetrics(
       END AS dep_date,
       COALESCE(NULLIF(TRIM(d.country), ''), 'Unknown') AS country,
       COALESCE(NULLIF(TRIM(a.name), ''), 'Unknown') AS agency,
+      dt.exit_outcome,
       (SELECT COUNT(*) FROM charges c WHERE c.detention_id = dt.id) AS charge_count
     FROM detentions dt
     INNER JOIN detainees d ON d.id = dt.detainee_id

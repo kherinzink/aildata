@@ -1669,6 +1669,13 @@ export interface AnalyticsDrilldownSlice {
   unmappedOrigin?: boolean;
   hasCameFromNote?: boolean;
   hasSentToNote?: boolean;
+  postDecisionWaitBucket?: string;
+  missingIceNumber?: boolean;
+  missingCountry?: boolean;
+  missingExitAttribution?: boolean;
+  unmatchedDeparture?: boolean;
+  outreachFreshness?: '0-14d' | '15-30d' | '31-60d' | '60d+';
+  penpalGroupId?: number | 'ungrouped';
   charge?: string;
   judgeOrdered?: string;
   chargedStatus?: 'charged' | 'uncharged';
@@ -1737,6 +1744,12 @@ export interface AnalyticsSummary {
     attributedExitCount?: number;
     unmappedDestinationCount?: number;
     unmappedOriginCount?: number;
+    capacityCoverage?: {
+      originsWithCapacity: number;
+      originsTotal: number;
+      destinationsWithCapacity: number;
+      destinationsTotal: number;
+    };
     topOrigins: { facility: string; count: number; avgDaysPrior: number | null; withNoteCount?: number; maxCapacity?: number | null }[];
     topDestinations: { facility: string; count: number; withNoteCount?: number; maxCapacity?: number | null }[];
     topPairs: { from: string; to: string; count: number }[];
@@ -1755,6 +1768,20 @@ export interface AnalyticsSummary {
       withHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
       withoutHabeas: { count: number; percentage: number; meanStayDays: number; medianStayDays: number; activePct: number };
     };
+    postDecisionBottleneck?: {
+      totalWaiting: number;
+      over30DaysCount: number;
+      over60DaysCount: number;
+      buckets: { label: string; count: number; percentage: number }[];
+      byJudgeOrder: { outcome: string; count: number; over30Days: number; avgWaitDays: number }[];
+    };
+  };
+  dataQuality?: {
+    activeMissingIceCount: number;
+    activeMissingCountryCount: number;
+    departedMissingExitCount: number;
+    canonicalFacilitiesTotal: number;
+    facilitiesMissingCapacityCount: number;
   };
 }
 
@@ -1832,6 +1859,7 @@ export interface TimeSeriesPoint {
   departures: number;
   netFlow: number;
   repeatBookings: number;
+  exitOutcomes?: Record<string, number>;
   source: 'live' | 'rollup';
 }
 
@@ -1850,6 +1878,11 @@ export interface AnalyticsTimeSeriesResult {
     repeatBookingRatePct: number;
     distinctReturnees: number;
     medianDaysBetweenStays: number | null;
+    homeFacilityCapacity?: {
+      facilityName: string;
+      maxCapacity: number;
+      peakUtilizationPct: number;
+    } | null;
   };
   sourceBreakdown: {
     liveBuckets: number;
@@ -1918,6 +1951,128 @@ export async function queryAnalyticsCompare(
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Failed to compare time periods');
   return data;
+}
+
+export interface OutreachFreshnessBucket {
+  key: '0-14d' | '15-30d' | '31-60d' | '60d+';
+  label: string;
+  count: number;
+  percentage: number;
+}
+
+export interface OutreachGroupCoverageRow {
+  groupId: number | 'ungrouped';
+  name: string;
+  color: string;
+  volunteerCount: number;
+  activeMatches: number;
+  avgMatchesPerVolunteer: number | null;
+  supportCents: number;
+}
+
+export interface MonthlySupportPoint {
+  monthKey: string;
+  label: string;
+  totalCents: number;
+  commissaryCents: number;
+  icSolutionsCents: number;
+  goldpassCents: number;
+  otherCents: number;
+  reportCount: number;
+}
+
+export interface AnalyticsOutreachResult {
+  asOfDate: string;
+  matchSpeed: PercentileStats;
+  unmatchedDepartures: {
+    departedTotal: number;
+    unmatchedCount: number;
+    unmatchedPct: number;
+  };
+  activeFreshness: {
+    activeMatchedCount: number;
+    staleOver30Count: number;
+    staleOver60Count: number;
+    buckets: OutreachFreshnessBucket[];
+  };
+  groupCoverage: OutreachGroupCoverageRow[];
+  supportTrends: {
+    totalCents: number;
+    reportCount: number;
+    distinctDetaineesSupported: number;
+    avgCentsPerSupportedDetainee: number;
+    byProduct: { productType: string; totalCents: number; reportCount: number; percentage: number }[];
+    monthly: MonthlySupportPoint[];
+  };
+}
+
+export async function queryAnalyticsOutreach(filter: AnalyticsFilter): Promise<AnalyticsOutreachResult> {
+  const res = await apiFetch(`${API_URL}/api/analytics/outreach`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filter }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Failed to load outreach analytics');
+  return data;
+}
+
+export async function exportAnalyticsAggregate(params: {
+  filter: AnalyticsFilter;
+  rowDim: PivotDimension;
+  colDim: PivotDimension;
+  format: 'csv' | 'json';
+  suppressSmallCells: boolean;
+}): Promise<{ content: string; filename: string; contentType: string }> {
+  const res = await apiFetch(`${API_URL}/api/analytics/export/aggregate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as any)?.error || 'Failed to export aggregate analytics');
+  }
+  const content = await res.text();
+  const disp = res.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="([^"]+)"/i);
+  const ext = params.format === 'json' ? 'json' : 'csv';
+  const filename = match?.[1] || `aildata_aggregate_${new Date().toISOString().split('T')[0]}.${ext}`;
+  const contentType =
+    res.headers.get('Content-Type') ||
+    (params.format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8');
+  return { content, filename, contentType };
+}
+
+export async function exportAnalyticsCohort(params: {
+  filter: AnalyticsFilter;
+  slice?: AnalyticsDrilldownSlice;
+  format: 'csv' | 'json';
+  redactionMode: 'pseudonymized' | 'full';
+  sortBy?: AnalyticsDrilldownSortBy;
+  sortOrder?: AnalyticsDrilldownSortOrder;
+  reason?: string;
+}): Promise<{ content: string; filename: string; contentType: string; rowCount: number; truncated: boolean }> {
+  const res = await apiFetch(`${API_URL}/api/analytics/export/cohort`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as any)?.error || 'Failed to export cohort records');
+  }
+  const content = await res.text();
+  const disp = res.headers.get('Content-Disposition') || '';
+  const match = disp.match(/filename="([^"]+)"/i);
+  const ext = params.format === 'json' ? 'json' : 'csv';
+  const filename = match?.[1] || `aildata_cohort_${params.redactionMode}_${new Date().toISOString().split('T')[0]}.${ext}`;
+  const contentType =
+    res.headers.get('Content-Type') ||
+    (params.format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8');
+  const rowCount = Number(res.headers.get('X-Export-Row-Count') || 0);
+  const truncated = res.headers.get('X-Export-Truncated') === 'true';
+  return { content, filename, contentType, rowCount, truncated };
 }
 
 export async function runRetentionPurge(): Promise<any> {

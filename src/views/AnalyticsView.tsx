@@ -18,6 +18,7 @@ import {
   AnalyticsDrilldownSortOrder,
   AnalyticsTimeSeriesResult,
   AnalyticsCompareResult,
+  AnalyticsOutreachResult,
   TimeSeriesGranularity,
   PivotDimension,
   DetaineeSummary,
@@ -26,6 +27,7 @@ import {
   queryAnalyticsDrilldown,
   queryAnalyticsTimeSeries,
   queryAnalyticsCompare,
+  queryAnalyticsOutreach,
   getDetaineeDetail
 } from '../services/dataService';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
@@ -33,12 +35,14 @@ import { DatePickerInput } from '../components/DatePicker';
 import { LineChart } from '../components/Charts';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DestinationCleanupModal } from '../components/DestinationCleanupModal';
+import { AnalyticsOutreachSection } from '../components/AnalyticsOutreachSection';
+import { AnalyticsExportModal } from '../components/AnalyticsExportModal';
 
 interface AnalyticsViewProps {
   onDataChanged?: () => void;
 }
 
-type ModuleTab = 'all' | 'pivot' | 'los' | 'flows' | 'legal' | 'timeseries';
+type ModuleTab = 'all' | 'pivot' | 'los' | 'flows' | 'legal' | 'timeseries' | 'outreach';
 
 const DRILLDOWN_COLUMNS: {
   key: AnalyticsDrilldownSortBy;
@@ -213,6 +217,18 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
   const [cleanupModalVisible, setCleanupModalVisible] = useState<boolean>(false);
   const [cleanupInitialTab, setCleanupInitialTab] = useState<'unmapped' | 'origins' | 'facilities'>('unmapped');
 
+  // Module 6: Outreach Analytics State
+  const [outreach, setOutreach] = useState<AnalyticsOutreachResult | null>(null);
+  const [outreachLoading, setOutreachLoading] = useState<boolean>(false);
+
+  // Module 7: Controlled Export Modal State
+  const [exportModalVisible, setExportModalVisible] = useState<boolean>(false);
+  const [exportForDrilldown, setExportForDrilldown] = useState<boolean>(false);
+
+  // Card D & Card E UI toggles
+  const [showDataQualityCard, setShowDataQualityCard] = useState<boolean>(false);
+  const [facilityFlowSort, setFacilityFlowSort] = useState<'transfers' | 'capacity'>('transfers');
+
   const refreshOptions = () => {
     getAnalyticsOptions()
       .then(setOptions)
@@ -280,6 +296,23 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
 
   useEffect(() => {
     loadComparison();
+  }, [filter]);
+
+  // Load Module 6 Outreach & Support Analytics whenever filters change
+  const loadOutreach = async () => {
+    try {
+      setOutreachLoading(true);
+      const data = await queryAnalyticsOutreach(filter);
+      setOutreach(data);
+    } catch {
+      // Non-blocking
+    } finally {
+      setOutreachLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadOutreach();
   }, [filter]);
 
   const activeFilterCount = useMemo(() => {
@@ -452,6 +485,27 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
   const showFlows = activeModule === 'all' || activeModule === 'flows';
   const showLegal = activeModule === 'all' || activeModule === 'legal';
   const showTimeSeries = activeModule === 'all' || activeModule === 'timeseries';
+  const showOutreach = activeModule === 'all' || activeModule === 'outreach';
+
+  const sortedTopOrigins = useMemo(() => {
+    const list = summary?.facilityFlows.topOrigins || [];
+    if (facilityFlowSort === 'capacity') {
+      return [...list].sort(
+        (a, b) => (b.maxCapacity ?? -1) - (a.maxCapacity ?? -1) || b.count - a.count
+      );
+    }
+    return list;
+  }, [summary, facilityFlowSort]);
+
+  const sortedTopDestinations = useMemo(() => {
+    const list = summary?.facilityFlows.topDestinations || [];
+    if (facilityFlowSort === 'capacity') {
+      return [...list].sort(
+        (a, b) => (b.maxCapacity ?? -1) - (a.maxCapacity ?? -1) || b.count - a.count
+      );
+    }
+    return list;
+  }, [summary, facilityFlowSort]);
 
   const censusChartPoints = useMemo(() => {
     if (!timeSeries?.series) return [];
@@ -483,13 +537,31 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
     <ScrollView contentContainerStyle={styles.container}>
       {/* Title Row */}
       <View style={styles.headerRow}>
-        <View>
+        <View style={{ flex: 1, minWidth: 240 }}>
           <Text style={styles.title}>🔬 Advanced Analytics Workbench</Text>
           <Text style={styles.subtitle}>
-            Filter and slice detention records by cross-tabulations, stay durations, transfer flows, and legal outcomes. Click any metric to drill down.
+            Filter and slice detention records by cross-tabulations, stay durations, transfer flows, legal outcomes, and outreach trends. Click any metric to drill down.
           </Text>
         </View>
-        {loading && <ActivityIndicator size="small" color={theme.primaryText} />}
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          {loading && <ActivityIndicator size="small" color={theme.primaryText} />}
+          <TouchableOpacity
+            style={{
+              backgroundColor: theme.primary,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              borderRadius: 8,
+            }}
+            onPress={() => {
+              setExportForDrilldown(false);
+              setExportModalVisible(true);
+            }}
+          >
+            <Text style={{ color: theme.textOnPrimary, fontSize: 12, fontWeight: '700' }}>
+              ⬇️ Export
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Global Cohort Filter Bar */}
@@ -712,6 +784,94 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
         </View>
       )}
 
+      {/* Card D: Collapsible Data Completeness & Analyst QA Scorecard */}
+      {summary?.dataQuality && (
+        <View
+          style={{
+            backgroundColor: theme.surface,
+            borderColor: theme.border,
+            borderWidth: 1,
+            borderRadius: 10,
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            marginBottom: 14,
+          }}
+        >
+          <TouchableOpacity
+            style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}
+            onPress={() => setShowDataQualityCard(prev => !prev)}
+            activeOpacity={0.75}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <Text style={{ fontSize: 13, fontWeight: '700', color: theme.textPrimary }}>
+                📋 Data Completeness &amp; QA Scorecard
+              </Text>
+              <Text style={{ fontSize: 11, color: theme.textMuted }}>
+                Missing A#: {summary.dataQuality.activeMissingIceCount.toLocaleString()} • Missing Country: {summary.dataQuality.activeMissingCountryCount.toLocaleString()} • Departed w/o Exit: {summary.dataQuality.departedMissingExitCount.toLocaleString()} • Facilities w/o Max Cap: {summary.dataQuality.facilitiesMissingCapacityCount.toLocaleString()}/{summary.dataQuality.canonicalFacilitiesTotal.toLocaleString()}
+              </Text>
+            </View>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: theme.primaryText }}>
+              {showDataQualityCard ? '▲ Hide' : '▼ Inspect'}
+            </Text>
+          </TouchableOpacity>
+
+          {showDataQualityCard && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
+              <TouchableOpacity
+                style={[styles.kpiCard, { minWidth: 180 }]}
+                disabled={summary.dataQuality.activeMissingIceCount === 0}
+                onPress={() => openDrilldown('Active Stays Missing ICE A#', { missingIceNumber: true })}
+              >
+                <Text style={styles.kpiLabel}>Active Missing A#</Text>
+                <Text style={[styles.kpiValue, { fontSize: 20, color: summary.dataQuality.activeMissingIceCount > 0 ? theme.warningText : theme.successText }]}>
+                  {summary.dataQuality.activeMissingIceCount.toLocaleString()}
+                </Text>
+                <Text style={styles.kpiSub}>In-custody stays with blank ICE Case #</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.kpiCard, { minWidth: 180 }]}
+                disabled={summary.dataQuality.activeMissingCountryCount === 0}
+                onPress={() => openDrilldown('Active Stays Missing Country', { missingCountry: true })}
+              >
+                <Text style={styles.kpiLabel}>Active Missing Country</Text>
+                <Text style={[styles.kpiValue, { fontSize: 20, color: summary.dataQuality.activeMissingCountryCount > 0 ? theme.warningText : theme.successText }]}>
+                  {summary.dataQuality.activeMissingCountryCount.toLocaleString()}
+                </Text>
+                <Text style={styles.kpiSub}>In-custody stays with blank Country</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.kpiCard, { minWidth: 180 }]}
+                disabled={summary.dataQuality.departedMissingExitCount === 0}
+                onPress={() => openDrilldown('Departed Stays Missing Exit Attribution', { missingExitAttribution: true })}
+              >
+                <Text style={styles.kpiLabel}>Departed w/o Exit Info</Text>
+                <Text style={[styles.kpiValue, { fontSize: 20, color: summary.dataQuality.departedMissingExitCount > 0 ? theme.warningText : theme.successText }]}>
+                  {summary.dataQuality.departedMissingExitCount.toLocaleString()}
+                </Text>
+                <Text style={styles.kpiSub}>No Sent To, Exit Outcome, or Sent To Note</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.kpiCard, { minWidth: 180 }]}
+                onPress={() => {
+                  setCleanupInitialTab('facilities');
+                  setCleanupModalVisible(true);
+                }}
+              >
+                <Text style={styles.kpiLabel}>Facilities Missing Max Cap</Text>
+                <Text style={[styles.kpiValue, { fontSize: 20, color: theme.primaryText }]}>
+                  {summary.dataQuality.facilitiesMissingCapacityCount.toLocaleString()}
+                  <Text style={{ fontSize: 13, color: theme.textMuted }}> / {summary.dataQuality.canonicalFacilitiesTotal.toLocaleString()}</Text>
+                </Text>
+                <Text style={styles.kpiSub}>Click to set public capacities in Canonical Facilities</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      )}
+
       {/* Module Focus Tabs */}
       <View style={styles.moduleTabRow}>
         {([
@@ -720,7 +880,8 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
           { key: 'los', label: '2. Length of Stay' },
           { key: 'flows', label: '3. Flows & Outcomes' },
           { key: 'legal', label: '4. Legal & Charges' },
-          { key: 'timeseries', label: '5. Historical Census' }
+          { key: 'timeseries', label: '5. Historical Census' },
+          { key: 'outreach', label: '6. Outreach & Support' }
         ] as const).map(tab => (
           <TouchableOpacity
             key={tab.key}
@@ -1161,14 +1322,41 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 )}
               </View>
 
+              {/* Card E: Facility Capacity Coverage & Sort Toggle */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                <Text style={styles.listRowSub}>
+                  {summary.facilityFlows.capacityCoverage
+                    ? `Public Max Capacity recorded for ${summary.facilityFlows.capacityCoverage.originsWithCapacity}/${summary.facilityFlows.capacityCoverage.originsTotal} origin & ${summary.facilityFlows.capacityCoverage.destinationsWithCapacity}/${summary.facilityFlows.capacityCoverage.destinationsTotal} destination facilities in cohort.`
+                    : 'Canonical facility flows'}
+                </Text>
+                <View style={styles.segmentedControl}>
+                  <TouchableOpacity
+                    style={[styles.segBtn, facilityFlowSort === 'transfers' && styles.segBtnActive]}
+                    onPress={() => setFacilityFlowSort('transfers')}
+                  >
+                    <Text style={[styles.segBtnText, facilityFlowSort === 'transfers' && styles.segBtnTextActive]}>
+                      By Transfers
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.segBtn, facilityFlowSort === 'capacity' && styles.segBtnActive]}
+                    onPress={() => setFacilityFlowSort('capacity')}
+                  >
+                    <Text style={[styles.segBtnText, facilityFlowSort === 'capacity' && styles.segBtnTextActive]}>
+                      By Max Capacity
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
               <View style={styles.threeColGrid}>
                 {/* Origin Facilities */}
                 <View style={styles.subCard}>
                   <Text style={styles.subCardTitle}>⬅️ Top Origin Facilities (Came From)</Text>
-                  {summary.facilityFlows.topOrigins.length === 0 ? (
+                  {sortedTopOrigins.length === 0 ? (
                     <Text style={styles.emptyText}>No origin facilities recorded for the current filters.</Text>
                   ) : (
-                    summary.facilityFlows.topOrigins.map(item => (
+                    sortedTopOrigins.map(item => (
                       <View key={item.facility} style={styles.listRow}>
                         <View style={{ flex: 1, paddingRight: 8 }}>
                           <TouchableOpacity
@@ -1222,10 +1410,10 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 {/* Destination Facilities */}
                 <View style={styles.subCard}>
                   <Text style={styles.subCardTitle}>➡️ Top Destination Facilities (Sent To)</Text>
-                  {summary.facilityFlows.topDestinations.length === 0 ? (
+                  {sortedTopDestinations.length === 0 ? (
                     <Text style={styles.emptyText}>No destination facilities recorded for the current filters.</Text>
                   ) : (
-                    summary.facilityFlows.topDestinations.map(item => (
+                    sortedTopDestinations.map(item => (
                       <View key={item.facility} style={styles.listRow}>
                         <View style={{ flex: 1, paddingRight: 8 }}>
                           <TouchableOpacity
@@ -1429,6 +1617,112 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                 </View>
               </View>
 
+              {/* Card B: Active Post-Decision Bottleneck Watchlist */}
+              {summary.legalAndCharges.postDecisionBottleneck && (
+                <View style={[styles.subCard, { marginTop: 14 }]}>
+                  <View style={[styles.sectionHeader, { marginBottom: 8 }]}>
+                    <View style={{ flex: 1, minWidth: 220 }}>
+                      <Text style={styles.subCardTitle}>⏱️ Post-Decision Bottleneck Watchlist (In Custody)</Text>
+                      <Text style={styles.listRowSub}>
+                        Currently in-custody detainees already past a judge decision date (Module 2 covers departed stays only). Click any bucket to inspect.
+                      </Text>
+                    </View>
+                    {summary.legalAndCharges.postDecisionBottleneck.over30DaysCount > 0 && (
+                      <TouchableOpacity
+                        style={{
+                          backgroundColor: theme.dangerBg,
+                          borderColor: theme.dangerBorder,
+                          borderWidth: 1,
+                          borderRadius: 8,
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                        }}
+                        onPress={() =>
+                          openDrilldown('In Custody > 30 Days Past Decision Date', { postDecisionWaitBucket: '31d+' })
+                        }
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: theme.dangerText }}>
+                          ⚠️ {summary.legalAndCharges.postDecisionBottleneck.over30DaysCount.toLocaleString()} Waiting &gt; 30d ({summary.legalAndCharges.postDecisionBottleneck.over60DaysCount.toLocaleString()} &gt; 60d)
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  {summary.legalAndCharges.postDecisionBottleneck.totalWaiting === 0 ? (
+                    <Text style={styles.emptyText}>
+                      No currently in-custody detainees with a recorded past decision date in the current filters.
+                    </Text>
+                  ) : (
+                    <View style={styles.twoColGrid}>
+                      <View style={{ flex: 1, minWidth: 240, gap: 8 }}>
+                        {summary.legalAndCharges.postDecisionBottleneck.buckets.map(b => {
+                          const barColor =
+                            b.label === '60d+'
+                              ? '#dc2626'
+                              : b.label === '31–60d'
+                                ? '#d97706'
+                                : b.label === '15–30d'
+                                  ? theme.chartPalette[1]
+                                  : theme.chartPalette[0];
+                          return (
+                            <TouchableOpacity
+                              key={b.label}
+                              disabled={b.count === 0}
+                              onPress={() =>
+                                openDrilldown(`Post-Decision Wait (Active): ${b.label}`, { postDecisionWaitBucket: b.label })
+                              }
+                              style={{ gap: 4 }}
+                            >
+                              <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                                <Text style={styles.listRowTitle}>{b.label}</Text>
+                                <Text style={styles.listRowSub}>
+                                  {b.count.toLocaleString()} ({b.percentage}%)
+                                </Text>
+                              </View>
+                              <View style={{ height: 8, backgroundColor: theme.surfaceSubtle, borderRadius: 4, overflow: 'hidden' }}>
+                                <View
+                                  style={{
+                                    width: `${Math.max(b.percentage, b.count > 0 ? 2 : 0)}%` as any,
+                                    height: 8,
+                                    backgroundColor: barColor,
+                                    borderRadius: 4,
+                                  }}
+                                />
+                              </View>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      <View style={{ flex: 1, minWidth: 240, gap: 6 }}>
+                        <Text style={[styles.listRowSub, { fontWeight: '700', marginBottom: 2 }]}>
+                          By Judge Order Outcome
+                        </Text>
+                        {summary.legalAndCharges.postDecisionBottleneck.byJudgeOrder.map(j => (
+                          <TouchableOpacity
+                            key={j.outcome}
+                            style={styles.listRow}
+                            onPress={() =>
+                              openDrilldown(`Post-Decision Waiting (${j.outcome})`, {
+                                judgeOrdered: j.outcome,
+                                postDecisionWaitBucket: j.over30Days > 0 ? '31d+' : undefined,
+                              })
+                            }
+                          >
+                            <View style={{ flex: 1, paddingRight: 8 }}>
+                              <Text style={styles.listRowTitle}>{j.outcome}</Text>
+                              <Text style={styles.listRowSub}>
+                                Avg waiting: {j.avgWaitDays}d{j.over30Days > 0 ? ` • ${j.over30Days} over 30d` : ''}
+                              </Text>
+                            </View>
+                            <Text style={styles.listRowBadge}>{j.count.toLocaleString()}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </View>
+                  )}
+                </View>
+              )}
+
               {/* Top 12 Recorded Charges */}
               <View style={[styles.subCard, { marginTop: 14 }]}>
                 <Text style={styles.subCardTitle}>📋 Top Recorded Charges (Click to Drill Down)</Text>
@@ -1581,11 +1875,46 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   <View style={[styles.subCard, styles.subCardStacked, { marginBottom: 14 }]}>
                     <View style={styles.sectionHeader}>
                       <Text style={styles.subCardTitle}>📈 Active Custody Census Over Time</Text>
-                      {timeSeries.sourceBreakdown.rollupBuckets > 0 && (
-                        <Text style={styles.rollupNotice}>
-                          Includes {timeSeries.sourceBreakdown.rollupBuckets} historical rollup snapshot bucket(s)
-                        </Text>
-                      )}
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                        {timeSeries.summary.homeFacilityCapacity && (
+                          <View
+                            style={{
+                              backgroundColor:
+                                timeSeries.summary.homeFacilityCapacity.peakUtilizationPct >= 90
+                                  ? theme.dangerBg
+                                  : theme.accentTint,
+                              borderColor:
+                                timeSeries.summary.homeFacilityCapacity.peakUtilizationPct >= 90
+                                  ? theme.dangerBorder
+                                  : theme.accentBorder,
+                              borderWidth: 1,
+                              borderRadius: 8,
+                              paddingHorizontal: 9,
+                              paddingVertical: 4,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '700',
+                                color:
+                                  timeSeries.summary.homeFacilityCapacity.peakUtilizationPct >= 90
+                                    ? theme.dangerText
+                                    : theme.primaryText,
+                              }}
+                            >
+                              🏢 {timeSeries.summary.homeFacilityCapacity.facilityName} Cap:{' '}
+                              {timeSeries.summary.homeFacilityCapacity.maxCapacity.toLocaleString()} (Peak{' '}
+                              {timeSeries.summary.homeFacilityCapacity.peakUtilizationPct}%)
+                            </Text>
+                          </View>
+                        )}
+                        {timeSeries.sourceBreakdown.rollupBuckets > 0 && (
+                          <Text style={styles.rollupNotice}>
+                            Includes {timeSeries.sourceBreakdown.rollupBuckets} historical rollup snapshot bucket(s)
+                          </Text>
+                        )}
+                      </View>
                     </View>
                     <LineChart data={censusChartPoints} strokeColor="#dc2626" height={200} valueSuffix="" />
                   </View>
@@ -1685,6 +2014,91 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                         </View>
                       ))}
                     </ScrollView>
+                  </View>
+
+                  {/* Card C: Exit Outcomes Over Time (Stacked Trend by Period) */}
+                  <View style={[styles.subCard, styles.subCardStacked, { marginBottom: 14 }]}>
+                    <View style={styles.sectionHeader}>
+                      <View>
+                        <Text style={styles.subCardTitle}>🏷️ Exit Outcomes Over Time (by {tsGranularity})</Text>
+                        <Text style={styles.listRowSub}>
+                          Departure breakdown per period. Click any period row to inspect departures.
+                        </Text>
+                      </View>
+                      <View style={styles.splitLegendRow}>
+                        {[
+                          { label: 'Transferred', color: theme.chartPalette[0] },
+                          { label: 'Released / Bond', color: '#16a34a' },
+                          { label: 'Removed / Deported', color: '#dc2626' },
+                          { label: 'Voluntary Departure', color: '#d97706' },
+                          { label: 'Other', color: theme.chartPalette[2] },
+                          { label: 'Unattributed', color: theme.borderMuted },
+                        ].map(item => (
+                          <View key={item.label} style={styles.legendDotRow}>
+                            <View style={[styles.legendDot, { backgroundColor: item.color }]} />
+                            <Text style={styles.legendLabel}>{item.label}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    </View>
+
+                    {timeSeries.summary.totalDepartures === 0 ? (
+                      <Text style={styles.emptyText}>No departures recorded in the selected time range.</Text>
+                    ) : (
+                      <ScrollView style={{ maxHeight: 240 }} nestedScrollEnabled>
+                        {[...timeSeries.series]
+                          .reverse()
+                          .filter(pt => pt.departures > 0)
+                          .map(pt => {
+                            const eo = pt.exitOutcomes || {};
+                            const segments = [
+                              { key: 'Transferred', val: eo['Transferred'] || 0, color: theme.chartPalette[0] },
+                              { key: 'Released / Bond', val: eo['Released / Bond'] || 0, color: '#16a34a' },
+                              { key: 'Removed / Deported', val: eo['Removed / Deported'] || 0, color: '#dc2626' },
+                              { key: 'Voluntary Departure', val: eo['Voluntary Departure'] || 0, color: '#d97706' },
+                              { key: 'Other', val: eo['Other'] || 0, color: theme.chartPalette[2] },
+                              { key: 'Unattributed', val: eo['Unattributed'] || 0, color: theme.borderMuted },
+                            ].filter(seg => seg.val > 0);
+                            const barWidthPct = Math.max(4, (pt.departures / maxFlowBar) * 100);
+                            return (
+                              <TouchableOpacity
+                                key={`eo_${pt.bucketKey}`}
+                                style={styles.miniTableRow}
+                                onPress={() =>
+                                  openDrilldown(
+                                    `Departures in ${pt.label} (${pt.bucketStart} → ${pt.bucketEnd})`,
+                                    { departRangeStart: pt.bucketStart, departRangeEnd: pt.bucketEnd },
+                                    1,
+                                    historicalAllFilter
+                                  )
+                                }
+                              >
+                                <Text style={[styles.tsColPeriod, styles.miniRowBold]}>{pt.label}</Text>
+                                <View style={{ flex: 1, paddingHorizontal: 8 }}>
+                                  <View
+                                    style={{
+                                      flexDirection: 'row',
+                                      width: `${barWidthPct}%` as any,
+                                      height: 12,
+                                      borderRadius: 4,
+                                      overflow: 'hidden',
+                                      backgroundColor: theme.surfaceSubtle,
+                                    }}
+                                  >
+                                    {segments.map(seg => (
+                                      <View key={seg.key} style={{ flex: seg.val, backgroundColor: seg.color }} />
+                                    ))}
+                                  </View>
+                                  <Text style={[styles.listRowSub, { marginTop: 2 }]} numberOfLines={1}>
+                                    {segments.map(s => `${s.key}: ${s.val}`).join(' • ')}
+                                  </Text>
+                                </View>
+                                <Text style={[styles.tsColNum, styles.miniRowBold]}>{pt.departures.toLocaleString()}</Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                      </ScrollView>
+                    )}
                   </View>
                 </>
               )}
@@ -1817,6 +2231,17 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
               </View>
             </View>
           )}
+
+          {/* ============================================================== */}
+          {/* MODULE 6: OUTREACH, PENPAL GROUPS & SUPPORT ANALYTICS          */}
+          {/* ============================================================== */}
+          {showOutreach && (
+            <AnalyticsOutreachSection
+              outreach={outreach}
+              loading={outreachLoading}
+              onOpenDrilldown={(title, slice) => openDrilldown(title, slice)}
+            />
+          )}
         </>
       )}
 
@@ -1836,9 +2261,20 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   {drilldownTotal.toLocaleString()} matching stay{drilldownTotal === 1 ? '' : 's'} (as of {summary?.asOfDate || 'today'}) — click a row to inspect full profile
                 </Text>
               </View>
-              <TouchableOpacity style={styles.closeBtn} onPress={() => setDrilldownSlice(null)}>
-                <Text style={styles.closeBtnText}>✕ Close</Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <TouchableOpacity
+                  style={[styles.closeBtn, { backgroundColor: theme.primary }]}
+                  onPress={() => {
+                    setExportForDrilldown(true);
+                    setExportModalVisible(true);
+                  }}
+                >
+                  <Text style={styles.closeBtnText}>⬇️ Export</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.closeBtn} onPress={() => setDrilldownSlice(null)}>
+                  <Text style={styles.closeBtnText}>✕ Close</Text>
+                </TouchableOpacity>
+              </View>
             </View>
 
             {drilldownLoading ? (
@@ -1972,6 +2408,8 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
         detainee={selectedDetainee}
         onDetaineeUpdated={() => {
           loadSummary();
+          loadOutreach();
+          loadTimeSeries();
           if (drilldownSlice) {
             openDrilldown(
               drilldownTitle,
@@ -1993,8 +2431,21 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
         onChanged={async () => {
           refreshOptions();
           await loadSummary();
+          await loadTimeSeries();
           onDataChanged?.();
         }}
+      />
+
+      <AnalyticsExportModal
+        visible={exportModalVisible}
+        onClose={() => setExportModalVisible(false)}
+        filter={exportForDrilldown && drilldownFilterOverride ? drilldownFilterOverride : filter}
+        rowDim={rowDim}
+        colDim={colDim}
+        activeSlice={exportForDrilldown ? drilldownSlice : null}
+        activeSliceTitle={exportForDrilldown ? drilldownTitle : undefined}
+        sortBy={drilldownSortBy}
+        sortOrder={drilldownSortOrder}
       />
     </ScrollView>
   );
