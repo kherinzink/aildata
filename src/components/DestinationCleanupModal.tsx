@@ -16,7 +16,9 @@ import {
   getUnmappedDestinations,
   mergeFacilities,
   reapplyUnmappedDestinations,
+  removeFacilityAlias,
   resolveUnmappedDestination,
+  unmapFacility,
   UnmappedDestinationItem,
 } from '../services/dataService';
 import { useTheme } from '../theme/ThemeContext';
@@ -33,6 +35,8 @@ type FacilityChoiceMode = 'none' | 'existing' | 'new';
 type ActiveFacilityAction =
   | { type: 'merge'; facility: CanonicalFacilitySummary }
   | { type: 'convert'; facility: CanonicalFacilitySummary }
+  | { type: 'unmap'; facility: CanonicalFacilitySummary }
+  | { type: 'remove_alias'; facility: CanonicalFacilitySummary; alias: string }
   | null;
 
 interface SuggestedFacilityMatch {
@@ -223,7 +227,11 @@ export function DestinationCleanupModal({
   const [tab, setTab] = useState<'unmapped' | 'facilities'>(initialTab);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{
+    type: 'success' | 'error';
+    text: string;
+    jumpToUnmappedSearch?: string;
+  } | null>(null);
 
   const [unmapped, setUnmapped] = useState<UnmappedDestinationItem[]>([]);
   const [totalDistinctUnmapped, setTotalDistinctUnmapped] = useState(0);
@@ -316,6 +324,13 @@ export function DestinationCleanupModal({
         btnGhostText: { color: theme.textSecondary, fontSize: 12, fontWeight: '600' },
         btnWarn: { backgroundColor: theme.warningBg, borderColor: theme.warningBorder, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
         btnWarnText: { color: theme.warningText, fontSize: 12, fontWeight: '700' },
+        btnDanger: { backgroundColor: theme.dangerBg, borderColor: theme.dangerBorder, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+        btnDangerText: { color: theme.dangerText, fontSize: 12, fontWeight: '700' },
+        dangerBox: { backgroundColor: theme.dangerBg, borderColor: theme.dangerBorder, borderWidth: 1, borderRadius: 10, padding: 12, gap: 8 },
+        dangerTitle: { fontSize: 13, fontWeight: '700', color: theme.dangerText },
+        dangerText: { fontSize: 12, color: theme.dangerText },
+        aliasChip: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface },
+        aliasChipText: { fontSize: 11, fontWeight: '600', color: theme.textSecondary },
         btnSuggest: { backgroundColor: theme.accentTint, borderColor: theme.accentBorder, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
         btnSuggestText: { color: theme.primaryText, fontSize: 12, fontWeight: '700' },
         actionBox: { backgroundColor: theme.surface, borderColor: theme.accentBorder, borderWidth: 1, borderRadius: 10, padding: 12, gap: 10 },
@@ -583,7 +598,7 @@ export function DestinationCleanupModal({
           msg += ` Also auto-matched ${res.autoMatchedDistinct} unmapped entry(ies) (${res.autoMatchedStays} stay(s))!`;
         }
         setBanner({ type: 'success', text: msg });
-      } else {
+      } else if (activeFacAction.type === 'convert') {
         const res = await convertFacilityToOutcome(
           activeFacAction.facility.id,
           convertOutcome,
@@ -592,6 +607,31 @@ export function DestinationCleanupModal({
         setBanner({
           type: 'success',
           text: `Converted "${res.facilityName}" to ${res.exitOutcome}${res.savedNote ? ` + note "${res.savedNote}"` : ''} across ${res.updatedStays} stay(s)${res.deletedFacilityRow ? ' and removed it from facilities' : ' (kept in facilities because Came From still references it)'}.`,
+        });
+      } else if (activeFacAction.type === 'unmap') {
+        const res = await unmapFacility(activeFacAction.facility.id);
+        const details: string[] = [];
+        if (res.unmappedSentToStays > 0) {
+          details.push(`${res.unmappedSentToStays} Sent To stay(s) returned to Unmapped Destinations`);
+        }
+        if (res.removedAliases > 0) {
+          details.push(`${res.removedAliases} alias(es) removed`);
+        }
+        details.push(
+          res.deletedFacilityRow
+            ? 'removed from Canonical Facilities'
+            : `kept in Canonical Facilities because ${res.keptForCameFromCount} Came From stay(s) still reference it`
+        );
+        setBanner({
+          type: 'success',
+          text: `Unmapped "${res.facilityName}": ${details.join(' • ')}.`,
+          jumpToUnmappedSearch: res.unmappedSentToStays > 0 ? res.facilityName : undefined,
+        });
+      } else if (activeFacAction.type === 'remove_alias') {
+        const res = await removeFacilityAlias(activeFacAction.facility.id, activeFacAction.alias);
+        setBanner({
+          type: 'success',
+          text: `Removed saved alias "${res.alias}" from "${res.facilityName}". Existing stays were not changed; future imports will no longer auto-map "${res.alias}" here.`,
         });
       }
       setActiveFacAction(null);
@@ -662,6 +702,21 @@ export function DestinationCleanupModal({
             {banner && (
               <View style={banner.type === 'error' ? s.bannerErr : s.bannerOk}>
                 <Text style={banner.type === 'error' ? s.bannerErrText : s.bannerOkText}>{banner.text}</Text>
+                {banner.jumpToUnmappedSearch && (
+                  <TouchableOpacity
+                    style={{ marginTop: 6, alignSelf: 'flex-start' }}
+                    onPress={() => {
+                      const q = banner.jumpToUnmappedSearch || '';
+                      setTab('unmapped');
+                      setSearch(q);
+                      setBanner(null);
+                    }}
+                  >
+                    <Text style={[s.bannerOkText, { textDecorationLine: 'underline' }]}>
+                      Go to Unmapped Destinations →
+                    </Text>
+                  </TouchableOpacity>
+                )}
               </View>
             )}
 
@@ -969,7 +1024,18 @@ export function DestinationCleanupModal({
                       </Text>
                     </View>
                     {f.aliases.length > 0 && (
-                      <Text style={s.itemMeta}>Saved aliases: {f.aliases.join(', ')}</Text>
+                      <View style={s.row}>
+                        <Text style={s.itemMeta}>Saved aliases:</Text>
+                        {f.aliases.map(alias => (
+                          <TouchableOpacity
+                            key={alias}
+                            style={s.aliasChip}
+                            onPress={() => setActiveFacAction({ type: 'remove_alias', facility: f, alias })}
+                          >
+                            <Text style={s.aliasChipText}>{alias} ✕</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
                     )}
                     <View style={s.row}>
                       <TouchableOpacity
@@ -998,11 +1064,80 @@ export function DestinationCleanupModal({
                           <Text style={s.btnWarnText}>🏷️ Convert to Outcome + Note</Text>
                         </TouchableOpacity>
                       )}
+                      {(f.sentToCount > 0 || f.cameFromCount === 0) && (
+                        <TouchableOpacity
+                          style={s.btnDanger}
+                          onPress={() => setActiveFacAction({ type: 'unmap', facility: f })}
+                        >
+                          <Text style={s.btnDangerText}>↩️ Unmap</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
 
                     {isOpen && activeFacAction && (
-                      <View style={s.actionBox}>
-                        {activeFacAction.type === 'merge' ? (
+                      <View style={activeFacAction.type === 'unmap' || activeFacAction.type === 'remove_alias' ? s.dangerBox : s.actionBox}>
+                        {activeFacAction.type === 'unmap' ? (
+                          <>
+                            <Text style={s.dangerTitle}>⚠️ Confirm Unmapping "{f.name}"</Text>
+                            <Text style={s.dangerText}>
+                              Review the ramifications before confirming:
+                            </Text>
+                            {f.sentToCount > 0 ? (
+                              <Text style={s.dangerText}>
+                                • {f.sentToCount} Sent To stay(s) will be unlinked (Sent To Facility & Exit Outcome cleared) and returned to Unmapped Destinations with "{f.name}" preserved in Destination Note (combined with any existing note).
+                              </Text>
+                            ) : (
+                              <Text style={s.dangerText}>
+                                • 0 Sent To stays currently reference this facility.
+                              </Text>
+                            )}
+                            {f.cameFromCount === 0 ? (
+                              <>
+                                {f.aliases.length > 0 && (
+                                  <Text style={s.dangerText}>
+                                    • {f.aliases.length} saved alias(es) ({f.aliases.join(', ')}) will be deleted, so future imports will no longer auto-map them here.
+                                  </Text>
+                                )}
+                                <Text style={s.dangerText}>
+                                  • "{f.name}" will be removed from the Canonical Facilities list (0 Came From stays reference it).
+                                </Text>
+                              </>
+                            ) : (
+                              <Text style={s.dangerText}>
+                                • {f.cameFromCount} Came From stay(s) still reference "{f.name}", so the canonical row{f.aliases.length > 0 ? ' and its saved aliases' : ''} will be kept to protect Came From history. To retire or rename "{f.name}" across both Came From and Sent To, use Merge instead (or click individual alias ✕ chips).
+                              </Text>
+                            )}
+                            <View style={s.row}>
+                              <TouchableOpacity style={s.btnDanger} disabled={busy} onPress={handleFacilityAction}>
+                                <Text style={s.btnDangerText}>
+                                  {busy ? 'Unmapping...' : '⚠️ Yes, Confirm Unmap'}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity style={s.btnGhost} disabled={busy} onPress={() => setActiveFacAction(null)}>
+                                <Text style={s.btnGhostText}>Cancel</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </>
+                        ) : activeFacAction.type === 'remove_alias' ? (
+                          <>
+                            <Text style={s.dangerTitle}>
+                              ⚠️ Remove Saved Alias "{activeFacAction.alias}"?
+                            </Text>
+                            <Text style={s.dangerText}>
+                              Future imports will no longer auto-map "{activeFacAction.alias}" to "{f.name}". Existing stays already linked to "{f.name}" are not modified.
+                            </Text>
+                            <View style={s.row}>
+                              <TouchableOpacity style={s.btnDanger} disabled={busy} onPress={handleFacilityAction}>
+                                <Text style={s.btnDangerText}>
+                                  {busy ? 'Removing...' : 'Confirm Remove Alias'}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity style={s.btnGhost} disabled={busy} onPress={() => setActiveFacAction(null)}>
+                                <Text style={s.btnGhostText}>Cancel</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </>
+                        ) : activeFacAction.type === 'merge' ? (
                           <>
                             <Text style={s.sectionLabel}>
                               Merge or split "{f.name}" into which canonical facility?
@@ -1124,14 +1259,16 @@ export function DestinationCleanupModal({
                           </>
                         )}
 
-                        <View style={s.row}>
-                          <TouchableOpacity style={s.btnPrimary} disabled={busy} onPress={handleFacilityAction}>
-                            <Text style={s.btnPrimaryText}>{busy ? 'Applying...' : 'Confirm'}</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity style={s.btnGhost} disabled={busy} onPress={() => setActiveFacAction(null)}>
-                            <Text style={s.btnGhostText}>Cancel</Text>
-                          </TouchableOpacity>
-                        </View>
+                        {activeFacAction.type !== 'unmap' && activeFacAction.type !== 'remove_alias' && (
+                          <View style={s.row}>
+                            <TouchableOpacity style={s.btnPrimary} disabled={busy} onPress={handleFacilityAction}>
+                              <Text style={s.btnPrimaryText}>{busy ? 'Applying...' : 'Confirm'}</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={s.btnGhost} disabled={busy} onPress={() => setActiveFacAction(null)}>
+                              <Text style={s.btnGhostText}>Cancel</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
                       </View>
                     )}
                   </View>

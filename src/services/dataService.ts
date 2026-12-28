@@ -1551,6 +1551,40 @@ export async function convertFacilityToOutcome(
   return data;
 }
 
+export async function unmapFacility(
+  facilityId: number
+): Promise<{
+  success: boolean;
+  facilityName: string;
+  unmappedSentToStays: number;
+  removedAliases: number;
+  deletedFacilityRow: boolean;
+  keptForCameFromCount: number;
+}> {
+  const res = await apiFetch(`${API_URL}/api/facilities/${encodeURIComponent(String(facilityId))}/unmap`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirm: true }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to unmap facility');
+  return data;
+}
+
+export async function removeFacilityAlias(
+  facilityId: number,
+  alias: string
+): Promise<{ success: boolean; facilityName: string; alias: string }> {
+  const res = await apiFetch(`${API_URL}/api/facilities/${encodeURIComponent(String(facilityId))}/aliases/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ alias }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to remove facility alias');
+  return data;
+}
+
 export async function getDashboardStats(asOfDate?: string): Promise<DashboardStats> {
   const qs = asOfDate && asOfDate.trim() ? `?asOf=${encodeURIComponent(asOfDate.trim())}` : '';
   const res = await apiFetch(`${API_URL}/api/stats${qs}`);

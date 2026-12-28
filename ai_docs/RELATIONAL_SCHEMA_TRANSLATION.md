@@ -11,7 +11,8 @@ The normalized database separates subjects, bookings, lookup tables (`facilities
 ```text
 [ detainees ] <---(1:N)---> [ detentions ] <---(1:N)---> [ charges ]
      |                        |   |   |
-     |                        |   |   +---(N:1)---> [ facilities ] (came_from, sent_to)
+     |                        |   |   +---(N:1)---> [ facilities ] <---(1:N)--- [ facility_aliases ]
+     |                        |   |                    (came_from, sent_to)
      |                        |   +-------(N:1)---> [ agencies ]   (delivering_agency)
      |                        +---(1:N)---> [ legal_proceedings ] ---(N:1)---> [ habeas ]
      +---(1:N)---> [ correspondence ] <---(0:N)--- [ correspondence_notes ]
@@ -43,7 +44,7 @@ The normalized database separates subjects, bookings, lookup tables (`facilities
 | **`Days in GCJ`** | *(Computed)* | `days_in_gcj` *(SQL)* | `INTEGER` | Computed dynamically in SQL (`Departure/AsOf − Book Date`); not stored. |
 | **`Days Prior Facility`** | `detentions` | `days_prior_facility` | `INTEGER` | Parsed as optional integer (`parseOptionalInt`). |
 | **`Came From`** | `detentions` → `facilities` | `came_from` (FK) | `INTEGER` | Strips `A#match w/...`, `FullMatch`, `PartMatch`, `"Unclear: ..."`, `#...`; resolved to `facilities.id`. |
-| **`Sent To (or note)`** | `detentions` → `facilities` | `sent_to` (FK), `exit_outcome`, `sent_to_note` | `INTEGER` / `TEXT` | Classified via `classifyDestinationText()` (`0026`): known facilities/aliases and standard US `"City, ST"` / `"City, State"` destinations → `sent_to` FK + `exit_outcome` (splitting leading/trailing notes into `sent_to_note` without splitting the state code into a note); standalone outcome keywords (`Released`, `Bond`, `Removed`, `VolDep`) → `exit_outcome` + `sent_to_note`; unrecognized strings safely quarantined in `sent_to_note` for composable Facility + Outcome + Note curation in `DestinationCleanupModal` (which auto-rescans remaining unmapped notes whenever a facility or alias is confirmed). |
+| **`Sent To (or note)`** | `detentions` → `facilities` | `sent_to` (FK), `exit_outcome`, `sent_to_note` | `INTEGER` / `TEXT` | Classified via `classifyDestinationText()` (`0026`): known facilities/aliases and standard US `"City, ST"` / `"City, State"` destinations → `sent_to` FK + `exit_outcome` (splitting leading/trailing notes into `sent_to_note` without splitting the state code into a note); standalone outcome keywords (`Released`, `Bond`, `Removed`, `VolDep`) → `exit_outcome` + `sent_to_note`; unrecognized strings safely quarantined in `sent_to_note` for composable Facility + Outcome + Note curation in `DestinationCleanupModal` (scoped auto-rescan on new facility/alias confirm, manual `🔄 Re-scan Unmapped` full sweep, and confirmed `↩️ Unmap` / `alias ✕` rollback). |
 | **`Delivering Agency`** | `detentions` → `agencies` | `delivering_agency` (FK) | `INTEGER` | Strips `#...` / placeholders; resolved to `agencies.id`. |
 | **`Duplicate Jacket # (came back?)`** | *(Ignored / Computed)* | `stay_count` *(SQL)* | `INTEGER` | Outputs `"return most recent"` / `"return later"` in Excel; ignored on import and replaced by SQL `stay_count`. |
 | **`Charges`** | `charges` | `charge_description` | `TEXT` | Split on `;` or newlines into individual child rows. |

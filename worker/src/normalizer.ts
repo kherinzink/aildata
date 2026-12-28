@@ -404,6 +404,8 @@ export interface DestinationAttribution {
   sent_to?: string;
   sent_to_id?: number;
   sent_to_note?: string;
+  /** Normalized facility/alias key from `knownFacilitiesByNorm` that produced this match (when matched against known facilities/aliases). */
+  matched_key?: string;
 }
 
 const US_STATE_CODES = new Set([
@@ -565,8 +567,10 @@ export function classifyDestinationText(
   rawSentTo: string | null | undefined,
   knownFacilitiesByNorm: Map<string, { id: number; name: string }>,
   explicitOutcome?: string | null,
-  explicitNote?: string | null
+  explicitNote?: string | null,
+  options?: { allowCityState?: boolean }
 ): DestinationAttribution {
+  const allowCityState = options?.allowCityState !== false;
   const normExplicitOutcome = normalizeExitOutcome(explicitOutcome);
   const normExplicitNote = normalizeSentToNote(explicitNote);
   const cleaned = normalizeFacilityName(rawSentTo);
@@ -599,6 +603,7 @@ export function classifyDestinationText(
       sent_to: exactHit.name,
       sent_to_id: exactHit.id,
       sent_to_note: normExplicitNote,
+      matched_key: exactKey,
     };
   }
 
@@ -606,13 +611,15 @@ export function classifyDestinationText(
   const strippedTransfer = cleaned.replace(/^(?:transferred|transfer|sent|moved)\s+to\s+/i, '').trim();
   const hadTransferPrefix = strippedTransfer.length > 0 && strippedTransfer.length < cleaned.length;
   if (hadTransferPrefix) {
-    const afterPrefixHit = knownFacilitiesByNorm.get(normalizeFacilityAliasKey(strippedTransfer));
+    const afterPrefixKey = normalizeFacilityAliasKey(strippedTransfer);
+    const afterPrefixHit = knownFacilitiesByNorm.get(afterPrefixKey);
     if (afterPrefixHit) {
       return {
         exit_outcome: normExplicitOutcome || 'Transferred',
         sent_to: afterPrefixHit.name,
         sent_to_id: afterPrefixHit.id,
         sent_to_note: normExplicitNote,
+        matched_key: afterPrefixKey,
       };
     }
   }
@@ -633,7 +640,7 @@ export function classifyDestinationText(
   const candidateText = hadTransferPrefix ? strippedTransfer : cleaned;
   const normalizedCandidate = candidateText.replace(/\s+/g, ' ').trim();
   const candidateLower = normalizedCandidate.toLowerCase();
-  let bestPrefix: { aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
+  let bestPrefix: { aliasKey: string; aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
   for (const [aliasKey, hit] of knownFacilitiesByNorm.entries()) {
     if (!aliasKey || aliasKey.length < 2) continue;
     if (!candidateLower.startsWith(aliasKey)) continue;
@@ -648,7 +655,7 @@ export function classifyDestinationText(
         rem = rem.slice(0, -1).trim();
       }
       if (!bestPrefix || aliasKey.length > bestPrefix.aliasLen) {
-        bestPrefix = { aliasLen: aliasKey.length, hit, remainder: rem };
+        bestPrefix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: rem };
       }
     }
   }
@@ -658,12 +665,13 @@ export function classifyDestinationText(
       sent_to: bestPrefix.hit.name,
       sent_to_id: bestPrefix.hit.id,
       sent_to_note: combineNotes(bestPrefix.remainder),
+      matched_key: bestPrefix.aliasKey,
     };
   }
 
   // 3b. Compound "<note> <separator|transfer phrase|parens> <Known Facility>" (longest alias suffix wins)
   // Examples: "per family 4/12 - Chase", "confirmed (Clay)", "mom called, transferred to SteGen", "Bonded out from Clay"
-  let bestSuffix: { aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
+  let bestSuffix: { aliasKey: string; aliasLen: number; hit: { id: number; name: string }; remainder: string } | null = null;
   for (const [aliasKey, hit] of knownFacilitiesByNorm.entries()) {
     if (!aliasKey || aliasKey.length < 2) continue;
 
@@ -671,7 +679,7 @@ export function classifyDestinationText(
     if (candidateLower.endsWith(`(${aliasKey})`) && candidateLower.length > aliasKey.length + 2) {
       const before = normalizedCandidate.slice(0, normalizedCandidate.length - aliasKey.length - 2).replace(/[\s\-–—:,;/]+$/, '').trim();
       if (before && (!bestSuffix || aliasKey.length > bestSuffix.aliasLen)) {
-        bestSuffix = { aliasLen: aliasKey.length, hit, remainder: before };
+        bestSuffix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: before };
       }
       continue;
     }
@@ -683,7 +691,7 @@ export function classifyDestinationText(
     if (sepSuffixMatch) {
       const rem = sepSuffixMatch[1].replace(/[\s\-–—:,;/]+$/, '').trim();
       if (rem && (!bestSuffix || aliasKey.length > bestSuffix.aliasLen)) {
-        bestSuffix = { aliasLen: aliasKey.length, hit, remainder: rem };
+        bestSuffix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: rem };
       }
       continue;
     }
@@ -695,7 +703,7 @@ export function classifyDestinationText(
         const remOutcome = normalizeExitOutcome(rem);
         if (rem && remOutcome && remOutcome !== 'Transferred') {
           if (!bestSuffix || aliasKey.length > bestSuffix.aliasLen) {
-            bestSuffix = { aliasLen: aliasKey.length, hit, remainder: rem };
+            bestSuffix = { aliasKey, aliasLen: aliasKey.length, hit, remainder: rem };
           }
         }
       }
@@ -707,20 +715,34 @@ export function classifyDestinationText(
       sent_to: bestSuffix.hit.name,
       sent_to_id: bestSuffix.hit.id,
       sent_to_note: combineNotes(bestSuffix.remainder),
+      matched_key: bestSuffix.aliasKey,
     };
   }
 
   // 3c. Standard US "City, ST" (or "City, State") location — assume as a physical destination facility
-  // Also checks knownFacilitiesByNorm after normalizing "City, State" -> "City, ST" so aliases still apply!
+  // Always checks knownFacilitiesByNorm after normalizing "City, State" -> "City, ST" so saved aliases still apply
+  // even when `allowCityState` is false; only invents a brand-new "City, ST" facility when `allowCityState` is true.
   const cityState = parseCityStateDestination(normalizedCandidate);
   if (cityState) {
-    const normalizedHit = knownFacilitiesByNorm.get(normalizeFacilityAliasKey(cityState.facility));
-    return {
-      exit_outcome: resolveOutcomeWithFacility(cityState.remainder),
-      sent_to: normalizedHit ? normalizedHit.name : cityState.facility,
-      sent_to_id: normalizedHit ? normalizedHit.id : undefined,
-      sent_to_note: combineNotes(cityState.remainder),
-    };
+    const cityStateKey = normalizeFacilityAliasKey(cityState.facility);
+    const normalizedHit = knownFacilitiesByNorm.get(cityStateKey);
+    if (normalizedHit) {
+      return {
+        exit_outcome: resolveOutcomeWithFacility(cityState.remainder),
+        sent_to: normalizedHit.name,
+        sent_to_id: normalizedHit.id,
+        sent_to_note: combineNotes(cityState.remainder),
+        matched_key: cityStateKey,
+      };
+    }
+    if (allowCityState) {
+      return {
+        exit_outcome: resolveOutcomeWithFacility(cityState.remainder),
+        sent_to: cityState.facility,
+        sent_to_id: undefined,
+        sent_to_note: combineNotes(cityState.remainder),
+      };
+    }
   }
 
   // 4. Outcome keyword attribution (Released / Bond, Voluntary Departure, Removed / Deported)

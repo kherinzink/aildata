@@ -5365,14 +5365,24 @@ export default {
         );
       }
 
-      // Helper: re-run deterministic destination classification across all remaining unmapped stays
-      // whenever a canonical facility or alias is learned/merged, or on manual re-scan.
-      // Auto-applies rows that match a canonical facility/alias OR standard "City, ST" format
-      // (including "<Facility> - <note>" and "<note> - <Facility>" splits, preserving extracted notes).
-      const reapplyUnmappedDestinations = async (): Promise<{
+      // Helper: re-run deterministic destination classification across remaining unmapped stays.
+      // Always uses the full `loadFacilityAliasMap` so longest-match & exact-match precedence is preserved.
+      // - Automatic post-confirm sweeps pass `allowedKeys` (newly created facility / newly saved alias) + `allowCityState: false`
+      //   so unrelated unmapped entries (including recently unmapped "City, ST" or Came From-referenced rows) stay untouched.
+      // - Manual `POST /api/facilities/reapply-unmapped` omits `allowedKeys` and passes `allowCityState: true`.
+      const reapplyUnmappedDestinations = async (options?: {
+        allowedKeys?: Set<string>;
+        allowCityState?: boolean;
+      }): Promise<{
         autoMatchedDistinct: number;
         autoMatchedStays: number;
       }> => {
+        const allowCityState = options?.allowCityState === true;
+        const allowedKeys = options?.allowedKeys;
+        if (allowedKeys && allowedKeys.size === 0) {
+          return { autoMatchedDistinct: 0, autoMatchedStays: 0 };
+        }
+
         const aliasMap = await loadFacilityAliasMap(env.DB);
         const unmappedRows = await env.DB.prepare(
           `SELECT DISTINCT TRIM(sent_to_note) AS rawText
@@ -5384,9 +5394,9 @@ export default {
            LIMIT 2000`
         ).all<{ rawText: string }>();
 
-        const seenNorm = new Set<string>();
+        const seenSqlKey = new Set<string>();
         const matchedItems: Array<{
-          normKey: string;
+          sqlKey: string;
           sentToId?: number;
           sentToName: string;
           exitOutcome: string;
@@ -5397,18 +5407,26 @@ export default {
         for (const row of unmappedRows.results || []) {
           const raw = typeof row.rawText === 'string' ? row.rawText.trim() : '';
           if (!raw) continue;
-          const normKey = normalizeFacilityAliasKey(raw);
-          if (!normKey || seenNorm.has(normKey)) continue;
-          seenNorm.add(normKey);
+          // Exact match to SQL `LOWER(TRIM(sent_to_note))` (preserves internal spacing so double-space notes still update)
+          const sqlKey = raw.toLowerCase();
+          if (!sqlKey || seenSqlKey.has(sqlKey)) continue;
+          seenSqlKey.add(sqlKey);
 
-          const classified = classifyDestinationText(raw, aliasMap);
+          const classified = classifyDestinationText(raw, aliasMap, undefined, undefined, { allowCityState });
           if (!classified.sent_to) continue;
+
+          if (allowedKeys) {
+            // Scoped sweep: ONLY auto-apply rows that specifically matched one of the newly confirmed keys
+            if (!classified.sent_to_id || !classified.matched_key || !allowedKeys.has(classified.matched_key)) {
+              continue;
+            }
+          }
 
           if (!classified.sent_to_id) {
             newFacilityNames.push(classified.sent_to);
           }
           matchedItems.push({
-            normKey,
+            sqlKey,
             sentToId: classified.sent_to_id,
             sentToName: classified.sent_to,
             exitOutcome: classified.exit_outcome || 'Transferred',
@@ -5438,7 +5456,7 @@ export default {
                WHERE sent_to IS NULL
                  AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
                  AND LOWER(TRIM(sent_to_note)) = ?`
-            ).bind(facId, item.exitOutcome, item.note, item.normKey)
+            ).bind(facId, item.exitOutcome, item.note, item.sqlKey)
           );
         }
 
@@ -5471,7 +5489,9 @@ export default {
           );
         }
 
-        const { autoMatchedDistinct, autoMatchedStays } = await reapplyUnmappedDestinations();
+        const { autoMatchedDistinct, autoMatchedStays } = await reapplyUnmappedDestinations({
+          allowCityState: true,
+        });
         await recordAuditLog(
           env.DB,
           authUser,
@@ -5501,7 +5521,7 @@ export default {
         if (!rawText) {
           return new Response(JSON.stringify({ error: 'rawText is required' }), { status: 400, headers: corsHeaders });
         }
-        const normText = normalizeFacilityAliasKey(rawText);
+        const exactLowerTrim = rawText.trim().toLowerCase();
 
         if (!['resolve', 'map_alias', 'create_facility', 'set_outcome'].includes(mode)) {
           return new Response(
@@ -5619,6 +5639,17 @@ export default {
             return new Response(JSON.stringify({ error: 'Alias must be 2–120 characters' }), { status: 400, headers: corsHeaders });
           }
           if (aliasNorm !== normalizeFacilityAliasKey(facilityName)) {
+            const conflictingFac = await env.DB.prepare(
+              'SELECT id, name FROM facilities WHERE LOWER(TRIM(name)) = ? AND id != ? LIMIT 1'
+            ).bind(aliasNorm, facilityId).first<{ id: number; name: string }>();
+            if (conflictingFac) {
+              return new Response(
+                JSON.stringify({
+                  error: `Cannot save "${aliasCandidate}" as an alias for "${facilityName}" because "${conflictingFac.name}" is already an active canonical facility. Use Merge in the Canonical Facilities tab to combine them.`,
+                }),
+                { status: 409, headers: corsHeaders }
+              );
+            }
             savedAliasNorm = aliasNorm;
           }
         }
@@ -5632,7 +5663,7 @@ export default {
              WHERE sent_to IS NULL
                AND (exit_outcome IS NULL OR TRIM(exit_outcome) = '')
                AND LOWER(TRIM(sent_to_note)) = ?`
-          ).bind(facilityId, exitOutcome || null, finalNote, normText),
+          ).bind(facilityId, exitOutcome || null, finalNote, exactLowerTrim),
         ];
         if (savedAliasNorm && facilityId !== null) {
           batchStmts.push(
@@ -5647,12 +5678,18 @@ export default {
         const results = await env.DB.batch(batchStmts);
         const updatedStays = Number((results[0] as any)?.meta?.changes || 0);
 
-        // Whenever we confirm/create a facility or save an alias, immediately re-scan remaining
-        // unmapped destination notes so partial/compound matches (e.g., "<Facility> - <note>") resolve too!
+        // Scoped auto-rescan: ONLY sweep remaining unmapped notes that match the newly created
+        // facility name and/or newly saved alias (never touches unrelated or recently unmapped entries).
         let autoMatchedDistinct = 0;
         let autoMatchedStays = 0;
-        if (facilityId !== null && (createdNewFacility || savedAliasNorm !== null)) {
-          const sweep = await reapplyUnmappedDestinations();
+        if (facilityId !== null && facilityName !== null && (createdNewFacility || savedAliasNorm !== null)) {
+          const allowedKeys = new Set<string>();
+          if (createdNewFacility) allowedKeys.add(normalizeFacilityAliasKey(facilityName));
+          if (savedAliasNorm) allowedKeys.add(savedAliasNorm);
+          const sweep = await reapplyUnmappedDestinations({
+            allowedKeys,
+            allowCityState: false,
+          });
           autoMatchedDistinct = sweep.autoMatchedDistinct;
           autoMatchedStays = sweep.autoMatchedStays;
         }
@@ -5765,6 +5802,17 @@ export default {
           }
           const aliasNorm = normalizeFacilityAliasKey(aliasCandidate);
           if (aliasNorm.length >= 2 && aliasNorm.length <= 120 && aliasNorm !== targetNorm) {
+            const conflictingFac = await env.DB.prepare(
+              'SELECT id, name FROM facilities WHERE LOWER(TRIM(name)) = ? AND id NOT IN (?, ?) LIMIT 1'
+            ).bind(aliasNorm, sourceFac.id, targetFac.id).first<{ id: number; name: string }>();
+            if (conflictingFac) {
+              return new Response(
+                JSON.stringify({
+                  error: `Cannot save "${aliasCandidate}" as an alias for "${targetFac.name}" because "${conflictingFac.name}" is already an active canonical facility.`,
+                }),
+                { status: 409, headers: corsHeaders }
+              );
+            }
             savedAliasNorm = aliasNorm;
           }
         }
@@ -5810,7 +5858,10 @@ export default {
         let autoMatchedDistinct = 0;
         let autoMatchedStays = 0;
         if (savedAliasNorm) {
-          const sweep = await reapplyUnmappedDestinations();
+          const sweep = await reapplyUnmappedDestinations({
+            allowedKeys: new Set([savedAliasNorm]),
+            allowCityState: false,
+          });
           autoMatchedDistinct = sweep.autoMatchedDistinct;
           autoMatchedStays = sweep.autoMatchedStays;
         }
@@ -5939,6 +5990,145 @@ export default {
             updatedStays,
             deletedFacilityRow: !stillUsedByCameFrom,
           }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      if (path.startsWith('/api/facilities/') && path.endsWith('/unmap') && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Unmapping facilities requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const rawId = path.slice('/api/facilities/'.length, -'/unmap'.length).trim();
+        const facilityId = /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+        if (!Number.isSafeInteger(facilityId) || facilityId <= 0) {
+          return new Response(JSON.stringify({ error: 'Valid numeric facility ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES, true);
+        if (body?.confirm !== true) {
+          return new Response(
+            JSON.stringify({ error: 'Explicit confirmation (confirm: true) is required to unmap a canonical facility' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        const fac = await env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?')
+          .bind(facilityId)
+          .first<{ id: number; name: string }>();
+        if (!fac) {
+          return new Response(JSON.stringify({ error: 'Facility not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        const [cameFromRow, aliasCountRow] = await Promise.all([
+          env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE came_from = ?').bind(fac.id).first<{ c: number }>(),
+          env.DB.prepare('SELECT COUNT(*) AS c FROM facility_aliases WHERE facility_id = ?').bind(fac.id).first<{ c: number }>(),
+        ]);
+        const keptForCameFromCount = Number(cameFromRow?.c || 0);
+        const stillUsedByCameFrom = keptForCameFromCount > 0;
+        // Only delete saved aliases when the canonical facility row itself is removed (`Came From === 0`);
+        // if `Came From > 0` keeps the facility row, preserve its aliases so Came From normalization stays intact.
+        const removedAliases = stillUsedByCameFrom ? 0 : Number(aliasCountRow?.c || 0);
+
+        const batchStmts: D1PreparedStatement[] = [
+          env.DB.prepare(
+            `UPDATE detentions
+             SET sent_to = NULL,
+                 exit_outcome = NULL,
+                 sent_to_note = CASE
+                   WHEN sent_to_note IS NULL OR TRIM(sent_to_note) = '' THEN ?
+                   WHEN LOWER(TRIM(sent_to_note)) = LOWER(TRIM(?)) THEN sent_to_note
+                   ELSE substr(? || ' - ' || TRIM(sent_to_note), 1, 500)
+                 END
+             WHERE sent_to = ?`
+          ).bind(fac.name, fac.name, fac.name, fac.id),
+        ];
+        if (!stillUsedByCameFrom) {
+          batchStmts.push(env.DB.prepare('DELETE FROM facility_aliases WHERE facility_id = ?').bind(fac.id));
+          batchStmts.push(env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(fac.id));
+        }
+
+        const results = await env.DB.batch(batchStmts);
+        const unmappedSentToStays = Number((results[0] as any)?.meta?.changes || 0);
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'FACILITY_UNMAPPED',
+          String(fac.id),
+          {
+            facilityName: fac.name,
+            unmappedSentToStays,
+            removedAliases,
+            deletedFacilityRow: !stillUsedByCameFrom,
+            keptForCameFromCount,
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            facilityName: fac.name,
+            unmappedSentToStays,
+            removedAliases,
+            deletedFacilityRow: !stillUsedByCameFrom,
+            keptForCameFromCount,
+          }),
+          { status: 200, headers: corsHeaders }
+        );
+      }
+
+      if (path.startsWith('/api/facilities/') && path.endsWith('/aliases/remove') && method === 'POST') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Managing facility aliases requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const rawId = path.slice('/api/facilities/'.length, -'/aliases/remove'.length).trim();
+        const facilityId = /^\d+$/.test(rawId) ? Number(rawId) : NaN;
+        if (!Number.isSafeInteger(facilityId) || facilityId <= 0) {
+          return new Response(JSON.stringify({ error: 'Valid numeric facility ID required' }), { status: 400, headers: corsHeaders });
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const rawAlias = typeof body?.alias === 'string' ? body.alias.trim() : '';
+        if (!rawAlias) {
+          return new Response(JSON.stringify({ error: 'alias is required' }), { status: 400, headers: corsHeaders });
+        }
+        const aliasNorm = normalizeFacilityAliasKey(rawAlias);
+
+        const fac = await env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?')
+          .bind(facilityId)
+          .first<{ id: number; name: string }>();
+        if (!fac) {
+          return new Response(JSON.stringify({ error: 'Facility not found' }), { status: 404, headers: corsHeaders });
+        }
+
+        const delRes = await env.DB.prepare('DELETE FROM facility_aliases WHERE facility_id = ? AND alias_norm = ?')
+          .bind(fac.id, aliasNorm)
+          .run();
+        const removed = Number((delRes as any)?.meta?.changes || 0);
+        if (removed === 0) {
+          return new Response(JSON.stringify({ error: 'Alias not found on this facility' }), { status: 404, headers: corsHeaders });
+        }
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'FACILITY_ALIAS_REMOVED',
+          String(fac.id),
+          { facilityName: fac.name, alias: aliasNorm },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({ success: true, facilityName: fac.name, alias: aliasNorm }),
           { status: 200, headers: corsHeaders }
         );
       }

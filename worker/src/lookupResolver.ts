@@ -164,6 +164,13 @@ export async function resolveSingleLookupId(
 
   if (table === 'facilities') {
     const aliasKey = normalizeFacilityAliasKey(trimmed);
+    // Keep canonical `facilities.name` authoritative over aliases (consistent with `loadFacilityAliasMap`)
+    const existingFac = await db
+      .prepare('SELECT id FROM facilities WHERE LOWER(TRIM(name)) = ? ORDER BY id ASC LIMIT 1')
+      .bind(aliasKey)
+      .first<{ id: number }>();
+    if (existingFac?.id) return existingFac.id;
+
     const aliasRow = await db
       .prepare(
         `SELECT f.id
@@ -176,12 +183,6 @@ export async function resolveSingleLookupId(
       .first<{ id: number }>()
       .catch(() => null);
     if (aliasRow?.id) return aliasRow.id;
-
-    const existingFac = await db
-      .prepare('SELECT id FROM facilities WHERE LOWER(TRIM(name)) = ? ORDER BY id ASC LIMIT 1')
-      .bind(aliasKey)
-      .first<{ id: number }>();
-    if (existingFac?.id) return existingFac.id;
   }
 
   await db.prepare(`INSERT OR IGNORE INTO ${table} (name) VALUES (?)`).bind(trimmed).run();
