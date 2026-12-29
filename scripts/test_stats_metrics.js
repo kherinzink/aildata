@@ -45,7 +45,7 @@ async function testStats() {
       'departure_date': formatMonth(2),
       'charges': 'Entry without inspection'
     },
-    // Departed 1 month ago, Age 24 (18–25), Country: Guatemala
+    // Departed 1 month ago, Age 24 (22–25), Country: Guatemala
     {
       'name': 'CARLOS TEST 2',
       'age': '24',
@@ -55,7 +55,7 @@ async function testStats() {
       'departure_date': formatMonth(1),
       'charges': 'Immigration hold'
     },
-    // Active currently (No departure date), Age 32 (26–35), Country: Honduras
+    // Active currently (No departure date), Age 32 (30–33), Country: Honduras
     {
       'name': 'MARIA TEST 3',
       'age': '32',
@@ -65,7 +65,7 @@ async function testStats() {
       'departure_date': '',
       'charges': 'Status violation'
     },
-    // Departed 8 months ago (outside 6 month window), Age 45 (36–50), Country: Mexico
+    // Departed 8 months ago (outside 6 month window), Age 45 (42–45), Country: Mexico
     {
       'name': 'PEDRO TEST 4',
       'age': '45',
@@ -75,7 +75,7 @@ async function testStats() {
       'departure_date': formatMonth(8),
       'charges': 'Overstay'
     },
-    // Active currently, Age 58 (51+), Country: Colombia
+    // Active currently, Age 58 (58–61), Country: Colombia
     {
       'name': 'ANA TEST 5',
       'age': '58',
@@ -128,9 +128,9 @@ async function testStats() {
     throw new Error('ageDistribution is empty or not an array');
   }
   const hasUnder18 = stats.ageDistribution.some(a => a.group === 'Under 18');
-  const has18to25 = stats.ageDistribution.some(a => a.group === '18–25');
-  const has26to35 = stats.ageDistribution.some(a => a.group === '26–35');
-  console.log('Has Under 18?', hasUnder18, 'Has 18–25?', has18to25, 'Has 26–35?', has26to35);
+  const has22to25 = stats.ageDistribution.some(a => a.group === '22–25');
+  const has30to33 = stats.ageDistribution.some(a => a.group === '30–33');
+  console.log('Has Under 18?', hasUnder18, 'Has 22–25?', has22to25, 'Has 30–33?', has30to33);
 
   console.log('4. Stats by Origin (Country):', stats.originDistribution);
   if (!Array.isArray(stats.originDistribution) || stats.originDistribution.length === 0) {

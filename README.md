@@ -80,6 +80,7 @@ aildata/
 │       ├── normalizer.ts       # Header alias dictionary & Excel formula artifact sanitizers
 │       ├── lookupResolver.ts   # Allowlisted facilities, agencies, and habeas FK resolvers
 │       ├── deduplicator.ts     # Pre-flight duplicate analysis & curated ingestion commit engine
+│       ├── ageGroups.ts        # Shared 4-year age-group bucket definitions & SQL builders (Under 18, 18–21…78–81, 82+, Unknown)
 │       ├── analytics.ts        # Multi-dimensional cohort pivot, LOS, facility flow, bottleneck, QA, and drill-down engine
 │       ├── analyticsTimeSeries.ts # Sweep-line historical census, net-flow, exit outcomes over time, and period comparison engine
 │       ├── analyticsOutreach.ts # Module 6 outreach speed, check-in freshness, penpal group coverage & monthly support trends

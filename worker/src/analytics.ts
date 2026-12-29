@@ -5,6 +5,9 @@
  * legal/charge/habeas breakdowns, and paginated cohort drill-downs.
  */
 
+import { ORDERED_AGE_GROUPS, computeAgeGroup, buildAgeGroupFilterSql } from './ageGroups';
+export { computeAgeGroup };
+
 export interface AnalyticsFilter {
   custodyStatus?: 'current' | 'departed' | 'all';
   asOfDate?: string;
@@ -218,8 +221,6 @@ export const ALLOWED_DIMENSIONS = new Set<PivotDimension>([
   'habeas_status'
 ]);
 
-const ORDERED_AGE_GROUPS = ['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown'] as const;
-const VALID_AGE_GROUPS = new Set<string>(ORDERED_AGE_GROUPS);
 const VALID_LOS_BUCKETS = ['0–30d', '31–60d', '61–90d', '91–180d', '180d+', 'Unknown'] as const;
 
 const ORDINAL_PIVOT_ORDER: Partial<Record<PivotDimension, Map<string, number>>> = {
@@ -278,17 +279,6 @@ function computePostDecisionWaitBucket(days: number): (typeof VALID_POST_DECISIO
   if (days <= 30) return '15–30d';
   if (days <= 60) return '31–60d';
   return '60d+';
-}
-
-export function computeAgeGroup(ageRaw: string | null | undefined): string {
-  if (!ageRaw) return 'Unknown';
-  const n = parseInt(String(ageRaw).trim(), 10);
-  if (Number.isNaN(n) || n <= 0) return 'Unknown';
-  if (n < 18) return 'Under 18';
-  if (n <= 25) return '18–25';
-  if (n <= 35) return '26–35';
-  if (n <= 50) return '36–50';
-  return '51+';
 }
 
 function computeLosBucket(days: number | null): string {
@@ -512,27 +502,9 @@ export function buildCohortQuery(
       params.push(filter.sex.trim());
     }
   }
-  if (filter.ageGroup && VALID_AGE_GROUPS.has(filter.ageGroup)) {
-    switch (filter.ageGroup) {
-      case 'Under 18':
-        whereClauses.push(`CAST(d.age AS INT) > 0 AND CAST(d.age AS INT) < 18`);
-        break;
-      case '18–25':
-        whereClauses.push(`CAST(d.age AS INT) BETWEEN 18 AND 25`);
-        break;
-      case '26–35':
-        whereClauses.push(`CAST(d.age AS INT) BETWEEN 26 AND 35`);
-        break;
-      case '36–50':
-        whereClauses.push(`CAST(d.age AS INT) BETWEEN 36 AND 50`);
-        break;
-      case '51+':
-        whereClauses.push(`CAST(d.age AS INT) >= 51`);
-        break;
-      case 'Unknown':
-        whereClauses.push(`(d.age IS NULL OR TRIM(d.age) = '' OR CAST(d.age AS INT) <= 0)`);
-        break;
-    }
+  const ageGroupSql = buildAgeGroupFilterSql(filter.ageGroup, 'd.age');
+  if (ageGroupSql) {
+    whereClauses.push(ageGroupSql);
   }
   if (filter.penpalStatus === 'yes') {
     whereClauses.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);
@@ -715,7 +687,7 @@ export async function getAnalyticsFilterOptions(db: D1Database): Promise<Analyti
     exitOutcomes: (exitOutcomeRes.results || []).map(r => r.val),
     judgeOrders: (judgeRes.results || []).map(r => r.val),
     sexes: (sexRes.results || []).map(r => r.val),
-    ageGroups: ['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']
+    ageGroups: [...ORDERED_AGE_GROUPS]
   };
 }
 
@@ -966,9 +938,10 @@ export async function runAnalyticsSummary(
     }
   }
 
-  // Finalize Pivot (Top 12 rows × Top 8 columns; ordinal dimensions preserve sequential bucket order)
-  const sortedRowKeys = sortPivotKeys(rowDim, rowCounts, 12);
-  const sortedColKeys = sortPivotKeys(colDim, colCounts, 8);
+  // Finalize Pivot (Top 12 rows × Top 8 columns; ordinal dimensions preserve sequential bucket order,
+  // and age_group lifts the cap so all populated 4-year brackets display without truncation)
+  const sortedRowKeys = sortPivotKeys(rowDim, rowCounts, rowDim === 'age_group' ? ORDERED_AGE_GROUPS.length : 12);
+  const sortedColKeys = sortPivotKeys(colDim, colCounts, colDim === 'age_group' ? ORDERED_AGE_GROUPS.length : 8);
 
   const rowLabels = sortedRowKeys.map(k => rowKeyToLabel.get(k)!);
   const colLabels = sortedColKeys.map(k => colKeyToLabel.get(k)!);

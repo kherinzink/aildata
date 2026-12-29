@@ -4,6 +4,7 @@
  */
 
 import type { AnalyticsFilter } from './analytics';
+import { buildAgeGroupFilterSql } from './ageGroups';
 
 export type TimeSeriesGranularity = 'day' | 'week' | 'month';
 
@@ -85,7 +86,6 @@ export interface AnalyticsCompareResult {
 
 const VALID_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const VALID_AGE_GROUPS = new Set(['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']);
 
 function isValidIso(val?: string): val is string {
   return Boolean(val && VALID_ISO_RE.test(val.trim()) && !isNaN(Date.parse(val.trim())));
@@ -190,27 +190,9 @@ function buildSubFilterClauses(filter: AnalyticsFilter): { clauses: string[]; pa
       params.push(filter.sex.trim());
     }
   }
-  if (filter.ageGroup && VALID_AGE_GROUPS.has(filter.ageGroup)) {
-    switch (filter.ageGroup) {
-      case 'Under 18':
-        clauses.push(`CAST(d.age AS INT) > 0 AND CAST(d.age AS INT) < 18`);
-        break;
-      case '18–25':
-        clauses.push(`CAST(d.age AS INT) BETWEEN 18 AND 25`);
-        break;
-      case '26–35':
-        clauses.push(`CAST(d.age AS INT) BETWEEN 26 AND 35`);
-        break;
-      case '36–50':
-        clauses.push(`CAST(d.age AS INT) BETWEEN 36 AND 50`);
-        break;
-      case '51+':
-        clauses.push(`CAST(d.age AS INT) >= 51`);
-        break;
-      case 'Unknown':
-        clauses.push(`(d.age IS NULL OR TRIM(d.age) = '' OR CAST(d.age AS INT) <= 0)`);
-        break;
-    }
+  const ageGroupSql = buildAgeGroupFilterSql(filter.ageGroup, 'd.age');
+  if (ageGroupSql) {
+    clauses.push(ageGroupSql);
   }
   if (filter.penpalStatus === 'yes') {
     clauses.push(`EXISTS (SELECT 1 FROM correspondence cp WHERE cp.detainee_id = d.id AND COALESCE(cp.is_active, 1) = 1 AND cp.penpal IS NOT NULL AND TRIM(cp.penpal) != '' AND LOWER(TRIM(cp.penpal)) NOT IN ('none', 'n/a', 'na', 'no', '-', '--', 'null', 'false', '0'))`);

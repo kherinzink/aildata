@@ -23,6 +23,7 @@ import {
 import { runAnalyticsTimeSeries, runAnalyticsPeriodCompare, TimeSeriesGranularity } from './src/analyticsTimeSeries';
 import { runAnalyticsOutreach } from './src/analyticsOutreach';
 import { buildAggregateAnalyticsExport, buildCohortAnalyticsExport, CohortRedactionMode, ExportFormat } from './src/analyticsExport';
+import { buildAgeGroupCaseSql, buildAgeGroupOrderSql } from './src/ageGroups';
 import { inspectAdminEntityTable, isAllowedEntityTable } from './src/entityInspector';
 import {
   AuthenticatedUser,
@@ -4713,27 +4714,12 @@ export default {
         // Metric 3: Stats by age group (from normalized detainees — all & current in custody)
         const ageDistributionRaw = (await env.DB.prepare(`
           SELECT 
-            CASE 
-              WHEN age IS NULL OR TRIM(age) = '' OR CAST(age AS INT) <= 0 THEN 'Unknown'
-              WHEN CAST(age AS INT) < 18 THEN 'Under 18'
-              WHEN CAST(age AS INT) BETWEEN 18 AND 25 THEN '18–25'
-              WHEN CAST(age AS INT) BETWEEN 26 AND 35 THEN '26–35'
-              WHEN CAST(age AS INT) BETWEEN 36 AND 50 THEN '36–50'
-              WHEN CAST(age AS INT) >= 51 THEN '51+'
-              ELSE 'Unknown'
-            END as age_group,
+            ${buildAgeGroupCaseSql('age')} as age_group,
             COUNT(*) as count
           FROM detainees
           GROUP BY age_group
           ORDER BY 
-            CASE age_group
-              WHEN 'Under 18' THEN 1
-              WHEN '18–25' THEN 2
-              WHEN '26–35' THEN 3
-              WHEN '36–50' THEN 4
-              WHEN '51+' THEN 5
-              ELSE 6
-            END
+            ${buildAgeGroupOrderSql('age_group')}
         `).all<{ age_group: string; count: number }>()).results || [];
 
         const totalAgeCount = ageDistributionRaw.reduce((acc, curr) => acc + curr.count, 0) || 1;
@@ -4745,29 +4731,14 @@ export default {
 
         const ageDistributionCurrentRaw = (await env.DB.prepare(`
           SELECT 
-            CASE 
-              WHEN d.age IS NULL OR TRIM(d.age) = '' OR CAST(d.age AS INT) <= 0 THEN 'Unknown'
-              WHEN CAST(d.age AS INT) < 18 THEN 'Under 18'
-              WHEN CAST(d.age AS INT) BETWEEN 18 AND 25 THEN '18–25'
-              WHEN CAST(d.age AS INT) BETWEEN 26 AND 35 THEN '26–35'
-              WHEN CAST(d.age AS INT) BETWEEN 36 AND 50 THEN '36–50'
-              WHEN CAST(d.age AS INT) >= 51 THEN '51+'
-              ELSE 'Unknown'
-            END as age_group,
+            ${buildAgeGroupCaseSql('d.age')} as age_group,
             COUNT(DISTINCT d.id) as count
           FROM detainees d
           INNER JOIN detentions dt ON dt.detainee_id = d.id
           WHERE ${ACTIVE_DETENTION_SQL}
           GROUP BY age_group
           ORDER BY 
-            CASE age_group
-              WHEN 'Under 18' THEN 1
-              WHEN '18–25' THEN 2
-              WHEN '26–35' THEN 3
-              WHEN '36–50' THEN 4
-              WHEN '51+' THEN 5
-              ELSE 6
-            END
+            ${buildAgeGroupOrderSql('age_group')}
         `).bind(asOf, asOf).all<{ age_group: string; count: number }>()).results || [];
 
         const totalAgeCurrentCount = ageDistributionCurrentRaw.reduce((acc, curr) => acc + curr.count, 0) || 1;

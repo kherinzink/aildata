@@ -705,7 +705,29 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
             <SelectDropdown
               label="Age Group"
               value={filter.ageGroup || ''}
-              options={(options?.ageGroups || ['Under 18', '18–25', '26–35', '36–50', '51+', 'Unknown']).map(v => ({ value: v, label: v }))}
+              options={(
+                options?.ageGroups || [
+                  'Under 18',
+                  '18–21',
+                  '22–25',
+                  '26–29',
+                  '30–33',
+                  '34–37',
+                  '38–41',
+                  '42–45',
+                  '46–49',
+                  '50–53',
+                  '54–57',
+                  '58–61',
+                  '62–65',
+                  '66–69',
+                  '70–73',
+                  '74–77',
+                  '78–81',
+                  '82+',
+                  'Unknown',
+                ]
+              ).map(v => ({ value: v, label: v }))}
               onChange={val => setFilter(prev => ({ ...prev, ageGroup: val || undefined }))}
             />
             <SelectDropdown
