@@ -28,6 +28,7 @@ interface DestinationCleanupModalProps {
   visible: boolean;
   onClose: () => void;
   initialTab?: 'unmapped' | 'origins' | 'facilities';
+  isAdmin?: boolean;
   onChanged?: () => void | Promise<void>;
 }
 
@@ -223,6 +224,7 @@ export function DestinationCleanupModal({
   visible,
   onClose,
   initialTab = 'unmapped',
+  isAdmin = false,
   onChanged,
 }: DestinationCleanupModalProps) {
   const { theme } = useTheme();
@@ -1142,10 +1144,20 @@ export function DestinationCleanupModal({
             ) : (
               filteredFacilities.map(f => {
                 const isOpen = activeFacAction?.facility.id === f.id;
+                const isHome = Boolean(f.isHome);
+                const canEditCapacity = !isHome || isAdmin;
+                const hasTransferRefs = f.cameFromCount > 0 || f.sentToCount > 0;
                 return (
-                  <View key={f.id} style={s.itemCard}>
+                  <View key={f.id} style={[s.itemCard, isHome && { borderColor: theme.primaryMid, borderWidth: 1.5 }]}>
                     <View style={s.itemHeader}>
-                      <Text style={s.itemTitle}>{f.name}</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <Text style={s.itemTitle}>{f.name}</Text>
+                        {isHome && (
+                          <View style={{ backgroundColor: theme.accentTint, borderColor: theme.accentBorder, borderWidth: 1, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 2 }}>
+                            <Text style={{ fontSize: 10, fontWeight: '800', color: theme.primaryText }}>🏠 Tracked Facility (Here)</Text>
+                          </View>
+                        )}
+                      </View>
                       <Text style={s.itemMeta}>
                         {f.maxCapacity != null ? `Max Cap: ${f.maxCapacity.toLocaleString()} • ` : ''}
                         Came From: {f.cameFromCount} • Sent To: {f.sentToCount}
@@ -1166,32 +1178,42 @@ export function DestinationCleanupModal({
                       </View>
                     )}
                     <View style={s.row}>
-                      <TouchableOpacity
-                        style={s.btnGhost}
-                        onPress={() => {
-                          setActiveFacAction({ type: 'capacity', facility: f });
-                          setCapacityDraft(f.maxCapacity != null ? String(f.maxCapacity) : '');
-                        }}
-                      >
-                        <Text style={s.btnGhostText}>
-                          🏢 {f.maxCapacity != null ? 'Edit Capacity' : 'Set Capacity'}
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={s.btnGhost}
-                        onPress={() => {
-                          setActiveFacAction({ type: 'merge', facility: f });
-                          setMergeTargetId(null);
-                          setMergeExtractedNote('');
-                          setMergeOutcomeOverride('');
-                          setMergeSaveAlias(true);
-                          setMergeAliasDraft(f.name);
-                          setFacPickerQuery('');
-                        }}
-                      >
-                        <Text style={s.btnGhostText}>🔀 Merge / Split into Facility</Text>
-                      </TouchableOpacity>
-                      {f.sentToCount > 0 && (
+                      {canEditCapacity ? (
+                        <TouchableOpacity
+                          style={s.btnGhost}
+                          onPress={() => {
+                            setActiveFacAction({ type: 'capacity', facility: f });
+                            setCapacityDraft(f.maxCapacity != null ? String(f.maxCapacity) : '');
+                          }}
+                        >
+                          <Text style={s.btnGhostText}>
+                            🏢 {f.maxCapacity != null ? 'Edit Capacity' : 'Set Capacity'}
+                          </Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6, backgroundColor: theme.surfaceSubtle, borderWidth: 1, borderColor: theme.border }}>
+                          <Text style={{ fontSize: 11, fontWeight: '600', color: theme.textMuted }}>
+                            🔒 Name &amp; capacity managed on Admin tab
+                          </Text>
+                        </View>
+                      )}
+                      {!isHome && (
+                        <TouchableOpacity
+                          style={s.btnGhost}
+                          onPress={() => {
+                            setActiveFacAction({ type: 'merge', facility: f });
+                            setMergeTargetId(null);
+                            setMergeExtractedNote('');
+                            setMergeOutcomeOverride('');
+                            setMergeSaveAlias(true);
+                            setMergeAliasDraft(f.name);
+                            setFacPickerQuery('');
+                          }}
+                        >
+                          <Text style={s.btnGhostText}>🔀 Merge / Split into Facility</Text>
+                        </TouchableOpacity>
+                      )}
+                      {!isHome && f.sentToCount > 0 && (
                         <TouchableOpacity
                           style={s.btnWarn}
                           onPress={() => {
@@ -1203,16 +1225,18 @@ export function DestinationCleanupModal({
                           <Text style={s.btnWarnText}>🏷️ Convert to Outcome + Note</Text>
                         </TouchableOpacity>
                       )}
-                      <TouchableOpacity
-                        style={s.btnDanger}
-                        onPress={() => {
-                          setActiveFacAction({ type: 'unmap', facility: f });
-                          setUnmapSentToChecked(f.sentToCount > 0);
-                          setUnmapCameFromChecked(f.cameFromCount > 0);
-                        }}
-                      >
-                        <Text style={s.btnDangerText}>↩️ Unmap</Text>
-                      </TouchableOpacity>
+                      {(!isHome || hasTransferRefs) && (
+                        <TouchableOpacity
+                          style={s.btnDanger}
+                          onPress={() => {
+                            setActiveFacAction({ type: 'unmap', facility: f });
+                            setUnmapSentToChecked(f.sentToCount > 0);
+                            setUnmapCameFromChecked(f.cameFromCount > 0);
+                          }}
+                        >
+                          <Text style={s.btnDangerText}>↩️ Unmap{isHome ? ' Transfer Refs' : ''}</Text>
+                        </TouchableOpacity>
+                      )}
                     </View>
 
                     {isOpen && activeFacAction && (
@@ -1270,7 +1294,11 @@ export function DestinationCleanupModal({
                                     {unmapCameFromChecked ? '☑' : '☐'} Unmap {f.cameFromCount} Came From stay(s) → revert "{f.name}" to Came From Note (Unmapped Origins)
                                   </Text>
                                 </TouchableOpacity>
-                                {unmapSentToChecked && unmapCameFromChecked ? (
+                                {isHome ? (
+                                  <Text style={s.dangerText}>
+                                    • "{f.name}" is the Tracked Home Facility and will remain pinned in Canonical Facilities (only selected transfer links are unmapped).
+                                  </Text>
+                                ) : unmapSentToChecked && unmapCameFromChecked ? (
                                   <Text style={s.dangerText}>
                                     • Both sides selected: {f.aliases.length > 0 ? `${f.aliases.length} saved alias(es) will be removed and ` : ''}"{f.name}" will be removed from Canonical Facilities.
                                   </Text>
@@ -1292,13 +1320,15 @@ export function DestinationCleanupModal({
                                     • {f.cameFromCount} Came From stay(s) will be unlinked and reverted to Unmapped Origins with "{f.name}" preserved in Came From Note (combined with any existing note).
                                   </Text>
                                 )}
-                                {f.aliases.length > 0 && (
+                                {!isHome && f.aliases.length > 0 && (
                                   <Text style={s.dangerText}>
                                     • {f.aliases.length} saved alias(es) ({f.aliases.join(', ')}) will be deleted, so future imports will no longer auto-map them here.
                                   </Text>
                                 )}
                                 <Text style={s.dangerText}>
-                                  • "{f.name}" will be removed from Canonical Facilities.
+                                  {isHome
+                                    ? `• "${f.name}" is the Tracked Home Facility and will remain pinned in Canonical Facilities (only transfer links are unmapped).`
+                                    : `• "${f.name}" will be removed from Canonical Facilities.`}
                                 </Text>
                               </>
                             )}

@@ -110,6 +110,9 @@ interface LineChartProps {
   strokeColor?: string;
   valuePrefix?: string;
   valueSuffix?: string;
+  referenceLineValue?: number | null;
+  referenceLineLabel?: string;
+  referenceLineColor?: string;
 }
 
 export function LineChart({
@@ -117,7 +120,10 @@ export function LineChart({
   height = 190,
   strokeColor,
   valuePrefix = '',
-  valueSuffix = '/day'
+  valueSuffix = '/day',
+  referenceLineValue,
+  referenceLineLabel,
+  referenceLineColor
 }: LineChartProps) {
   const { theme, isDark } = useTheme();
   const styles = useThemedStyles(baseStyles);
@@ -133,7 +139,8 @@ export function LineChart({
   }
 
   const values = data.map(d => d.value);
-  const maxValue = Math.max(...values, 1);
+  const hasRefLine = referenceLineValue != null && Number.isFinite(referenceLineValue) && referenceLineValue > 0;
+  const maxValue = Math.max(...values, hasRefLine ? Number(referenceLineValue) : 0, 1);
   const chartHeight = height - 44;
   const paddingX = 35;
   const svgWidth = Math.max(300, data.length * 60);
@@ -144,6 +151,11 @@ export function LineChart({
     const y = chartHeight - (d.value / maxValue) * (chartHeight - 35) + 10;
     return { x, y, ...d };
   });
+
+  const refY = hasRefLine
+    ? chartHeight - (Number(referenceLineValue) / maxValue) * (chartHeight - 35) + 10
+    : null;
+  const resolvedRefColor = referenceLineColor || (isDark ? '#f87171' : '#dc2626');
 
   const pathD = points.reduce((acc, p, i) => `${acc} ${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`, '');
   const areaD = `${pathD} L ${points[points.length - 1].x} ${chartHeight} L ${points[0].x} ${chartHeight} Z`;
@@ -168,36 +180,73 @@ export function LineChart({
         {/* Trend Line */}
         <Path d={pathD} fill="none" stroke={resolvedStroke} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
 
-        {/* Data points & labels */}
-        {points.map((p, i) => (
-          <G key={`point-${i}`}>
-            <Circle cx={p.x} cy={p.y} r="5" fill={theme.surface} stroke={resolvedStroke} strokeWidth="2.5" />
-            
-            {/* Value Callout on top */}
-            <SvgText
-              x={p.x}
-              y={Math.max(12, p.y - 10)}
-              fill={theme.chartValue}
-              fontSize="10"
-              fontWeight="700"
-              textAnchor="middle"
-            >
-              {valuePrefix}{p.value}{valueSuffix}
-            </SvgText>
-
-            {/* X-axis Label */}
-            <SvgText
-              x={p.x}
-              y={height - 8}
-              fill={theme.chartLabel}
-              fontSize="10"
-              fontWeight="600"
-              textAnchor="middle"
-            >
-              {p.label}
-            </SvgText>
+        {/* Optional Capacity / Threshold Reference Line */}
+        {hasRefLine && refY !== null && (
+          <G>
+            <Line
+              x1={paddingX}
+              y1={refY}
+              x2={svgWidth - paddingX}
+              y2={refY}
+              stroke={resolvedRefColor}
+              strokeDasharray="6,4"
+              strokeWidth="1.75"
+            />
+            {referenceLineLabel ? (
+              <SvgText
+                x={svgWidth - paddingX}
+                y={Math.max(11, refY - 5)}
+                fill={resolvedRefColor}
+                fontSize="10"
+                fontWeight="700"
+                textAnchor="end"
+              >
+                {referenceLineLabel}
+              </SvgText>
+            ) : null}
           </G>
-        ))}
+        )}
+
+        {/* Data points & labels */}
+        {points.map((p, i) => {
+          const isOverRef = hasRefLine && p.value > Number(referenceLineValue);
+          return (
+            <G key={`point-${i}`}>
+              <Circle
+                cx={p.x}
+                cy={p.y}
+                r={isOverRef ? '6' : '5'}
+                fill={isOverRef ? resolvedRefColor : theme.surface}
+                stroke={isOverRef ? resolvedRefColor : resolvedStroke}
+                strokeWidth="2.5"
+              />
+              
+              {/* Value Callout on top */}
+              <SvgText
+                x={p.x}
+                y={Math.max(12, p.y - 10)}
+                fill={isOverRef ? resolvedRefColor : theme.chartValue}
+                fontSize="10"
+                fontWeight="700"
+                textAnchor="middle"
+              >
+                {valuePrefix}{p.value}{valueSuffix}
+              </SvgText>
+
+              {/* X-axis Label */}
+              <SvgText
+                x={p.x}
+                y={height - 8}
+                fill={theme.chartLabel}
+                fontSize="10"
+                fontWeight="600"
+                textAnchor="middle"
+              >
+                {p.label}
+              </SvgText>
+            </G>
+          );
+        })}
       </Svg>
     </View>
   );

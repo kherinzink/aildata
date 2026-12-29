@@ -40,6 +40,7 @@ import { AnalyticsExportModal } from '../components/AnalyticsExportModal';
 
 interface AnalyticsViewProps {
   onDataChanged?: () => void;
+  isAdmin?: boolean;
 }
 
 type ModuleTab = 'all' | 'pivot' | 'los' | 'flows' | 'legal' | 'timeseries' | 'outreach';
@@ -156,7 +157,7 @@ function SelectDropdown({
   );
 }
 
-export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
+export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewProps) {
   const { theme, isDark } = useTheme();
   const styles = useThemedStyles(baseStyles);
   const [options, setOptions] = useState<AnalyticsOptions | null>(null);
@@ -1897,52 +1898,106 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
                   </View>
 
                   {/* Active Custody Census Line Chart */}
-                  <View style={[styles.subCard, styles.subCardStacked, { marginBottom: 14 }]}>
-                    <View style={styles.sectionHeader}>
-                      <Text style={styles.subCardTitle}>📈 Active Custody Census Over Time</Text>
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                        {timeSeries.summary.homeFacilityCapacity && (
-                          <View
-                            style={{
-                              backgroundColor:
-                                timeSeries.summary.homeFacilityCapacity.peakUtilizationPct >= 90
-                                  ? theme.dangerBg
-                                  : theme.accentTint,
-                              borderColor:
-                                timeSeries.summary.homeFacilityCapacity.peakUtilizationPct >= 90
-                                  ? theme.dangerBorder
-                                  : theme.accentBorder,
-                              borderWidth: 1,
-                              borderRadius: 8,
-                              paddingHorizontal: 9,
-                              paddingVertical: 4,
-                            }}
-                          >
-                            <Text
-                              style={{
-                                fontSize: 11,
-                                fontWeight: '700',
-                                color:
-                                  timeSeries.summary.homeFacilityCapacity.peakUtilizationPct >= 90
-                                    ? theme.dangerText
-                                    : theme.primaryText,
-                              }}
-                            >
-                              🏢 {timeSeries.summary.homeFacilityCapacity.facilityName} Cap:{' '}
-                              {timeSeries.summary.homeFacilityCapacity.maxCapacity.toLocaleString()} (Peak{' '}
-                              {timeSeries.summary.homeFacilityCapacity.peakUtilizationPct}%)
-                            </Text>
+                  {(() => {
+                    const hasTsSubFilters = Boolean(
+                      filter.country ||
+                        filter.agency ||
+                        filter.cameFrom ||
+                        filter.sentTo ||
+                        filter.exitOutcome ||
+                        filter.judgeOrdered ||
+                        (filter.chargedStatus && filter.chargedStatus !== 'all') ||
+                        filter.sex ||
+                        filter.ageGroup ||
+                        (filter.penpalStatus && filter.penpalStatus !== 'all') ||
+                        (filter.habeasStatus && filter.habeasStatus !== 'all')
+                    );
+                    const homeCap = timeSeries.summary.homeFacilityCapacity;
+                    const isPeakOverCap = Boolean(homeCap && !hasTsSubFilters && (homeCap.peakOverCapacityBy ?? 0) > 0);
+                    const isPeakNearCap = Boolean(homeCap && !hasTsSubFilters && !isPeakOverCap && homeCap.peakUtilizationPct >= 90);
+                    const overBuckets = homeCap?.overCapacityBucketCount ?? 0;
+                    return (
+                      <View style={[styles.subCard, styles.subCardStacked, { marginBottom: 14 }]}>
+                        <View style={styles.sectionHeader}>
+                          <Text style={styles.subCardTitle}>📈 Active Custody Census Over Time</Text>
+                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                            {homeCap && (
+                              <View
+                                style={{
+                                  backgroundColor: isPeakOverCap
+                                    ? theme.dangerBgStrong
+                                    : isPeakNearCap
+                                      ? theme.warningBg
+                                      : theme.accentTint,
+                                  borderColor: isPeakOverCap
+                                    ? theme.dangerBorder
+                                    : isPeakNearCap
+                                      ? theme.warningBorder
+                                      : theme.accentBorder,
+                                  borderWidth: 1,
+                                  borderRadius: 8,
+                                  paddingHorizontal: 9,
+                                  paddingVertical: 4,
+                                }}
+                              >
+                                <Text
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: '700',
+                                    color: isPeakOverCap
+                                      ? theme.dangerText
+                                      : isPeakNearCap
+                                        ? theme.warningText
+                                        : theme.primaryText,
+                                  }}
+                                >
+                                  {isPeakOverCap ? '🚨 ' : '🏠 '}
+                                  {homeCap.facilityName} Cap: {homeCap.maxCapacity.toLocaleString()}
+                                  {isPeakOverCap
+                                    ? ` • OVER CAP (+${(homeCap.peakOverCapacityBy ?? 0).toLocaleString()} peak, ${homeCap.peakUtilizationPct}%${overBuckets > 0 ? `, ${overBuckets} ${tsGranularity}(s) over` : ''})`
+                                    : ` (Peak ${homeCap.peakUtilizationPct}%${hasTsSubFilters ? ' • filtered subset' : ''})`}
+                                </Text>
+                              </View>
+                            )}
+                            {!hasTsSubFilters && homeCap && (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <View
+                                  style={{
+                                    width: 18,
+                                    height: 0,
+                                    borderTopWidth: 2,
+                                    borderStyle: 'dashed',
+                                    borderColor: isDark ? '#f87171' : '#dc2626',
+                                  }}
+                                />
+                                <Text
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: '700',
+                                    color: isDark ? '#f87171' : '#dc2626',
+                                  }}
+                                >
+                                  Capacity: {homeCap.maxCapacity.toLocaleString()}
+                                </Text>
+                              </View>
+                            )}
+                            {timeSeries.sourceBreakdown.rollupBuckets > 0 && (
+                              <Text style={styles.rollupNotice}>
+                                Includes {timeSeries.sourceBreakdown.rollupBuckets} historical rollup snapshot bucket(s)
+                              </Text>
+                            )}
                           </View>
-                        )}
-                        {timeSeries.sourceBreakdown.rollupBuckets > 0 && (
-                          <Text style={styles.rollupNotice}>
-                            Includes {timeSeries.sourceBreakdown.rollupBuckets} historical rollup snapshot bucket(s)
-                          </Text>
-                        )}
+                        </View>
+                        <LineChart
+                          data={censusChartPoints}
+                          strokeColor="#dc2626"
+                          height={205}
+                          valueSuffix=""
+                          referenceLineValue={!hasTsSubFilters && homeCap ? homeCap.maxCapacity : null}
+                        />
                       </View>
-                    </View>
-                    <LineChart data={censusChartPoints} strokeColor="#dc2626" height={200} valueSuffix="" />
-                  </View>
+                    );
+                  })()}
 
                   {/* Bookings vs. Departures Net-Flow Table */}
                   <View style={[styles.subCard, styles.subCardStacked, { marginBottom: 14 }]}>
@@ -2453,6 +2508,7 @@ export function AnalyticsView({ onDataChanged }: AnalyticsViewProps) {
       <DestinationCleanupModal
         visible={cleanupModalVisible}
         initialTab={cleanupInitialTab}
+        isAdmin={isAdmin}
         onClose={() => setCleanupModalVisible(false)}
         onChanged={async () => {
           refreshOptions();

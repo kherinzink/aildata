@@ -1,7 +1,7 @@
 # Relational Layer Reference: Current Schema & Ingestion Mapping
 
 ## Objective
-Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0028_facility_max_capacity.sql`) and spreadsheet normalization rules in the Aildata repository.
+Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0029_home_facility.sql`) and spreadsheet normalization rules in the Aildata repository.
 
 ---
 
@@ -25,8 +25,9 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | Column Name | Data Type | Description |
 | :--- | :--- | :--- |
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Facility lookup ID |
-| `name` | `TEXT NOT NULL UNIQUE` | Canonical physical facility name (e.g. `Ste. Genevieve`, `Clay`) |
-| `max_capacity` | `INTEGER` | Optional user-configured publicly known maximum bed capacity (`1..1,000,000`; `migrations/0028_facility_max_capacity.sql`) |
+| `name` | `TEXT NOT NULL UNIQUE` | Canonical physical facility name (e.g. `Ste. Genevieve`, `Clay`; seeded default `"This Facility"` for `is_home = 1`) |
+| `max_capacity` | `INTEGER` | Optional user-configured publicly known maximum bed capacity (`1..1,000,000`; `migrations/0028_facility_max_capacity.sql`; Admin-only on the `is_home = 1` facility) |
+| `is_home` | `INTEGER NOT NULL DEFAULT 0` | `1` for the single canonical facility representing "here" (enforced by partial unique index `idx_facilities_single_home`; defaults to `"This Facility"` and re-seeded after `DELETE /api/records`; `migrations/0029_home_facility.sql`) |
 
 ### `facility_aliases` (Persistent Facility Spelling Aliases — Migration `0026`)
 | Column Name | Data Type | Description |

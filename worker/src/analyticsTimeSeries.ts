@@ -37,9 +37,12 @@ export interface AnalyticsTimeSeriesResult {
     distinctReturnees: number;
     medianDaysBetweenStays: number | null;
     homeFacilityCapacity: {
+      facilityId: number;
       facilityName: string;
       maxCapacity: number;
       peakUtilizationPct: number;
+      overCapacityBucketCount: number;
+      peakOverCapacityBy: number;
     } | null;
   };
   sourceBreakdown: {
@@ -572,25 +575,31 @@ export async function runAnalyticsTimeSeries(
     };
   });
 
-  // Optional home-facility public capacity lookup (activates automatically if a canonical GCJ row has max_capacity set)
+  // Home ("here") facility public capacity lookup (uses canonical `facilities.is_home = 1`)
   const homeCapRow = await db
     .prepare(
-      `SELECT name, max_capacity
+      `SELECT id, name, max_capacity
        FROM facilities
-       WHERE max_capacity IS NOT NULL
-         AND LOWER(TRIM(name)) IN ('gcj', 'greene county jail', 'greene county', 'greene county, mo')
-       ORDER BY id ASC
+       WHERE is_home = 1
+         AND max_capacity IS NOT NULL
        LIMIT 1`
     )
-    .first<{ name: string; max_capacity: number }>();
+    .first<{ id: number; name: string; max_capacity: number }>();
 
   const homeFacilityCapacity =
     homeCapRow && Number(homeCapRow.max_capacity) > 0
-      ? {
-          facilityName: homeCapRow.name,
-          maxCapacity: Number(homeCapRow.max_capacity),
-          peakUtilizationPct: Number(((peakCensus / Number(homeCapRow.max_capacity)) * 100).toFixed(1)),
-        }
+      ? (() => {
+          const cap = Number(homeCapRow.max_capacity);
+          const overCapacityBucketCount = series.filter(pt => pt.activeCensus > cap).length;
+          return {
+            facilityId: Number(homeCapRow.id),
+            facilityName: homeCapRow.name,
+            maxCapacity: cap,
+            peakUtilizationPct: Number(((peakCensus / cap) * 100).toFixed(1)),
+            overCapacityBucketCount,
+            peakOverCapacityBy: Math.max(0, peakCensus - cap),
+          };
+        })()
       : null;
 
   const avgCensus = Number((censusSum / Math.max(series.length, 1)).toFixed(1));

@@ -47,8 +47,17 @@ CREATE TABLE IF NOT EXISTS detainees (
 CREATE TABLE IF NOT EXISTS facilities (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
-    max_capacity INTEGER
+    max_capacity INTEGER,
+    is_home INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_facilities_single_home
+ON facilities(is_home) WHERE is_home = 1;
+
+-- Seed default "This Facility" canonical entry representing "here" (migration 0029)
+INSERT INTO facilities (name, is_home)
+SELECT 'This Facility', 1
+WHERE NOT EXISTS (SELECT 1 FROM facilities WHERE is_home = 1);
 
 -- Facility Aliases (Maps spelling variants / nicknames to canonical facilities; migration 0026)
 CREATE TABLE IF NOT EXISTS facility_aliases (

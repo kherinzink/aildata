@@ -617,6 +617,7 @@ export function AdminEntityInspectorModal({
       <DestinationCleanupModal
         visible={cleanupModalVisible}
         initialTab="facilities"
+        isAdmin={true}
         onClose={() => setCleanupModalVisible(false)}
         onChanged={fetchData}
       />

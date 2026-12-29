@@ -64,6 +64,32 @@ class InvalidJsonError extends Error {
   }
 }
 
+// Strictly validate optional user-configured public Maximum Capacity for canonical facilities.
+function parseFacilityMaxCapacity(
+  raw: unknown
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: true, value: null };
+    if (!/^\d[\d,]*$/.test(trimmed)) {
+      return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+    }
+    const parsed = Number(trimmed.replace(/,/g, ''));
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1_000_000) {
+      return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+    }
+    return { ok: true, value: parsed };
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw) || raw < 1 || raw > 1_000_000) {
+      return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+    }
+    return { ok: true, value: raw };
+  }
+  return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
+}
+
 // Stream-bounded JSON body parser: enforces byte limit even when Content-Length is omitted or spoofed
 async function readJsonWithLimit(request: Request, maxBytes: number, allowEmpty = false): Promise<any> {
   const declaredLength = Number.parseInt(request.headers.get('Content-Length') || '', 10);
@@ -1322,6 +1348,220 @@ export default {
         });
 
         return new Response(JSON.stringify(inspection), { status: 200, headers: corsHeaders });
+      }
+
+      // 6h2a. Admin: Configure Tracked Home ("Here") Facility Name & Public Maximum Capacity (strictly Admin-only)
+      if (path === '/api/admin/home-facility' && (method === 'PUT' || method === 'PATCH')) {
+        if (authUser.role !== 'admin') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Configuring the tracked facility requires administrator permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const body: any = await readJsonWithLimit(request, MAX_STANDARD_BODY_BYTES);
+        const hasName = typeof body?.name === 'string' && body.name.trim().length > 0;
+        const hasMaxCapacity = Object.prototype.hasOwnProperty.call(body || {}, 'maxCapacity');
+        const hasExistingId =
+          body?.existingFacilityId !== undefined &&
+          body?.existingFacilityId !== null &&
+          String(body.existingFacilityId).trim() !== '';
+
+        if (!hasName && !hasMaxCapacity && !hasExistingId) {
+          return new Response(
+            JSON.stringify({ error: 'Provide a facility name, existingFacilityId, or maxCapacity to update' }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
+
+        let parsedCapacityValue: number | null | undefined = undefined;
+        if (hasMaxCapacity) {
+          const parsedCap = parseFacilityMaxCapacity(body.maxCapacity);
+          if (!parsedCap.ok) {
+            return new Response(JSON.stringify({ error: parsedCap.error }), { status: 400, headers: corsHeaders });
+          }
+          parsedCapacityValue = parsedCap.value;
+        }
+
+        let cleanedName: string | null = null;
+        if (hasName) {
+          const rawName = body.name.trim();
+          if (rawName.length > 120) {
+            return new Response(JSON.stringify({ error: 'Facility name must be 120 characters or fewer' }), { status: 400, headers: corsHeaders });
+          }
+          if (/^[=+@]/.test(rawName)) {
+            return new Response(JSON.stringify({ error: 'Facility name cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+          }
+          const normalized = normalizeFacilityName(rawName);
+          if (!normalized) {
+            return new Response(JSON.stringify({ error: 'Valid facility name is required' }), { status: 400, headers: corsHeaders });
+          }
+          cleanedName = normalized;
+        }
+
+        const currentHome = await env.DB.prepare(
+          'SELECT id, name, max_capacity FROM facilities WHERE is_home = 1 LIMIT 1'
+        ).first<{ id: number; name: string; max_capacity: number | null }>();
+
+        // Helper: check if an existing home row is still the untouched "This Facility" default placeholder
+        const isUnusedDefaultPlaceholder = async (row: { id: number; name: string } | null): Promise<boolean> => {
+          if (!row || row.name.trim().toLowerCase() !== 'this facility') return false;
+          const [cf, st, al] = await Promise.all([
+            env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE came_from = ?').bind(row.id).first<{ c: number }>(),
+            env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE sent_to = ?').bind(row.id).first<{ c: number }>(),
+            env.DB.prepare('SELECT COUNT(*) AS c FROM facility_aliases WHERE facility_id = ?').bind(row.id).first<{ c: number }>(),
+          ]);
+          return Number(cf?.c || 0) === 0 && Number(st?.c || 0) === 0 && Number(al?.c || 0) === 0;
+        };
+
+        let resultFacility: { id: number; name: string; maxCapacity: number | null };
+        let mode: 'created' | 'renamed' | 'designated' = 'renamed';
+        const beforeName = currentHome?.name ?? null;
+        const beforeMaxCapacity = currentHome?.max_capacity != null ? Number(currentHome.max_capacity) : null;
+
+        if (hasExistingId) {
+          const targetId = Number(body.existingFacilityId);
+          if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+            return new Response(JSON.stringify({ error: 'Valid numeric existingFacilityId is required' }), { status: 400, headers: corsHeaders });
+          }
+          const targetFac = await env.DB.prepare(
+            'SELECT id, name, max_capacity, is_home FROM facilities WHERE id = ?'
+          ).bind(targetId).first<{ id: number; name: string; max_capacity: number | null; is_home: number }>();
+          if (!targetFac) {
+            return new Response(JSON.stringify({ error: 'Selected canonical facility not found' }), { status: 404, headers: corsHeaders });
+          }
+
+          const nextName = cleanedName ?? targetFac.name;
+          if (cleanedName && cleanedName.toLowerCase() !== targetFac.name.trim().toLowerCase()) {
+            const collision = await env.DB.prepare(
+              'SELECT id, name FROM facilities WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND id != ? LIMIT 1'
+            ).bind(cleanedName, targetFac.id).first<{ id: number; name: string }>();
+            if (collision) {
+              return new Response(
+                JSON.stringify({ error: `A canonical facility named "${collision.name}" already exists.` }),
+                { status: 409, headers: corsHeaders }
+              );
+            }
+          }
+          const nextCap = hasMaxCapacity
+            ? (parsedCapacityValue ?? null)
+            : (targetFac.max_capacity != null ? Number(targetFac.max_capacity) : null);
+
+          const batchStmts: D1PreparedStatement[] = [];
+          const deleteOldPlaceholder =
+            currentHome && currentHome.id !== targetFac.id
+              ? await isUnusedDefaultPlaceholder(currentHome)
+              : false;
+          if (currentHome && currentHome.id !== targetFac.id) {
+            batchStmts.push(env.DB.prepare('UPDATE facilities SET is_home = 0 WHERE id = ?').bind(currentHome.id));
+          }
+          batchStmts.push(
+            env.DB.prepare('UPDATE facilities SET is_home = 1, name = ?, max_capacity = ? WHERE id = ?')
+              .bind(nextName, nextCap, targetFac.id)
+          );
+          if (deleteOldPlaceholder && currentHome) {
+            batchStmts.push(env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(currentHome.id));
+          }
+          await env.DB.batch(batchStmts);
+
+          mode = currentHome && currentHome.id === targetFac.id ? 'renamed' : 'designated';
+          resultFacility = { id: targetFac.id, name: nextName, maxCapacity: nextCap };
+        } else if (currentHome) {
+          const nextName = cleanedName ?? currentHome.name;
+          const nextCap = hasMaxCapacity ? (parsedCapacityValue ?? null) : beforeMaxCapacity;
+
+          // Check if another canonical facility already has this name
+          const collision = cleanedName
+            ? await env.DB.prepare(
+                'SELECT id, name, max_capacity FROM facilities WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND id != ? LIMIT 1'
+              ).bind(cleanedName, currentHome.id).first<{ id: number; name: string; max_capacity: number | null }>()
+            : null;
+
+          if (collision) {
+            // If current home is still the unused default "This Facility" placeholder, promote the existing row seamlessly
+            if (await isUnusedDefaultPlaceholder(currentHome)) {
+              const promotedCap = hasMaxCapacity
+                ? (parsedCapacityValue ?? null)
+                : (collision.max_capacity != null ? Number(collision.max_capacity) : null);
+              await env.DB.batch([
+                env.DB.prepare('UPDATE facilities SET is_home = 0 WHERE id = ?').bind(currentHome.id),
+                env.DB.prepare('UPDATE facilities SET is_home = 1, name = ?, max_capacity = ? WHERE id = ?')
+                  .bind(cleanedName!, promotedCap, collision.id),
+                env.DB.prepare('DELETE FROM facilities WHERE id = ?').bind(currentHome.id),
+              ]);
+              mode = 'designated';
+              resultFacility = { id: collision.id, name: cleanedName!, maxCapacity: promotedCap };
+            } else {
+              return new Response(
+                JSON.stringify({
+                  error: `A canonical facility named "${collision.name}" already exists. Choose it from the existing facilities list or merge duplicates in Facility Cleanup.`,
+                }),
+                { status: 409, headers: corsHeaders }
+              );
+            }
+          } else {
+            await env.DB.prepare('UPDATE facilities SET name = ?, max_capacity = ? WHERE id = ?')
+              .bind(nextName, nextCap, currentHome.id)
+              .run();
+            mode = 'renamed';
+            resultFacility = { id: currentHome.id, name: nextName, maxCapacity: nextCap };
+          }
+        } else {
+          // No home facility exists yet
+          const nextName = cleanedName ?? 'This Facility';
+          const nextCap = hasMaxCapacity ? (parsedCapacityValue ?? null) : null;
+          const existing = await env.DB.prepare(
+            'SELECT id, name, max_capacity FROM facilities WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1'
+          ).bind(nextName).first<{ id: number; name: string; max_capacity: number | null }>();
+
+          if (existing) {
+            const promotedCap = hasMaxCapacity
+              ? (parsedCapacityValue ?? null)
+              : (existing.max_capacity != null ? Number(existing.max_capacity) : null);
+            await env.DB.prepare('UPDATE facilities SET is_home = 1, name = ?, max_capacity = ? WHERE id = ?')
+              .bind(nextName, promotedCap, existing.id)
+              .run();
+            mode = 'designated';
+            resultFacility = { id: existing.id, name: nextName, maxCapacity: promotedCap };
+          } else {
+            const ins = await env.DB.prepare(
+              'INSERT INTO facilities (name, max_capacity, is_home) VALUES (?, ?, 1) RETURNING id, name, max_capacity'
+            ).bind(nextName, nextCap).first<{ id: number; name: string; max_capacity: number | null }>();
+            mode = 'created';
+            resultFacility = {
+              id: Number(ins!.id),
+              name: ins!.name,
+              maxCapacity: ins!.max_capacity != null ? Number(ins!.max_capacity) : null,
+            };
+          }
+        }
+
+        await recordAuditLog(
+          env.DB,
+          authUser,
+          'HOME_FACILITY_UPDATED',
+          String(resultFacility.id),
+          {
+            mode,
+            beforeName,
+            afterName: resultFacility.name,
+            beforeMaxCapacity,
+            afterMaxCapacity: resultFacility.maxCapacity,
+          },
+          request
+        );
+
+        return new Response(
+          JSON.stringify({
+            success: true,
+            mode,
+            facility: {
+              ...resultFacility,
+              isHome: true,
+            },
+          }),
+          { status: 200, headers: corsHeaders }
+        );
       }
 
       // 6h2b. Admin: Hide or Unhide a Correspondence Note (strictly Admin-only; hidden notes are invisible to all non-admin roles)
@@ -4638,13 +4878,24 @@ export default {
           ORDER BY count DESC
         `).bind(asOf, asOf).all<{ sex: string; count: number }>()).results || [];
 
-        // Recent aggregate rollups
-        const rollups = (await env.DB.prepare(`
-          SELECT * FROM aggregate_rollups ORDER BY snapshot_date DESC LIMIT 7
-        `).all()).results || [];
+        // Recent aggregate rollups + Tracked Home ("Here") Facility metadata (zero PII)
+        const [rollupsRes, homeFacilityRow] = await Promise.all([
+          env.DB.prepare(`SELECT * FROM aggregate_rollups ORDER BY snapshot_date DESC LIMIT 7`).all(),
+          env.DB.prepare(`SELECT id, name, max_capacity FROM facilities WHERE is_home = 1 LIMIT 1`)
+            .first<{ id: number; name: string; max_capacity: number | null }>(),
+        ]);
+        const rollups = rollupsRes.results || [];
+        const homeFacility = homeFacilityRow
+          ? {
+              id: Number(homeFacilityRow.id),
+              name: homeFacilityRow.name,
+              maxCapacity: homeFacilityRow.max_capacity != null ? Number(homeFacilityRow.max_capacity) : null,
+            }
+          : null;
 
         return new Response(JSON.stringify({
           asOfDate: asOf,
+          homeFacility,
           totalDynamic,
           counts: {
             detainees: totalDetainees,
@@ -5502,6 +5753,7 @@ export default {
               f.id,
               f.name,
               f.max_capacity,
+              COALESCE(f.is_home, 0) AS is_home,
               COALESCE(cf.c, 0) AS cameFromCount,
               COALESCE(st.c, 0) AS sentToCount,
               COALESCE(al.aliases, '') AS aliases
@@ -5509,7 +5761,7 @@ export default {
             LEFT JOIN (SELECT came_from AS fid, COUNT(*) AS c FROM detentions WHERE came_from IS NOT NULL GROUP BY came_from) cf ON cf.fid = f.id
             LEFT JOIN (SELECT sent_to AS fid, COUNT(*) AS c FROM detentions WHERE sent_to IS NOT NULL GROUP BY sent_to) st ON st.fid = f.id
             LEFT JOIN (SELECT facility_id AS fid, GROUP_CONCAT(alias_norm, '||') AS aliases FROM facility_aliases GROUP BY facility_id) al ON al.fid = f.id
-            ORDER BY (COALESCE(cf.c, 0) + COALESCE(st.c, 0)) DESC, LOWER(f.name) ASC
+            ORDER BY COALESCE(f.is_home, 0) DESC, (COALESCE(cf.c, 0) + COALESCE(st.c, 0)) DESC, LOWER(f.name) ASC
             LIMIT 500
           `).all<any>(),
         ]);
@@ -5518,6 +5770,7 @@ export default {
           id: Number(f.id),
           name: f.name,
           maxCapacity: f.max_capacity != null ? Number(f.max_capacity) : null,
+          isHome: Number(f.is_home || 0) === 1,
           cameFromCount: Number(f.cameFromCount || 0),
           sentToCount: Number(f.sentToCount || 0),
           aliases: f.aliases ? String(f.aliases).split('||').filter(Boolean) : [],
@@ -5551,32 +5804,6 @@ export default {
           { status: 200, headers: corsHeaders }
         );
       }
-
-      // Helper: strictly validate optional user-configured public Maximum Capacity for canonical facilities.
-      const parseFacilityMaxCapacity = (
-        raw: unknown
-      ): { ok: true; value: number | null } | { ok: false; error: string } => {
-        if (raw === null || raw === undefined) return { ok: true, value: null };
-        if (typeof raw === 'string') {
-          const trimmed = raw.trim();
-          if (!trimmed) return { ok: true, value: null };
-          if (!/^\d[\d,]*$/.test(trimmed)) {
-            return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
-          }
-          const parsed = Number(trimmed.replace(/,/g, ''));
-          if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1_000_000) {
-            return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
-          }
-          return { ok: true, value: parsed };
-        }
-        if (typeof raw === 'number') {
-          if (!Number.isSafeInteger(raw) || raw < 1 || raw > 1_000_000) {
-            return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
-          }
-          return { ok: true, value: raw };
-        }
-        return { ok: false, error: 'Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear)' };
-      };
 
       // Helper: re-run deterministic destination classification across remaining unmapped stays.
       // Always uses the full `loadFacilityAliasMap` so longest-match & exact-match precedence is preserved.
@@ -6066,15 +6293,21 @@ export default {
         }
 
         const [sourceFac, targetFac] = await Promise.all([
-          env.DB.prepare('SELECT id, name, max_capacity FROM facilities WHERE id = ?')
+          env.DB.prepare('SELECT id, name, max_capacity, COALESCE(is_home, 0) AS is_home FROM facilities WHERE id = ?')
             .bind(sourceFacilityId)
-            .first<{ id: number; name: string; max_capacity: number | null }>(),
-          env.DB.prepare('SELECT id, name, max_capacity FROM facilities WHERE id = ?')
+            .first<{ id: number; name: string; max_capacity: number | null; is_home: number }>(),
+          env.DB.prepare('SELECT id, name, max_capacity, COALESCE(is_home, 0) AS is_home FROM facilities WHERE id = ?')
             .bind(targetFacilityId)
-            .first<{ id: number; name: string; max_capacity: number | null }>(),
+            .first<{ id: number; name: string; max_capacity: number | null; is_home: number }>(),
         ]);
         if (!sourceFac || !targetFac) {
           return new Response(JSON.stringify({ error: 'Source or target facility not found' }), { status: 404, headers: corsHeaders });
+        }
+        if (Number(sourceFac.is_home || 0) === 1) {
+          return new Response(
+            JSON.stringify({ error: `Cannot merge away the tracked Home Facility ("${sourceFac.name}"). Merge duplicate facilities into it instead, or change the tracked facility on the Admin tab.` }),
+            { status: 400, headers: corsHeaders }
+          );
         }
 
         // Optional note extraction & exit outcome override when splitting a legacy compound facility row
@@ -6258,11 +6491,17 @@ export default {
           );
         }
 
-        const fac = await env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?')
+        const fac = await env.DB.prepare('SELECT id, name, COALESCE(is_home, 0) AS is_home FROM facilities WHERE id = ?')
           .bind(facilityId)
-          .first<{ id: number; name: string }>();
+          .first<{ id: number; name: string; is_home: number }>();
         if (!fac) {
           return new Response(JSON.stringify({ error: 'Facility not found' }), { status: 404, headers: corsHeaders });
+        }
+        if (Number(fac.is_home || 0) === 1) {
+          return new Response(
+            JSON.stringify({ error: `Cannot convert the tracked Home Facility ("${fac.name}") into an exit outcome.` }),
+            { status: 400, headers: corsHeaders }
+          );
         }
 
         const noteToKeep =
@@ -6349,12 +6588,13 @@ export default {
           );
         }
 
-        const fac = await env.DB.prepare('SELECT id, name FROM facilities WHERE id = ?')
+        const fac = await env.DB.prepare('SELECT id, name, COALESCE(is_home, 0) AS is_home FROM facilities WHERE id = ?')
           .bind(facilityId)
-          .first<{ id: number; name: string }>();
+          .first<{ id: number; name: string; is_home: number }>();
         if (!fac) {
           return new Response(JSON.stringify({ error: 'Facility not found' }), { status: 404, headers: corsHeaders });
         }
+        const isHomeFacility = Number(fac.is_home || 0) === 1;
 
         const [cameFromRow, sentToRow, aliasCountRow] = await Promise.all([
           env.DB.prepare('SELECT COUNT(*) AS c FROM detentions WHERE came_from = ?').bind(fac.id).first<{ c: number }>(),
@@ -6363,6 +6603,13 @@ export default {
         ]);
         const existingCameFromCount = Number(cameFromRow?.c || 0);
         const existingSentToCount = Number(sentToRow?.c || 0);
+
+        if (isHomeFacility && existingCameFromCount === 0 && existingSentToCount === 0) {
+          return new Response(
+            JSON.stringify({ error: `The tracked Home Facility ("${fac.name}") cannot be removed via Unmap.` }),
+            { status: 400, headers: corsHeaders }
+          );
+        }
 
         // Lossless unmap: callers can choose `unmapSentTo` and/or `unmapCameFrom` (both default to true unless explicitly false).
         // Backward-compatible with `includeCameFrom: boolean`.
@@ -6384,7 +6631,7 @@ export default {
 
         const remainingSentTo = unmapSentTo ? 0 : existingSentToCount;
         const remainingCameFrom = unmapCameFrom ? 0 : existingCameFromCount;
-        const shouldDeleteFacility = remainingSentTo === 0 && remainingCameFrom === 0;
+        const shouldDeleteFacility = !isHomeFacility && remainingSentTo === 0 && remainingCameFrom === 0;
         const removedAliases = shouldDeleteFacility ? Number(aliasCountRow?.c || 0) : 0;
 
         const batchStmts: D1PreparedStatement[] = [];
@@ -6544,11 +6791,17 @@ export default {
           return new Response(JSON.stringify({ error: parsedCap.error }), { status: 400, headers: corsHeaders });
         }
 
-        const fac = await env.DB.prepare('SELECT id, name, max_capacity FROM facilities WHERE id = ?')
+        const fac = await env.DB.prepare('SELECT id, name, max_capacity, COALESCE(is_home, 0) AS is_home FROM facilities WHERE id = ?')
           .bind(facilityId)
-          .first<{ id: number; name: string; max_capacity: number | null }>();
+          .first<{ id: number; name: string; max_capacity: number | null; is_home: number }>();
         if (!fac) {
           return new Response(JSON.stringify({ error: 'Canonical facility not found' }), { status: 404, headers: corsHeaders });
+        }
+        if (Number(fac.is_home || 0) === 1 && authUser.role !== 'admin') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Updating capacity for the tracked Home Facility requires administrator permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
         }
 
         const beforeCap = fac.max_capacity != null ? Number(fac.max_capacity) : null;
@@ -7024,6 +7277,7 @@ export default {
             env.DB.prepare('DELETE FROM detainees;'),
             env.DB.prepare('DELETE FROM facility_aliases;'),
             env.DB.prepare('DELETE FROM facilities;'),
+            env.DB.prepare("INSERT INTO facilities (name, is_home) VALUES ('This Facility', 1);"),
             env.DB.prepare('DELETE FROM agencies;'),
             env.DB.prepare('DELETE FROM aggregate_rollups;')
           ]);
@@ -7044,6 +7298,7 @@ export default {
             env.DB.prepare('DELETE FROM detainees;'),
             env.DB.prepare('DELETE FROM facility_aliases;'),
             env.DB.prepare('DELETE FROM facilities;'),
+            env.DB.prepare("INSERT INTO facilities (name, is_home) VALUES ('This Facility', 1);"),
             env.DB.prepare('DELETE FROM agencies;'),
             env.DB.prepare('DELETE FROM aggregate_rollups;')
           ]);

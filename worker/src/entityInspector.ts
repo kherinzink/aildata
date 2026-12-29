@@ -740,7 +740,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         countExpr: '(COALESCE(cf.c, 0) + COALESCE(st.c, 0))',
         selectSql: `
           f.id AS id,
-          f.name AS label,
+          CASE WHEN COALESCE(f.is_home, 0) = 1 THEN '🏠 ' || f.name || ' (Here)' ELSE f.name END AS label,
           f.max_capacity AS max_capacity,
           (COALESCE(cf.c, 0) + COALESCE(st.c, 0)) AS count,
           COALESCE(cf.c, 0) AS came_from_count,
@@ -782,7 +782,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
     rows: {
       selectSql: `
         f.id,
-        f.name,
+        CASE WHEN COALESCE(f.is_home, 0) = 1 THEN '🏠 ' || f.name || ' (Here)' ELSE f.name END AS name,
         f.max_capacity,
         COALESCE(cf.c, 0) AS came_from_count,
         COALESCE(st.c, 0) AS sent_to_count,
@@ -793,7 +793,7 @@ const TABLE_CONFIGS: Record<EntityTableName, TableInspectorConfig> = {
         LEFT JOIN (SELECT came_from AS fid, COUNT(*) AS c FROM detentions WHERE came_from IS NOT NULL GROUP BY came_from) cf ON cf.fid = f.id
         LEFT JOIN (SELECT sent_to AS fid, COUNT(*) AS c FROM detentions WHERE sent_to IS NOT NULL GROUP BY sent_to) st ON st.fid = f.id
       `,
-      orderSql: 'ORDER BY f.name ASC',
+      orderSql: 'ORDER BY COALESCE(f.is_home, 0) DESC, f.name ASC',
       searchExprs: [`LOWER(COALESCE(f.name, '')) LIKE ?`],
       columns: [
         { key: 'id', label: 'ID', align: 'right' },

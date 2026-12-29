@@ -16,6 +16,7 @@ import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface ImportFileViewProps {
   onImportComplete: () => void;
+  isAdmin?: boolean;
 }
 
 const HEADER_TOKENS = ['name', 'jacket', 'country', 'coo', 'agency', 'book', 'charge', 'cell', 'race', 'sex', 'case', 'date', 'ice', 'penpal'];
@@ -89,7 +90,7 @@ interface SheetPreview {
   sampleRows: Record<string, any>[];
 }
 
-export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
+export function ImportFileView({ onImportComplete, isAdmin = false }: ImportFileViewProps) {
   const { theme } = useTheme();
   const styles = useThemedStyles(baseStyles);
   const [loading, setLoading] = useState(false);
@@ -507,6 +508,7 @@ export function ImportFileView({ onImportComplete }: ImportFileViewProps) {
         <DestinationCleanupModal
           visible={destCleanupVisible}
           initialTab="unmapped"
+          isAdmin={isAdmin}
           onClose={() => setDestCleanupVisible(false)}
           onChanged={async () => {
             await loadUnmappedDestCount();

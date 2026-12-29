@@ -212,6 +212,11 @@ export interface PenpalDirectoryResponse {
 
 export interface DashboardStats {
   asOfDate?: string;
+  homeFacility?: {
+    id: number;
+    name: string;
+    maxCapacity: number | null;
+  } | null;
   totalDynamic: number;
   counts: {
     detainees: number;
@@ -1424,6 +1429,7 @@ export interface CanonicalFacilitySummary {
   id: number;
   name: string;
   maxCapacity?: number | null;
+  isHome?: boolean;
   cameFromCount: number;
   sentToCount: number;
   aliases: string[];
@@ -1613,6 +1619,25 @@ export async function updateFacilityCapacity(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throwApiError(data, 'Failed to update facility maximum capacity');
+  return data;
+}
+
+export async function updateHomeFacility(payload: {
+  name?: string;
+  maxCapacity?: number | string | null;
+  existingFacilityId?: number;
+}): Promise<{
+  success: boolean;
+  mode: 'created' | 'renamed' | 'designated';
+  facility: { id: number; name: string; maxCapacity: number | null; isHome: boolean };
+}> {
+  const res = await apiFetch(`${API_URL}/api/admin/home-facility`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to update tracked facility');
   return data;
 }
 
@@ -1879,9 +1904,12 @@ export interface AnalyticsTimeSeriesResult {
     distinctReturnees: number;
     medianDaysBetweenStays: number | null;
     homeFacilityCapacity?: {
+      facilityId?: number;
       facilityName: string;
       maxCapacity: number;
       peakUtilizationPct: number;
+      overCapacityBucketCount?: number;
+      peakOverCapacityBy?: number;
     } | null;
   };
   sourceBreakdown: {

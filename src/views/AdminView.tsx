@@ -15,6 +15,7 @@ import {
   AdminSessionItem,
   AdminUser,
   AuditLogEntry,
+  CanonicalFacilitySummary,
   DashboardStats,
   EntityTableName,
   PenpalGroup,
@@ -27,9 +28,11 @@ import {
   getStorageMode,
   getRecords,
   getSpreadsheetCategories,
+  getUnmappedDestinations,
   CategoryBreakdown,
   deleteCategoryRecords,
   terminateAdminSessions,
+  updateHomeFacility,
   updateUserDisplayName,
   updateUserRole,
   updateUserStatus,
@@ -116,6 +119,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'PENPAL_GROUP_DELETED',
       'PENPAL_GROUP_MEMBER_ADDED',
       'PENPAL_GROUP_MEMBER_REMOVED',
+      'HOME_FACILITY_UPDATED',
       'FACILITY_CREATED',
       'FACILITY_CAPACITY_UPDATED',
       'FACILITY_ALIAS_CREATED',
@@ -323,8 +327,19 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
   // State: Normalized Relational Entity Live Counts & Inspector Modal
   const [entityCounts, setEntityCounts] = useState<DashboardStats['counts'] | null>(null);
+  const [homeFacility, setHomeFacility] = useState<DashboardStats['homeFacility']>(null);
+  const [homeCurrentCount, setHomeCurrentCount] = useState<number | null>(null);
   const [loadingEntityCounts, setLoadingEntityCounts] = useState<boolean>(true);
   const [inspectedEntityTable, setInspectedEntityTable] = useState<EntityTableName | null>(null);
+
+  // State: Tracked Home ("Here") Facility label-to-edit toggle (Admin-only)
+  const [editingHomeFacility, setEditingHomeFacility] = useState<boolean>(false);
+  const [homeNameDraft, setHomeNameDraft] = useState<string>('');
+  const [homeCapDraft, setHomeCapDraft] = useState<string>('');
+  const [homeExistingIdDraft, setHomeExistingIdDraft] = useState<number | null>(null);
+  const [otherCanonicalFacilities, setOtherCanonicalFacilities] = useState<CanonicalFacilitySummary[]>([]);
+  const [savingHomeFacility, setSavingHomeFacility] = useState<boolean>(false);
+  const [homeFacilityError, setHomeFacilityError] = useState<string | null>(null);
 
   // Action busy indicators per user id
   const [busyUsers, setBusyUsers] = useState<Record<string, string>>({});
@@ -458,10 +473,77 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     try {
       const stats = await getDashboardStats();
       setEntityCounts(stats?.counts || null);
+      setHomeFacility(stats?.homeFacility ?? null);
+      setHomeCurrentCount(typeof stats?.currentCount === 'number' ? stats.currentCount : null);
     } catch (err: any) {
       console.error('Failed to load entity counts:', err);
     } finally {
       if (!isSilent) setLoadingEntityCounts(false);
+    }
+  };
+
+  const handleOpenEditHomeFacility = () => {
+    setHomeFacilityError(null);
+    setHomeNameDraft(homeFacility?.name || 'This Facility');
+    setHomeCapDraft(homeFacility?.maxCapacity != null ? String(homeFacility.maxCapacity) : '');
+    setHomeExistingIdDraft(null);
+    setEditingHomeFacility(true);
+    // Lazily load existing canonical facilities so Admin can optionally designate one
+    getUnmappedDestinations({ limit: 1, offset: 0 })
+      .then(res => {
+        setOtherCanonicalFacilities((res.facilities || []).filter(f => !f.isHome));
+      })
+      .catch(() => {
+        setOtherCanonicalFacilities([]);
+      });
+  };
+
+  const handleSaveHomeFacility = async () => {
+    setHomeFacilityError(null);
+    const trimmedName = homeNameDraft.trim();
+    if (!trimmedName && homeExistingIdDraft === null) {
+      setHomeFacilityError('Please enter a facility name.');
+      return;
+    }
+    const trimmedCap = homeCapDraft.trim();
+    let maxCapacityPayload: number | null = null;
+    if (trimmedCap !== '') {
+      if (!/^\d[\d,]*$/.test(trimmedCap)) {
+        setHomeFacilityError('Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear).');
+        return;
+      }
+      const parsed = Number(trimmedCap.replace(/,/g, ''));
+      if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1_000_000) {
+        setHomeFacilityError('Maximum capacity must be a whole number between 1 and 1,000,000 (or blank to clear).');
+        return;
+      }
+      maxCapacityPayload = parsed;
+    }
+
+    setSavingHomeFacility(true);
+    try {
+      const res = await updateHomeFacility({
+        ...(trimmedName ? { name: trimmedName } : {}),
+        ...(homeExistingIdDraft !== null ? { existingFacilityId: homeExistingIdDraft } : {}),
+        maxCapacity: maxCapacityPayload,
+      });
+      setHomeFacility({
+        id: res.facility.id,
+        name: res.facility.name,
+        maxCapacity: res.facility.maxCapacity,
+      });
+      setEditingHomeFacility(false);
+      setHomeExistingIdDraft(null);
+      setSuccessMessage(
+        `Updated tracked facility to "${res.facility.name}"${res.facility.maxCapacity != null ? ` (Capacity: ${res.facility.maxCapacity.toLocaleString()})` : ' (Capacity not set)'}.`
+      );
+      await loadEntityCounts(true);
+      await loadAuditLogs(auditCurrentPage, auditPageSize, auditActionFilter, true);
+      if (onDataChanged) onDataChanged();
+    } catch (err: any) {
+      setHomeFacilityError(err?.message || 'Failed to update tracked facility.');
+    } finally {
+      setSavingHomeFacility(false);
     }
   };
 
@@ -2459,6 +2541,245 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
         )}
       </View>
 
+      {/* Section 4b: Tracked ("Here") Facility Configuration (Admin-Only) */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={{ flex: 1, minWidth: 220 }}>
+            <Text style={styles.cardTitle}>🏠 Tracked Facility (&ldquo;Here&rdquo;)</Text>
+            <Text style={styles.cardSubtitle}>
+              Canonical facility entry representing the location tracked by this system (in-custody population). Setting its public capacity enables over-capacity alerts on the Dashboard and Historical Census.
+            </Text>
+          </View>
+          {!editingHomeFacility && (
+            <TouchableOpacity
+              style={[styles.secondaryButton, { alignSelf: 'flex-start' }]}
+              onPress={handleOpenEditHomeFacility}
+              accessibilityRole="button"
+              accessibilityLabel="Change tracked facility name or capacity"
+            >
+              <Text style={styles.secondaryButtonText}>✏️ Change Facility / Capacity</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {loadingEntityCounts ? (
+          <View style={styles.loadingContainer}>
+            <ActivityIndicator size="small" color={theme.primaryText} />
+          </View>
+        ) : !editingHomeFacility ? (
+          (() => {
+            const displayName = homeFacility?.name || 'This Facility';
+            const cap = homeFacility?.maxCapacity ?? null;
+            const inCustody = homeCurrentCount ?? 0;
+            const pct = cap && cap > 0 ? Number(((inCustody / cap) * 100).toFixed(1)) : null;
+            const isOver = cap !== null && inCustody > cap;
+            const isNear = !isOver && pct !== null && pct >= 90;
+            return (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  flexWrap: 'wrap',
+                  gap: 16,
+                  alignItems: 'center',
+                  padding: 14,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: isOver ? theme.dangerBorder : theme.border,
+                  backgroundColor: isOver ? theme.dangerBg : theme.surfaceSubtle,
+                }}
+              >
+                <View style={{ minWidth: 180 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: theme.textMuted, textTransform: 'uppercase' }}>
+                    Tracked Facility Name
+                  </Text>
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: theme.textPrimary, marginTop: 2 }}>
+                    {displayName}
+                  </Text>
+                </View>
+
+                <View style={{ minWidth: 140 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: theme.textMuted, textTransform: 'uppercase' }}>
+                    Maximum Capacity
+                  </Text>
+                  <Text style={{ fontSize: 16, fontWeight: '800', color: cap != null ? theme.primaryText : theme.textMuted, marginTop: 2 }}>
+                    {cap != null ? cap.toLocaleString() : 'Not set'}
+                  </Text>
+                </View>
+
+                {homeCurrentCount !== null && (
+                  <View style={{ minWidth: 180 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: theme.textMuted, textTransform: 'uppercase' }}>
+                      Current In Custody
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                      <Text
+                        style={{
+                          fontSize: 16,
+                          fontWeight: '800',
+                          color: isOver ? theme.dangerText : isNear ? theme.warningText : theme.successText,
+                        }}
+                      >
+                        {inCustody.toLocaleString()}
+                        {cap != null ? ` / ${cap.toLocaleString()} (${pct}%)` : ''}
+                      </Text>
+                      {isOver && cap !== null && (
+                        <View
+                          style={{
+                            backgroundColor: theme.dangerBgStrong,
+                            borderColor: theme.dangerBorder,
+                            borderWidth: 1,
+                            borderRadius: 999,
+                            paddingHorizontal: 8,
+                            paddingVertical: 2,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: theme.dangerText }}>
+                            🚨 OVER CAPACITY (+{(inCustody - cap).toLocaleString()})
+                          </Text>
+                        </View>
+                      )}
+                      {isNear && (
+                        <View
+                          style={{
+                            backgroundColor: theme.warningBg,
+                            borderColor: theme.warningBorder,
+                            borderWidth: 1,
+                            borderRadius: 999,
+                            paddingHorizontal: 8,
+                            paddingVertical: 2,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: theme.warningText }}>
+                            ⚠️ Near Capacity
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                )}
+              </View>
+            );
+          })()
+        ) : (
+          <View
+            style={{
+              padding: 14,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: theme.accentBorder,
+              backgroundColor: theme.surfaceSubtle,
+              gap: 12,
+            }}
+          >
+            {homeFacilityError && (
+              <View style={styles.errorBox}>
+                <Text style={styles.errorText}>⚠️ {homeFacilityError}</Text>
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+              <View style={{ flex: 2, minWidth: 220 }}>
+                <Text style={styles.inputLabel}>Facility Name</Text>
+                <TextInput
+                  style={styles.textInput}
+                  value={homeNameDraft}
+                  onChangeText={val => {
+                    setHomeNameDraft(val);
+                    if (homeExistingIdDraft !== null) setHomeExistingIdDraft(null);
+                  }}
+                  placeholder="e.g., Greene County Jail"
+                  placeholderTextColor={theme.textSubtle}
+                  editable={!savingHomeFacility}
+                />
+              </View>
+              <View style={{ flex: 1, minWidth: 180 }}>
+                <Text style={styles.inputLabel}>Public Maximum Capacity (Optional)</Text>
+                <TextInput
+                  style={styles.textInput}
+                  value={homeCapDraft}
+                  onChangeText={setHomeCapDraft}
+                  placeholder="e.g., 120 (blank to clear)"
+                  placeholderTextColor={theme.textSubtle}
+                  keyboardType="numeric"
+                  editable={!savingHomeFacility}
+                />
+              </View>
+            </View>
+
+            {otherCanonicalFacilities.length > 0 && (
+              <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 11, fontWeight: '700', color: theme.textMuted }}>
+                  Or designate an existing canonical facility as &ldquo;Here&rdquo;:
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {otherCanonicalFacilities.slice(0, 12).map(fac => {
+                    const selected = homeExistingIdDraft === fac.id;
+                    return (
+                      <TouchableOpacity
+                        key={fac.id}
+                        disabled={savingHomeFacility}
+                        onPress={() => {
+                          if (selected) {
+                            setHomeExistingIdDraft(null);
+                          } else {
+                            setHomeExistingIdDraft(fac.id);
+                            setHomeNameDraft(fac.name);
+                            if (fac.maxCapacity != null) setHomeCapDraft(String(fac.maxCapacity));
+                          }
+                        }}
+                        style={{
+                          paddingHorizontal: 10,
+                          paddingVertical: 5,
+                          borderRadius: 999,
+                          borderWidth: 1,
+                          borderColor: selected ? theme.primaryMid : theme.border,
+                          backgroundColor: selected ? theme.accentTint : theme.surface,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: selected ? '800' : '600',
+                            color: selected ? theme.primaryText : theme.textSecondary,
+                          }}
+                        >
+                          {selected ? '✓ ' : ''}
+                          {fac.name}
+                          {fac.maxCapacity != null ? ` (Cap ${fac.maxCapacity.toLocaleString()})` : ''}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              <TouchableOpacity
+                style={[styles.primaryButton, savingHomeFacility && { opacity: 0.6 }]}
+                disabled={savingHomeFacility}
+                onPress={handleSaveHomeFacility}
+              >
+                <Text style={styles.primaryButtonText}>
+                  {savingHomeFacility ? 'Saving...' : '💾 Save Tracked Facility'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.secondaryButton}
+                disabled={savingHomeFacility}
+                onPress={() => {
+                  setEditingHomeFacility(false);
+                  setHomeFacilityError(null);
+                  setHomeExistingIdDraft(null);
+                }}
+              >
+                <Text style={styles.secondaryButtonText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </View>
+
       {/* Section 5: Normalized Relational Entities (Live D1 Counts) */}
       <View style={styles.card}>
         <View style={styles.cardHeader}>
@@ -2921,7 +3242,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       <AdminEntityInspectorModal
         visible={inspectedEntityTable !== null}
         table={inspectedEntityTable}
-        onClose={() => setInspectedEntityTable(null)}
+        onClose={() => {
+          setInspectedEntityTable(null);
+          loadEntityCounts(true);
+        }}
       />
 
       {/* Modal: Per-Row Staging Import Report */}

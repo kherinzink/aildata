@@ -194,6 +194,16 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
   // Unified Analytics Values (Server-calculated, client fallback only if offline)
   const activeCount = serverStats ? serverStats.currentCount : fallbackAnalytics.currentCount;
   const releasedCount = serverStats ? serverStats.releasedCount : fallbackAnalytics.releasedCount;
+  const homeFacility = serverStats?.homeFacility ?? null;
+  const homeMaxCapacity =
+    homeFacility?.maxCapacity != null && homeFacility.maxCapacity > 0
+      ? homeFacility.maxCapacity
+      : null;
+  const capacityUtilizationPct =
+    homeMaxCapacity !== null ? Number(((activeCount / homeMaxCapacity) * 100).toFixed(1)) : null;
+  const isOverCapacity = homeMaxCapacity !== null && activeCount > homeMaxCapacity;
+  const isNearCapacity = !isOverCapacity && capacityUtilizationPct !== null && capacityUtilizationPct >= 90;
+  const overCapacityBy = isOverCapacity && homeMaxCapacity !== null ? activeCount - homeMaxCapacity : 0;
   const penpalPercent = serverStats 
     ? (serverStats.currentCount > 0 ? ((serverStats.withPenpalCount / serverStats.currentCount) * 100).toFixed(1) : '0.0')
     : fallbackAnalytics.penpalPercentage;
@@ -279,9 +289,106 @@ export function DashboardView({ records = EMPTY_RECORDS, refreshKey = 0, storage
 
       {/* Top Metric Cards */}
       <View style={styles.grid}>
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>🟢 Current In Custody</Text>
-          <Text style={[styles.cardValue, { color: theme.successText }]}>{activeCount.toLocaleString()}</Text>
+        <View
+          style={[
+            styles.card,
+            isOverCapacity && {
+              borderColor: theme.dangerBorder,
+              borderLeftColor: theme.dangerSolid,
+              borderLeftWidth: 4,
+              backgroundColor: theme.dangerBg,
+            },
+            isNearCapacity && {
+              borderColor: theme.warningBorder,
+              borderLeftColor: theme.warningText,
+              borderLeftWidth: 4,
+            },
+          ]}
+        >
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <Text style={styles.cardTitle}>
+              {isOverCapacity ? '🚨 Current In Custody' : '🟢 Current In Custody'}
+            </Text>
+            {isOverCapacity && (
+              <View style={[styles.kpiPill, { backgroundColor: theme.dangerBgStrong, borderColor: theme.dangerBorder }]}>
+                <Text style={[styles.kpiPillText, { color: theme.dangerText }]}>
+                  OVER CAPACITY (+{overCapacityBy.toLocaleString()})
+                </Text>
+              </View>
+            )}
+            {isNearCapacity && (
+              <View style={[styles.kpiPill, { backgroundColor: theme.warningBg, borderColor: theme.warningBorder }]}>
+                <Text style={[styles.kpiPillText, { color: theme.warningText }]}>
+                  NEAR CAPACITY
+                </Text>
+              </View>
+            )}
+          </View>
+          {homeFacility?.name && (
+            <Text style={{ fontSize: 11, fontWeight: '600', color: theme.textMuted, marginTop: 2 }}>
+              🏠 {homeFacility.name}
+            </Text>
+          )}
+          <Text
+            style={[
+              styles.cardValue,
+              {
+                color: isOverCapacity
+                  ? theme.dangerText
+                  : isNearCapacity
+                    ? theme.warningText
+                    : theme.successText,
+              },
+            ]}
+          >
+            {activeCount.toLocaleString()}
+            {homeMaxCapacity !== null && (
+              <Text style={{ fontSize: 15, fontWeight: '600', color: theme.textMuted }}>
+                {' '}/ {homeMaxCapacity.toLocaleString()}
+              </Text>
+            )}
+          </Text>
+          {homeMaxCapacity !== null && capacityUtilizationPct !== null && (
+            <View style={{ marginTop: 6 }}>
+              <View
+                style={{
+                  height: 6,
+                  borderRadius: 999,
+                  backgroundColor: theme.surfaceSubtle,
+                  overflow: 'hidden',
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                }}
+              >
+                <View
+                  style={{
+                    height: '100%',
+                    width: `${Math.min(100, Math.max(0, capacityUtilizationPct))}%`,
+                    backgroundColor: isOverCapacity
+                      ? theme.dangerSolid
+                      : isNearCapacity
+                        ? theme.warningText
+                        : theme.successText,
+                  }}
+                />
+              </View>
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: '700',
+                  marginTop: 4,
+                  color: isOverCapacity
+                    ? theme.dangerText
+                    : isNearCapacity
+                      ? theme.warningText
+                      : theme.textMuted,
+                }}
+              >
+                {capacityUtilizationPct}% of capacity
+                {isOverCapacity ? ` (${overCapacityBy.toLocaleString()} over)` : ''}
+              </Text>
+            </View>
+          )}
         </View>
         <View style={styles.card}>
           <Text style={styles.cardTitle}>🔴 Released / Transferred</Text>

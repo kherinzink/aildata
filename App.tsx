@@ -396,9 +396,9 @@ function AppWorkspace({
         {!isPenpal && activeTab === 'change_reports' && canModify && (
           <ChangeReportsView refreshKey={refreshKey} onDataChanged={loadData} />
         )}
-        {!isPenpal && activeTab === 'analytics' && canAccessAnalytics && <AnalyticsView onDataChanged={loadData} />}
+        {!isPenpal && activeTab === 'analytics' && canAccessAnalytics && <AnalyticsView onDataChanged={loadData} isAdmin={isAdmin} />}
         {!isPenpal && activeTab === 'spreadsheet' && <SpreadsheetView refreshKey={refreshKey} />}
-        {!isPenpal && activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} />}
+        {!isPenpal && activeTab === 'import' && canModify && <ImportFileView onImportComplete={loadData} isAdmin={isAdmin} />}
         {!isPenpal && activeTab === 'admin' && isAdmin && (
           <AdminView 
             currentUser={currentUser}
