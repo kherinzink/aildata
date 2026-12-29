@@ -2812,6 +2812,213 @@ export default {
         const stmt = env.DB.prepare(query).bind(...selectParams, ...fromParams, ...whereParams, limit, offset);
 
         const { results } = await stmt.all();
+
+        // For My Penpals (`?myMatches=true`), attach the last 3 visible correspondence log notes AND
+        // last 3 visible logged support amounts per detainee, enforcing the exact same visibility,
+        // temporal-cutoff, admin-hidden, and email-redaction rules.
+        if (scopeToMyMatches && Array.isArray(results) && results.length > 0) {
+          const detaineeIds = results
+            .map((r: any) => String(r.id || ''))
+            .filter(Boolean);
+          const recentNotesMap = new Map<string, any[]>();
+          const recentSupportMap = new Map<string, any[]>();
+          const supportCountMap = new Map<string, number>();
+          const chunkSize = 80;
+
+          for (let i = 0; i < detaineeIds.length; i += chunkSize) {
+            const chunk = detaineeIds.slice(i, i + chunkSize);
+            const placeholders = chunk.map(() => '?').join(', ');
+            let notesQuery: string;
+            let notesParams: any[];
+            let supportQuery: string;
+            let supportCountQuery: string;
+            let supportParams: any[];
+
+            if (isPenpalScopedList) {
+              notesQuery = `
+                SELECT id, detainee_id, author_user_id, author_name, note, created_at, is_hidden
+                FROM (
+                  SELECT
+                    cn.id,
+                    cn.detainee_id,
+                    cn.author_user_id,
+                    cn.author_name,
+                    cn.note,
+                    cn.created_at,
+                    COALESCE(cn.is_hidden, 0) AS is_hidden,
+                    ROW_NUMBER() OVER (PARTITION BY cn.detainee_id ORDER BY cn.created_at DESC, cn.id DESC) AS rn
+                  FROM correspondence_notes cn
+                  LEFT JOIN user cu ON cu.id = cn.author_user_id
+                  WHERE cn.detainee_id IN (${placeholders})
+                    AND COALESCE(cn.is_hidden, 0) = 0
+                    AND (
+                      cn.author_user_id = ?
+                      OR (
+                        COALESCE(cu.role, '') != 'penpal'
+                        AND (
+                          EXISTS (
+                            SELECT 1 FROM correspondence cp_act
+                            WHERE cp_act.detainee_id = cn.detainee_id
+                              AND cp_act.penpal_user_id = ?
+                              AND COALESCE(cp_act.is_active, 1) = 1
+                          )
+                          OR cn.created_at <= COALESCE(
+                            (SELECT MAX(cp_end.ended_at) FROM correspondence cp_end WHERE cp_end.detainee_id = cn.detainee_id AND cp_end.penpal_user_id = ?),
+                            ''
+                          )
+                        )
+                      )
+                    )
+                )
+                WHERE rn <= 3
+                ORDER BY detainee_id ASC, created_at DESC, id DESC
+              `;
+              notesParams = [...chunk, authUser.id, authUser.id, authUser.id];
+              supportQuery = `
+                SELECT id, detainee_id, product_type, product_other_detail, amount_cents, report_date, notes, submitted_by_name
+                FROM (
+                  SELECT
+                    r.id,
+                    r.detainee_id,
+                    r.product_type,
+                    r.product_other_detail,
+                    r.amount_cents,
+                    r.report_date,
+                    r.notes,
+                    r.submitted_by_name,
+                    ROW_NUMBER() OVER (PARTITION BY r.detainee_id ORDER BY r.report_date DESC, r.id DESC) AS rn
+                  FROM penpal_support_reports r
+                  WHERE r.detainee_id IN (${placeholders})
+                    AND r.submitted_by_user_id = ?
+                )
+                WHERE rn <= 3
+                ORDER BY detainee_id ASC, report_date DESC, id DESC
+              `;
+              supportCountQuery = `
+                SELECT detainee_id, COUNT(*) AS cnt
+                FROM penpal_support_reports
+                WHERE detainee_id IN (${placeholders})
+                  AND submitted_by_user_id = ?
+                GROUP BY detainee_id
+              `;
+              supportParams = [...chunk, authUser.id];
+            } else {
+              const hiddenClause = authUser.role === 'admin' ? '' : 'AND COALESCE(cn.is_hidden, 0) = 0';
+              notesQuery = `
+                SELECT id, detainee_id, author_user_id, author_name, author_email, note, created_at, is_hidden
+                FROM (
+                  SELECT
+                    cn.id,
+                    cn.detainee_id,
+                    cn.author_user_id,
+                    cn.author_name,
+                    cn.author_email,
+                    cn.note,
+                    cn.created_at,
+                    COALESCE(cn.is_hidden, 0) AS is_hidden,
+                    ROW_NUMBER() OVER (PARTITION BY cn.detainee_id ORDER BY cn.created_at DESC, cn.id DESC) AS rn
+                  FROM correspondence_notes cn
+                  WHERE cn.detainee_id IN (${placeholders})
+                    ${hiddenClause}
+                )
+                WHERE rn <= 3
+                ORDER BY detainee_id ASC, created_at DESC, id DESC
+              `;
+              notesParams = [...chunk];
+              supportQuery = `
+                SELECT id, detainee_id, product_type, product_other_detail, amount_cents, report_date, notes, submitted_by_name, submitted_by_email
+                FROM (
+                  SELECT
+                    r.id,
+                    r.detainee_id,
+                    r.product_type,
+                    r.product_other_detail,
+                    r.amount_cents,
+                    r.report_date,
+                    r.notes,
+                    r.submitted_by_name,
+                    r.submitted_by_email,
+                    ROW_NUMBER() OVER (PARTITION BY r.detainee_id ORDER BY r.report_date DESC, r.id DESC) AS rn
+                  FROM penpal_support_reports r
+                  WHERE r.detainee_id IN (${placeholders})
+                )
+                WHERE rn <= 3
+                ORDER BY detainee_id ASC, report_date DESC, id DESC
+              `;
+              supportCountQuery = `
+                SELECT detainee_id, COUNT(*) AS cnt
+                FROM penpal_support_reports
+                WHERE detainee_id IN (${placeholders})
+                GROUP BY detainee_id
+              `;
+              supportParams = [...chunk];
+            }
+
+            const [notesRes, supportRes, supportCntRes] = await Promise.all([
+              env.DB.prepare(notesQuery).bind(...notesParams).all<any>(),
+              env.DB.prepare(supportQuery).bind(...supportParams).all<any>(),
+              env.DB.prepare(supportCountQuery).bind(...supportParams).all<any>(),
+            ]);
+
+            for (const row of notesRes.results || []) {
+              const detId = String(row.detainee_id);
+              const list = recentNotesMap.get(detId) || [];
+              if (isPenpalScopedList) {
+                const isOwn = row.author_user_id === authUser.id;
+                list.push({
+                  id: Number(row.id),
+                  detainee_id: detId,
+                  author_name: row.author_name || (isOwn ? 'You' : 'Staff'),
+                  author_email: null,
+                  note: row.note,
+                  created_at: row.created_at,
+                  is_hidden: 0,
+                });
+              } else {
+                list.push({
+                  id: Number(row.id),
+                  detainee_id: detId,
+                  author_name: row.author_name || row.author_email || 'Staff',
+                  author_email: row.author_email || null,
+                  note: row.note,
+                  created_at: row.created_at,
+                  is_hidden: authUser.role === 'admin' ? Number(row.is_hidden || 0) : 0,
+                });
+              }
+              recentNotesMap.set(detId, list);
+            }
+
+            for (const row of supportRes.results || []) {
+              const detId = String(row.detainee_id);
+              const list = recentSupportMap.get(detId) || [];
+              list.push({
+                id: Number(row.id),
+                detainee_id: detId,
+                product_type: row.product_type,
+                product_other_detail: row.product_other_detail ?? null,
+                amount_cents: Number(row.amount_cents || 0),
+                report_date: row.report_date,
+                notes: row.notes ?? null,
+                submitted_by_name: isPenpalScopedList
+                  ? (row.submitted_by_name || 'You')
+                  : (row.submitted_by_name || row.submitted_by_email || 'Staff'),
+              });
+              recentSupportMap.set(detId, list);
+            }
+
+            for (const row of supportCntRes.results || []) {
+              supportCountMap.set(String(row.detainee_id), Number(row.cnt || 0));
+            }
+          }
+
+          for (const item of results as any[]) {
+            const detId = String(item.id);
+            item.recent_notes = recentNotesMap.get(detId) || [];
+            item.recent_support_reports = recentSupportMap.get(detId) || [];
+            item.support_report_count = supportCountMap.get(detId) || 0;
+          }
+        }
+
         return new Response(JSON.stringify({ results, total }), { status: 200, headers: corsHeaders });
       }
 

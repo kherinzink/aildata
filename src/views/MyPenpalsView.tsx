@@ -530,14 +530,100 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                       <Text style={styles.infoValue}>{formatShortDate(item.my_ended_at)}</Text>
                     </View>
                   )}
+                  <View style={styles.infoItemFull}>
+                    <Text style={styles.infoLabel}>Location / Corr. Note</Text>
+                    <Text style={styles.infoValue}>{item.loc_note || '—'}</Text>
+                  </View>
                 </View>
 
-                {item.loc_note ? (
-                  <View style={styles.locNoteBox}>
-                    <Text style={styles.locNoteLabel}>Location / Correspondence Note:</Text>
-                    <Text style={styles.locNoteValue}>{item.loc_note}</Text>
+                <View style={styles.recentActivityRow}>
+                  <View style={styles.recentNotesBox}>
+                    <View style={styles.recentNotesHeader}>
+                      <Text style={styles.recentNotesTitle}>📝 Recent Log Notes</Text>
+                      {(item.note_count ?? 0) > 0 && (
+                        <Text style={styles.recentNotesCount}>
+                          {(item.note_count ?? 0) > 3
+                            ? `Last 3 of ${item.note_count}`
+                            : `${item.note_count} ${item.note_count === 1 ? 'note' : 'notes'}`}
+                        </Text>
+                      )}
+                    </View>
+                    {Array.isArray(item.recent_notes) && item.recent_notes.length > 0 ? (
+                      <View style={styles.recentNotesList}>
+                        {item.recent_notes.slice(0, 3).map(n => (
+                          <View key={n.id} style={styles.recentNoteRow}>
+                            <View style={styles.recentNoteMetaRow}>
+                              <Text style={styles.recentNoteMeta}>
+                                {formatShortDate(n.created_at)}
+                                {n.author_name ? ` • ${n.author_name}` : ''}
+                              </Text>
+                              {Boolean(n.is_hidden) && (
+                                <Text style={styles.recentNoteHiddenBadge}>🔒 HIDDEN</Text>
+                              )}
+                            </View>
+                            <Text style={styles.recentNoteText} numberOfLines={3}>
+                              {n.note}
+                            </Text>
+                          </View>
+                        ))}
+                      </View>
+                    ) : (
+                      <Text style={styles.recentNotesEmpty}>No log notes recorded yet.</Text>
+                    )}
                   </View>
-                ) : null}
+
+                  <View style={styles.recentNotesBox}>
+                    <View style={styles.recentNotesHeader}>
+                      <Text style={styles.recentNotesTitle}>💳 Recent Logged Amounts</Text>
+                      {(item.support_report_count ?? 0) > 0 && (
+                        <Text style={styles.recentNotesCount}>
+                          {(item.support_report_count ?? 0) > 3
+                            ? `Last 3 of ${item.support_report_count}`
+                            : `${item.support_report_count} logged`}
+                        </Text>
+                      )}
+                    </View>
+                    {Array.isArray(item.recent_support_reports) && item.recent_support_reports.length > 0 ? (
+                      <View style={styles.recentNotesList}>
+                        {item.recent_support_reports.slice(0, 3).map(rep => {
+                          const productLabel =
+                            rep.product_type === 'Other' && rep.product_other_detail
+                              ? `Other (${rep.product_other_detail})`
+                              : rep.product_type;
+                          const amtFormatted = `$${(Number(rep.amount_cents || 0) / 100).toLocaleString('en-US', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}`;
+                          return (
+                            <View key={rep.id} style={styles.recentNoteRow}>
+                              <View style={styles.recentAmountTopRow}>
+                                <View style={{ flex: 1 }}>
+                                  <Text style={styles.recentAmountTitle} numberOfLines={1}>
+                                    {productLabel}
+                                  </Text>
+                                  <Text style={styles.recentNoteMeta}>
+                                    {formatShortDate(rep.report_date)}
+                                    {rep.submitted_by_name ? ` • ${rep.submitted_by_name}` : ''}
+                                  </Text>
+                                </View>
+                                <View style={styles.recentAmountBadge}>
+                                  <Text style={styles.recentAmountBadgeText}>{amtFormatted}</Text>
+                                </View>
+                              </View>
+                              {Boolean(rep.notes) && (
+                                <Text style={styles.recentNoteText} numberOfLines={2}>
+                                  {rep.notes}
+                                </Text>
+                              )}
+                            </View>
+                          );
+                        })}
+                      </View>
+                    ) : (
+                      <Text style={styles.recentNotesEmpty}>No amounts logged yet.</Text>
+                    )}
+                  </View>
+                </View>
 
                 {itemReports.length > 0 && (
                   <View style={styles.myReportsBox}>
@@ -1016,11 +1102,63 @@ const baseStyles = StyleSheet.create({
   departedText: { color: '#92400e' },
   infoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   infoItem: { minWidth: 120, flex: 1 },
+  infoItemFull: { width: '100%', flexBasis: '100%' },
   infoLabel: { fontSize: 10, fontWeight: '700', color: '#64748b', textTransform: 'uppercase' },
   infoValue: { fontSize: 13, fontWeight: '600', color: '#1e293b', marginTop: 2 },
-  locNoteBox: { backgroundColor: '#f2fafb', borderRadius: 8, padding: 10, borderWidth: 1, borderColor: '#e2e8f0' },
-  locNoteLabel: { fontSize: 11, fontWeight: '700', color: '#475569' },
-  locNoteValue: { fontSize: 13, color: '#1e293b', marginTop: 2 },
+  recentActivityRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    alignItems: 'stretch',
+  },
+  recentNotesBox: {
+    flex: 1,
+    minWidth: 260,
+    backgroundColor: '#f2fafb',
+    borderRadius: 8,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 6,
+  },
+  recentNotesHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  recentNotesTitle: { fontSize: 11, fontWeight: '700', color: '#475569', textTransform: 'uppercase' },
+  recentNotesCount: { fontSize: 11, fontWeight: '600', color: '#64748b' },
+  recentNotesList: { gap: 6 },
+  recentNoteRow: {
+    backgroundColor: '#ffffff',
+    borderRadius: 6,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+  },
+  recentNoteMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  recentNoteMeta: { fontSize: 10, fontWeight: '700', color: '#64748b' },
+  recentNoteHiddenBadge: { fontSize: 10, fontWeight: '800', color: '#b91c1c' },
+  recentNoteText: { fontSize: 12, color: '#1e293b', marginTop: 2, lineHeight: 17 },
+  recentNotesEmpty: { fontSize: 12, color: '#94a3b8', fontStyle: 'italic' },
+  recentAmountTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  recentAmountTitle: { fontSize: 12, fontWeight: '700', color: '#0f172a' },
+  recentAmountBadge: {
+    backgroundColor: '#dcfce7',
+    borderWidth: 1,
+    borderColor: '#86efac',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  recentAmountBadgeText: { fontSize: 11, fontWeight: '800', color: '#166534' },
   cardFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
   primaryBtn: { backgroundColor: '#1c576d', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 8 },
   primaryBtnText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },

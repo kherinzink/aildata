@@ -74,6 +74,26 @@ export interface DetaineeSummary {
   penpal_user_id?: string | null;
   loc_note?: string;
   note_count?: number;
+  recent_notes?: {
+    id: number;
+    detainee_id: string;
+    author_name?: string | null;
+    author_email?: string | null;
+    note: string;
+    created_at: string;
+    is_hidden?: number | boolean;
+  }[];
+  support_report_count?: number;
+  recent_support_reports?: {
+    id: number;
+    detainee_id: string;
+    product_type: string;
+    product_other_detail?: string | null;
+    amount_cents: number;
+    report_date: string;
+    notes?: string | null;
+    submitted_by_name?: string | null;
+  }[];
   my_match_active?: number | boolean;
   my_assigned_at?: string | null;
   my_ended_at?: string | null;
