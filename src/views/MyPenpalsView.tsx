@@ -476,7 +476,10 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                   <View style={{ flex: 1 }}>
                     <Text style={styles.detaineeName}>{item.name || 'Unnamed Detainee'}</Text>
                     <Text style={styles.detaineeMeta}>
-                      Jacket: {item.jacket_number || 'N/A'} • A-Num: {item.ice_case_number || 'N/A'} • {item.country || 'Unknown'}
+                      Jacket:{' '}
+                      <Text style={styles.detaineeMetaValue}>{item.jacket_number || 'N/A'}</Text> • A-Num:{' '}
+                      <Text style={styles.detaineeMetaValue}>{item.ice_case_number || 'N/A'}</Text> •{' '}
+                      <Text style={styles.detaineeMetaValue}>{item.country || 'Unknown'}</Text>
                     </Text>
                   </View>
                   <View style={styles.badgeCol}>
@@ -1091,6 +1094,7 @@ const baseStyles = StyleSheet.create({
   matchHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, flexWrap: 'wrap' },
   detaineeName: { fontSize: 17, fontWeight: '700', color: '#0f172a' },
   detaineeMeta: { fontSize: 12, color: '#64748b', marginTop: 3 },
+  detaineeMetaValue: { fontWeight: '700', color: '#475569' },
   badgeCol: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' },
   statusBadge: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 12, borderWidth: 1 },
   statusBadgeText: { fontSize: 10, fontWeight: '700' },
