@@ -68,7 +68,7 @@ interface AdminViewProps {
 
 const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
   {
-    label: 'Authentication',
+    label: 'Auth',
     actions: [
       'LOGIN_SUCCESS',
       'LOGIN_FAILED',
@@ -97,21 +97,21 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
     ],
   },
   {
-    label: 'Records & Edits',
+    label: 'Detainees & Legal',
     actions: [
       'DETAINEE_UPDATED',
       'DETAINED_RECORD_EDITED',
       'CHARGE_MODIFIED',
       'LEGAL_PROCEEDING_MODIFIED',
       'CORRESPONDENCE_MODIFIED',
+    ],
+  },
+  {
+    label: 'Penpals & Reports',
+    actions: [
       'CORRESPONDENCE_NOTE_ADDED',
       'CORRESPONDENCE_NOTE_HIDDEN',
       'CORRESPONDENCE_NOTE_UNHIDDEN',
-      'CHANGE_REPORT_SUBMITTED',
-      'CHANGE_REPORT_APPROVED',
-      'CHANGE_REPORT_REJECTED',
-      'SUPPORT_REPORT_SUBMITTED',
-      'SUPPORT_REPORT_DELETED',
       'CORRESPONDENCE_AUTO_ENDED',
       'PENPAL_ACCOUNT_LINKED',
       'PENPAL_GROUP_CREATED',
@@ -119,6 +119,16 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
       'PENPAL_GROUP_DELETED',
       'PENPAL_GROUP_MEMBER_ADDED',
       'PENPAL_GROUP_MEMBER_REMOVED',
+      'CHANGE_REPORT_SUBMITTED',
+      'CHANGE_REPORT_APPROVED',
+      'CHANGE_REPORT_REJECTED',
+      'SUPPORT_REPORT_SUBMITTED',
+      'SUPPORT_REPORT_DELETED',
+    ],
+  },
+  {
+    label: 'Facilities',
+    actions: [
       'HOME_FACILITY_UPDATED',
       'FACILITY_CREATED',
       'FACILITY_CAPACITY_UPDATED',
@@ -132,7 +142,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
     ],
   },
   {
-    label: 'Ingestion & Export',
+    label: 'Imports & Exports',
     actions: [
       'INGESTION_ANALYZED',
       'CURATED_INGESTION_COMMITTED',
@@ -147,7 +157,7 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
     ],
   },
   {
-    label: 'Deletions & Maintenance',
+    label: 'Deletions & Maint',
     actions: [
       'RETENTION_PURGE',
       'CATEGORY_STAGING_DELETED',
@@ -161,6 +171,12 @@ const AUDIT_ACTION_GROUPS: { label: string; actions: readonly string[] }[] = [
 ];
 
 const KNOWN_AUDIT_ACTIONS = new Set(AUDIT_ACTION_GROUPS.flatMap(g => g.actions));
+
+const formatAuditActionLabel = (action: string): string =>
+  action
+    .split('_')
+    .map(w => (w ? w.charAt(0) + w.slice(1).toLowerCase() : ''))
+    .join(' ');
 
 const formatUserAgentSummary = (ua?: string | null): string => {
   if (!ua || !ua.trim()) return 'Unknown device / browser';
@@ -305,9 +321,13 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   // State: Audit Logs
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [loadingAuditLogs, setLoadingAuditLogs] = useState<boolean>(true);
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<string>('ALL');
   const [auditActionFilter, setAuditActionFilter] = useState<string>('ALL');
   const [availableAuditActions, setAvailableAuditActions] = useState<string[]>([]);
-  const [auditFiltersExpanded, setAuditFiltersExpanded] = useState<boolean>(true);
+  const [auditActionCounts, setAuditActionCounts] = useState<Record<string, number>>({});
+  const [auditActionPickerOpen, setAuditActionPickerOpen] = useState<boolean>(false);
+  const [auditActionSearch, setAuditActionSearch] = useState<string>('');
+  const [auditOnlyWithEvents, setAuditOnlyWithEvents] = useState<boolean>(false);
   const [selectedLogMetadata, setSelectedLogMetadata] = useState<AuditLogEntry | null>(null);
   const [auditTotalCount, setAuditTotalCount] = useState<number>(0);
   const [auditCurrentPage, setAuditCurrentPage] = useState<number>(1);
@@ -318,6 +338,41 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     if (extraActions.length === 0) return AUDIT_ACTION_GROUPS;
     return [...AUDIT_ACTION_GROUPS, { label: 'Other', actions: extraActions }];
   }, [availableAuditActions]);
+
+  const auditTotalAllEvents = useMemo(
+    () => Object.values(auditActionCounts).reduce((sum, n) => sum + Number(n || 0), 0),
+    [auditActionCounts]
+  );
+
+  const auditCategoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const g of auditActionGroups) {
+      counts[g.label] = g.actions.reduce((sum, act) => sum + Number(auditActionCounts[act] || 0), 0);
+    }
+    return counts;
+  }, [auditActionGroups, auditActionCounts]);
+
+  const filteredPickerActions = useMemo(() => {
+    const q = auditActionSearch.trim().toLowerCase();
+    const groupsToScan =
+      q.length > 0 || auditCategoryFilter === 'ALL'
+        ? auditActionGroups
+        : auditActionGroups.filter(g => g.label === auditCategoryFilter);
+
+    const items: { action: string; label: string; group: string; count: number }[] = [];
+    for (const g of groupsToScan) {
+      for (const act of g.actions) {
+        const count = Number(auditActionCounts[act] || 0);
+        if (auditOnlyWithEvents && count === 0) continue;
+        const label = formatAuditActionLabel(act);
+        if (q && !act.toLowerCase().includes(q) && !label.toLowerCase().includes(q) && !g.label.toLowerCase().includes(q)) {
+          continue;
+        }
+        items.push({ action: act, label, group: g.label, count });
+      }
+    }
+    return items;
+  }, [auditActionGroups, auditActionCounts, auditCategoryFilter, auditActionSearch, auditOnlyWithEvents]);
 
   // State: Imported Files / Batches & Import Report Modal
   const [categories, setCategories] = useState<CategoryBreakdown[]>([]);
@@ -432,17 +487,29 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     page: number = auditCurrentPage,
     size: number = auditPageSize,
     action: string = auditActionFilter,
-    isSilent: boolean = false
+    isSilent: boolean = false,
+    category: string = auditCategoryFilter
   ) => {
     if (!isSilent) setLoadingAuditLogs(true);
     try {
-      const actionParam = action === 'ALL' ? undefined : action;
+      let filterParam: string | string[] | undefined = undefined;
+      if (action && action !== 'ALL') {
+        filterParam = action;
+      } else if (category && category !== 'ALL') {
+        const grp = auditActionGroups.find(g => g.label === category);
+        if (grp && grp.actions.length > 0) {
+          filterParam = [...grp.actions];
+        }
+      }
       const offset = (page - 1) * size;
-      const res = await getAuditLogs(size, offset, actionParam);
+      const res = await getAuditLogs(size, offset, filterParam);
       setAuditLogs(res.logs || []);
       setAuditTotalCount(typeof res.total === 'number' ? res.total : (res.logs || []).length);
       if (Array.isArray(res.availableActions)) {
         setAvailableAuditActions(res.availableActions);
+      }
+      if (res.actionCounts && typeof res.actionCounts === 'object') {
+        setAuditActionCounts(res.actionCounts);
       }
     } catch (err: any) {
       console.error('Failed to load audit logs:', err);
@@ -453,7 +520,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
   const handleAuditPageChange = (newPage: number) => {
     setAuditCurrentPage(newPage);
-    loadAuditLogs(newPage, auditPageSize, auditActionFilter, false);
+    loadAuditLogs(newPage, auditPageSize, auditActionFilter, false, auditCategoryFilter);
   };
 
   const loadCategories = async (isSilent: boolean = false) => {
@@ -645,8 +712,8 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 
   useEffect(() => {
     setAuditCurrentPage(1);
-    loadAuditLogs(1, auditPageSize, auditActionFilter, true);
-  }, [auditActionFilter, auditPageSize]);
+    loadAuditLogs(1, auditPageSize, auditActionFilter, true, auditCategoryFilter);
+  }, [auditCategoryFilter, auditActionFilter, auditPageSize]);
 
   const handleSaveUserDisplayName = async () => {
     if (!editNameModalUser) return;
@@ -2078,59 +2145,217 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           </Text>
         </View>
 
-        {/* Action Filter Toolbar */}
+        {/* Compact 2-Row Audit Filter Bar: Category Pills + Bounded Searchable Action Picker */}
         <View style={styles.toolbar}>
           <View style={styles.auditFilterContainer}>
+            {/* Row 1: Category Pills (with live event counts) */}
             <View style={styles.auditFilterHeaderRow}>
-              <Text style={styles.filterLabel}>Filter Action:</Text>
+              <Text style={styles.filterLabel}>Category:</Text>
               <TouchableOpacity
-                style={[styles.filterPill, auditActionFilter === 'ALL' && styles.filterPillActive]}
-                onPress={() => setAuditActionFilter('ALL')}
+                style={[
+                  styles.filterPill,
+                  auditCategoryFilter === 'ALL' && auditActionFilter === 'ALL' && styles.filterPillActive,
+                ]}
+                onPress={() => {
+                  setAuditCategoryFilter('ALL');
+                  setAuditActionFilter('ALL');
+                }}
               >
-                <Text style={[styles.filterPillText, auditActionFilter === 'ALL' && styles.filterPillTextActive]}>
-                  ALL
-                </Text>
-              </TouchableOpacity>
-              {auditActionFilter !== 'ALL' && (
-                <TouchableOpacity
-                  style={[styles.filterPill, styles.filterPillActive]}
-                  onPress={() => setAuditActionFilter('ALL')}
+                <Text
+                  style={[
+                    styles.filterPillText,
+                    auditCategoryFilter === 'ALL' && auditActionFilter === 'ALL' && styles.filterPillTextActive,
+                  ]}
                 >
-                  <Text style={[styles.filterPillText, styles.filterPillTextActive]}>
-                    {auditActionFilter} ✕
-                  </Text>
-                </TouchableOpacity>
-              )}
-              <TouchableOpacity
-                style={styles.auditFilterToggle}
-                onPress={() => setAuditFiltersExpanded(prev => !prev)}
-              >
-                <Text style={styles.auditFilterToggleText}>
-                  {auditFiltersExpanded ? 'Hide Action Types ▴' : 'Show All Action Types ▾'}
+                  All{auditTotalAllEvents > 0 ? ` (${auditTotalAllEvents.toLocaleString()})` : ''}
                 </Text>
               </TouchableOpacity>
+              {auditActionGroups.map(group => {
+                const count = auditCategoryCounts[group.label] ?? 0;
+                const isSelected = auditCategoryFilter === group.label && auditActionFilter === 'ALL';
+                return (
+                  <TouchableOpacity
+                    key={group.label}
+                    style={[styles.filterPill, isSelected && styles.filterPillActive]}
+                    onPress={() => {
+                      setAuditCategoryFilter(group.label);
+                      setAuditActionFilter('ALL');
+                    }}
+                  >
+                    <Text style={[styles.filterPillText, isSelected && styles.filterPillTextActive]}>
+                      {group.label} ({count.toLocaleString()})
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
 
-            {auditFiltersExpanded && (
-              <View style={styles.auditGroupsWrapper}>
-                {auditActionGroups.map(group => (
-                  <View key={group.label} style={styles.auditCategoryRow}>
-                    <Text style={styles.auditCategoryLabel}>{group.label}:</Text>
-                    <View style={styles.auditFilterGroup}>
-                      {group.actions.map(act => (
+            {/* Row 2: Compact Specific-Action Selector + Clear */}
+            <View style={styles.auditFilterHeaderRow}>
+              <Text style={styles.filterLabel}>Action:</Text>
+              <TouchableOpacity
+                style={[
+                  styles.auditFilterToggle,
+                  auditActionFilter !== 'ALL' && {
+                    backgroundColor: theme.accentTint,
+                    borderColor: theme.accentBorder,
+                  },
+                ]}
+                onPress={() => setAuditActionPickerOpen(prev => !prev)}
+              >
+                <Text style={styles.auditFilterToggleText}>
+                  {auditActionFilter !== 'ALL'
+                    ? `${formatAuditActionLabel(auditActionFilter)} (${Number(auditActionCounts[auditActionFilter] || 0).toLocaleString()})`
+                    : auditCategoryFilter === 'ALL'
+                      ? `All ${auditActionGroups.reduce((s, g) => s + g.actions.length, 0)} Actions`
+                      : `All in ${auditCategoryFilter}`}
+                  {' '}
+                  {auditActionPickerOpen ? '▴' : '▾'}
+                </Text>
+              </TouchableOpacity>
+
+              {(auditActionFilter !== 'ALL' || auditCategoryFilter !== 'ALL') && (
+                <TouchableOpacity
+                  style={styles.filterPill}
+                  onPress={() => {
+                    setAuditCategoryFilter('ALL');
+                    setAuditActionFilter('ALL');
+                    setAuditActionSearch('');
+                    setAuditActionPickerOpen(false);
+                  }}
+                >
+                  <Text style={styles.filterPillText}>Clear Filter ✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* Bounded Searchable Action Picker (never bloats screen) */}
+            {auditActionPickerOpen && (
+              <View
+                style={{
+                  marginTop: 4,
+                  padding: 10,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  borderColor: theme.border,
+                  backgroundColor: theme.surfaceSubtle,
+                  gap: 8,
+                }}
+              >
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <TextInput
+                    style={[styles.searchInput, { flex: 1, minWidth: 200, marginBottom: 0 }]}
+                    value={auditActionSearch}
+                    onChangeText={setAuditActionSearch}
+                    placeholder="Search actions (e.g., facility, export, password, login)..."
+                    placeholderTextColor={theme.textSubtle}
+                  />
+                  <TouchableOpacity
+                    style={[styles.filterPill, auditOnlyWithEvents && styles.filterPillActive]}
+                    onPress={() => setAuditOnlyWithEvents(prev => !prev)}
+                  >
+                    <Text style={[styles.filterPillText, auditOnlyWithEvents && styles.filterPillTextActive]}>
+                      {auditOnlyWithEvents ? '✓ Has Events Only' : 'Has Events Only'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <ScrollView
+                  style={{ maxHeight: 220 }}
+                  nestedScrollEnabled
+                  contentContainerStyle={{ gap: 4 }}
+                >
+                  <TouchableOpacity
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 7,
+                      backgroundColor: auditActionFilter === 'ALL' ? theme.accentTint : theme.surface,
+                      borderWidth: 1,
+                      borderColor: auditActionFilter === 'ALL' ? theme.accentBorder : theme.border,
+                    }}
+                    onPress={() => {
+                      setAuditActionFilter('ALL');
+                      setAuditActionPickerOpen(false);
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: theme.textPrimary }}>
+                      {auditCategoryFilter === 'ALL'
+                        ? 'All Actions (Unfiltered)'
+                        : `All Actions in ${auditCategoryFilter}`}
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: theme.textMuted }}>
+                      {(auditCategoryFilter === 'ALL'
+                        ? auditTotalAllEvents
+                        : auditCategoryCounts[auditCategoryFilter] ?? 0
+                      ).toLocaleString()}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {filteredPickerActions.length === 0 ? (
+                    <Text style={{ fontSize: 12, color: theme.textMuted, padding: 10, fontStyle: 'italic' }}>
+                      No matching audit actions{auditOnlyWithEvents ? ' with recorded events' : ''}.
+                    </Text>
+                  ) : (
+                    filteredPickerActions.map(item => {
+                      const active = auditActionFilter === item.action;
+                      return (
                         <TouchableOpacity
-                          key={act}
-                          style={[styles.filterPill, auditActionFilter === act && styles.filterPillActive]}
-                          onPress={() => setAuditActionFilter(act)}
+                          key={item.action}
+                          style={{
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 7,
+                            backgroundColor: active ? theme.accentTint : theme.surface,
+                            borderWidth: 1,
+                            borderColor: active ? theme.accentBorder : theme.border,
+                          }}
+                          onPress={() => {
+                            setAuditCategoryFilter(item.group);
+                            setAuditActionFilter(item.action);
+                            setAuditActionPickerOpen(false);
+                          }}
                         >
-                          <Text style={[styles.filterPillText, auditActionFilter === act && styles.filterPillTextActive]}>
-                            {act}
-                          </Text>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: active ? theme.primaryText : theme.textPrimary }}>
+                              {item.label}
+                            </Text>
+                            <Text style={{ fontSize: 10, color: theme.textMuted }}>
+                              {item.action} • {item.group}
+                            </Text>
+                          </View>
+                          <View
+                            style={{
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 999,
+                              backgroundColor: item.count > 0 ? theme.accentTint : theme.surfaceSubtle,
+                              borderWidth: 1,
+                              borderColor: item.count > 0 ? theme.accentBorder : theme.border,
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '700',
+                                color: item.count > 0 ? theme.primaryText : theme.textMuted,
+                              }}
+                            >
+                              {item.count.toLocaleString()}
+                            </Text>
+                          </View>
                         </TouchableOpacity>
-                      ))}
-                    </View>
-                  </View>
-                ))}
+                      );
+                    })
+                  )}
+                </ScrollView>
               </View>
             )}
           </View>
@@ -2148,7 +2373,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
             <Text style={styles.emptySubtitle}>Events will appear here as users interact with the system.</Text>
           </View>
         ) : (
-          <View style={styles.tableContainer}>
+          <View style={styles.auditListContainer}>
             {auditLogs.map(log => (
               <View key={log.id} style={styles.auditRow}>
                 <View style={{ flex: 1.5, minWidth: 160 }}>
@@ -3260,14 +3485,17 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
 }
 
 const baseStyles = StyleSheet.create({
+  auditListContainer: {
+    gap: 0,
+  },
   auditRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    paddingVertical: 12,
+    alignItems: 'center',
+    paddingVertical: 6,
     paddingHorizontal: 8,
     borderBottomWidth: 1,
     borderBottomColor: '#f1f5f9',
-    gap: 12,
+    gap: 8,
     flexWrap: 'wrap',
   },
   auditTime: {
@@ -3278,19 +3506,19 @@ const baseStyles = StyleSheet.create({
   auditIp: {
     fontSize: 11,
     color: '#64748b',
-    marginTop: 2,
+    marginTop: 1,
   },
   auditActionBadge: {
     backgroundColor: '#f1f5f9',
     borderWidth: 1,
     borderColor: '#cbd5e1',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
     alignSelf: 'flex-start',
   },
   auditActionText: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: '800',
     color: '#334155',
   },
@@ -3305,22 +3533,22 @@ const baseStyles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: '#64748b',
-    marginBottom: 2,
+    marginBottom: 1,
   },
   auditActor: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
     color: '#0f172a',
   },
   auditTarget: {
     fontSize: 11,
     color: '#64748b',
-    marginTop: 2,
+    marginTop: 1,
   },
   auditDiffText: {
     fontSize: 11,
     color: '#334155',
-    marginTop: 4,
+    marginTop: 2,
     fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
   },
   metadataButton: {

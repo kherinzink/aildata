@@ -681,10 +681,23 @@ export async function getAdminUsers(): Promise<AdminUser[]> {
   return data.users || [];
 }
 
-export async function getAuditLogs(limit = 100, offset = 0, action?: string): Promise<{ logs: AuditLogEntry[]; total: number; limit: number; offset: number; availableActions?: string[] }> {
+export async function getAuditLogs(
+  limit = 100,
+  offset = 0,
+  action?: string | string[]
+): Promise<{
+  logs: AuditLogEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+  availableActions?: string[];
+  actionCounts?: Record<string, number>;
+}> {
   let url = `${API_URL}/api/admin/audit-logs?limit=${limit}&offset=${offset}`;
-  if (action) {
-    url += `&action=${encodeURIComponent(action)}`;
+  if (Array.isArray(action) && action.length > 0) {
+    url += `&actions=${encodeURIComponent(action.join(','))}`;
+  } else if (typeof action === 'string' && action.trim()) {
+    url += `&action=${encodeURIComponent(action.trim())}`;
   }
   const res = await apiFetch(url);
   if (!res.ok) {

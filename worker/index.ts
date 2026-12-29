@@ -1958,7 +1958,7 @@ export default {
         );
       }
 
-      // 6h. Admin: Get Audit Logs (Admin role strictly required)
+      // 6h. Admin: Get Audit Logs (Admin role strictly required; supports ?action=SINGLE or ?actions=A,B,C)
       if (path === '/api/admin/audit-logs' && method === 'GET') {
         if (authUser.role !== 'admin') {
           return new Response(JSON.stringify({ error: 'Forbidden: Administrator privileges required' }), { status: 403, headers: corsHeaders });
@@ -1966,34 +1966,58 @@ export default {
 
         const limit = parseBoundedInt(url.searchParams.get('limit'), 100, 1, 500);
         const offset = parseBoundedInt(url.searchParams.get('offset'), 0, 0, 1000000);
-        const actionFilter = url.searchParams.get('action');
+        const actionFilter = url.searchParams.get('action')?.trim() || '';
+        const actionsParam = url.searchParams.get('actions')?.trim() || '';
+        const actionsList = actionsParam
+          ? Array.from(
+              new Set(
+                actionsParam
+                  .split(',')
+                  .map(s => s.trim())
+                  .filter(s => s.length > 0 && s.length <= 80)
+              )
+            ).slice(0, 100)
+          : [];
 
         let query = 'SELECT id, actor_id, actor_email, action, target_id, metadata, ip_address, created_at FROM audit_logs';
         let countQuery = 'SELECT COUNT(*) as total FROM audit_logs';
-        const params: any[] = [];
+        const filterParams: any[] = [];
 
-        if (actionFilter) {
+        if (actionsList.length > 0) {
+          const placeholders = actionsList.map(() => '?').join(', ');
+          query += ` WHERE action IN (${placeholders})`;
+          countQuery += ` WHERE action IN (${placeholders})`;
+          filterParams.push(...actionsList);
+        } else if (actionFilter) {
           query += ' WHERE action = ?';
           countQuery += ' WHERE action = ?';
-          params.push(actionFilter);
+          filterParams.push(actionFilter);
         }
 
         query += ' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?;';
-        params.push(limit, offset);
 
-        const logsRes = await env.DB.prepare(query).bind(...params).all();
-        const countRes = await env.DB.prepare(countQuery).bind(...(actionFilter ? [actionFilter] : [])).first<{ total: number }>();
-        const actionsRes = await env.DB.prepare('SELECT DISTINCT action FROM audit_logs ORDER BY action ASC;').all<{ action: string }>();
-        const availableActions = (actionsRes.results || [])
-          .map(r => r.action)
-          .filter((a): a is string => typeof a === 'string' && a.length > 0);
+        const [logsRes, countRes, actionCountsRes] = await Promise.all([
+          env.DB.prepare(query).bind(...filterParams, limit, offset).all(),
+          env.DB.prepare(countQuery).bind(...filterParams).first<{ total: number }>(),
+          env.DB.prepare('SELECT action, COUNT(*) AS count FROM audit_logs GROUP BY action ORDER BY action ASC;').all<{ action: string; count: number }>(),
+        ]);
+
+        const availableActions: string[] = [];
+        const actionCounts: Record<string, number> = {};
+        for (const r of actionCountsRes.results || []) {
+          if (typeof r.action === 'string' && r.action.length > 0) {
+            availableActions.push(r.action);
+            actionCounts[r.action] = Number(r.count || 0);
+          }
+        }
 
         return new Response(JSON.stringify({
           logs: logsRes.results || [],
-          total: countRes?.total || 0,
+          total: Number(countRes?.total || 0),
           limit,
           offset,
-          availableActions
+          availableActions,
+          actionCounts
         }), { status: 200, headers: corsHeaders });
       }
 
@@ -4185,6 +4209,12 @@ export default {
             changedFields.push(key);
             const rawVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
             let newVal: string | null = rawVal;
+            if (col === 'name' && !rawVal) {
+              return new Response(
+                JSON.stringify({ error: 'Detainee name cannot be empty' }),
+                { status: 400, headers: corsHeaders }
+              );
+            }
             if (col === 'country') {
               newVal = normalizeCountry(rawVal) ?? null;
             } else if (col === 'ice_case_number') {
@@ -4323,6 +4353,23 @@ export default {
                   env.DB.prepare('INSERT INTO charges (detention_id, charge_description) VALUES (?, ?)').bind(targetDetentionId, ch)
                 );
               }
+
+              // Keep detainees.is_uncharged in sync with actual charges across all stays
+              statements.push(
+                env.DB.prepare(
+                  `UPDATE detainees
+                   SET is_uncharged = CASE
+                     WHEN EXISTS (
+                       SELECT 1 FROM charges c
+                       INNER JOIN detentions dt ON dt.id = c.detention_id
+                       WHERE dt.detainee_id = ?
+                     ) THEN 0
+                     ELSE 1
+                   END,
+                   updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ?`
+                ).bind(detaineeId, detaineeId)
+              );
             }
           }
         }
@@ -4661,19 +4708,20 @@ export default {
             AND ${ACTIVE_DETENTION_SQL}
         `).bind(asOf, asOf).first<{ c: number }>())?.c ?? 0;
 
-        // Metric 1: Removed in last 6 months ending at `asOf` (Distinct departed detainees)
+        // Metric 1: Removed in last 6 calendar months ending at `asOf` (anchored to the 1st of the 6th month back,
+        // i.e., 5 prior full months + current month-to-date, avoiding a tiny 1–3 day sliver in the earliest bar)
         const removedLast6MonthsRes = await env.DB.prepare(`
           SELECT COUNT(DISTINCT detainee_id) as c FROM detentions
           WHERE departure_date IS NOT NULL 
             AND TRIM(departure_date) != '' 
             AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
             AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-            AND substr(departure_date, 1, 10) >= date(?, '-6 months')
+            AND substr(departure_date, 1, 10) >= date(?, 'start of month', '-5 months')
             AND substr(departure_date, 1, 10) <= ?
         `).bind(asOf, asOf).first<{ c: number }>();
         const removedLast6Months = removedLast6MonthsRes?.c ?? 0;
 
-        // Metric 1b: Removals broken down by month (6 months ending at `asOf`)
+        // Metric 1b: Removals broken down by month (6 calendar months ending at `asOf`)
         const removalsByMonthRaw = (await env.DB.prepare(`
           SELECT 
             substr(departure_date, 1, 7) as month,
@@ -4683,13 +4731,13 @@ export default {
             AND TRIM(departure_date) != '' 
             AND LOWER(TRIM(departure_date)) NOT IN ('present', 'today', 'ongoing', 'in custody', 'active', 'current')
             AND departure_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-            AND substr(departure_date, 1, 10) >= date(?, '-6 months')
+            AND substr(departure_date, 1, 10) >= date(?, 'start of month', '-5 months')
             AND substr(departure_date, 1, 10) <= ?
           GROUP BY month
           ORDER BY month ASC
         `).bind(asOf, asOf).all<{ month: string; count: number }>()).results || [];
 
-        // Metric 2: Average new per day per month (6 months ending at `asOf`)
+        // Metric 2: Average new per day per month (6 calendar months ending at `asOf`)
         const intakeVelocityRaw = (await env.DB.prepare(`
           SELECT 
             substr(book_date_gcj, 1, 7) as month,
@@ -4699,7 +4747,7 @@ export default {
           WHERE book_date_gcj IS NOT NULL 
             AND TRIM(book_date_gcj) != ''
             AND book_date_gcj GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-            AND substr(book_date_gcj, 1, 10) >= date(?, '-6 months')
+            AND substr(book_date_gcj, 1, 10) >= date(?, 'start of month', '-5 months')
             AND substr(book_date_gcj, 1, 10) <= ?
           GROUP BY month
           ORDER BY month ASC

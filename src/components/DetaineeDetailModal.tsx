@@ -11,12 +11,65 @@ import {
   submitChangeReport,
   getPenpalVolunteers,
   getSupportReports,
+  EXIT_OUTCOMES,
   ChangeReportField,
   CorrespondenceNote,
   PenpalSupportReport,
   PenpalVolunteer,
 } from '../services/dataService';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
+
+const JUDGE_ORDER_PRESETS = ['Removal', 'VolDep', 'Old EOIR', 'No EOIR', 'Pending', 'Other'] as const;
+
+interface ProfileEditDraft {
+  name: string;
+  ice_case_number: string;
+  country: string;
+  age: string;
+  sex: string;
+  race: string;
+  book_date_gcj: string;
+  departure_date: string;
+  jacket_number: string;
+  cell: string;
+  days_prior_facility: string;
+  delivering_agency: string;
+  came_from: string;
+  came_from_note: string;
+  exit_outcome: string;
+  sent_to: string;
+  sent_to_note: string;
+  charges: string;
+  judge_ordered: string;
+  decision_date: string;
+  habeas_notes: string;
+  loc_note: string;
+}
+
+const EMPTY_EDIT_DRAFT: ProfileEditDraft = {
+  name: '',
+  ice_case_number: '',
+  country: '',
+  age: '',
+  sex: '',
+  race: '',
+  book_date_gcj: '',
+  departure_date: '',
+  jacket_number: '',
+  cell: '',
+  days_prior_facility: '',
+  delivering_agency: '',
+  came_from: '',
+  came_from_note: '',
+  exit_outcome: '',
+  sent_to: '',
+  sent_to_note: '',
+  charges: '',
+  judge_ordered: '',
+  decision_date: '',
+  habeas_notes: '',
+  loc_note: '',
+};
 
 export interface CorrespondenceHistoryItem {
   id?: number | string;
@@ -233,6 +286,32 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [volunteersLoaded, setVolunteersLoaded] = useState<boolean>(false);
   const [loadingVolunteers, setLoadingVolunteers] = useState<boolean>(false);
 
+  // Local profile fields (synced on detainee change & refreshed after full edit saves)
+  const [localProfile, setLocalProfile] = useState<{
+    name: string;
+    ice_case_number: string;
+    country: string;
+    age: string;
+    sex: string;
+    race: string;
+    loc_note: string;
+  }>({
+    name: '',
+    ice_case_number: '',
+    country: '',
+    age: '',
+    sex: '',
+    race: '',
+    loc_note: '',
+  });
+
+  // Full inline Edit mode (analyst & admin only)
+  const [isEditing, setIsEditing] = useState<boolean>(false);
+  const [editDraft, setEditDraft] = useState<ProfileEditDraft>(EMPTY_EDIT_DRAFT);
+  const [editBaseline, setEditBaseline] = useState<ProfileEditDraft>(EMPTY_EDIT_DRAFT);
+  const [savingFullEdit, setSavingFullEdit] = useState<boolean>(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
   // Logged Commissary / Support Amounts state
   const [supportReports, setSupportReports] = useState<PenpalSupportReport[]>([]);
   const [supportTotalCents, setSupportTotalCents] = useState<number>(0);
@@ -264,6 +343,17 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       setStaysList(nextStays);
       setSelectedStayIndex(initialIdx);
       const initialStay = nextStays[initialIdx];
+      setLocalProfile({
+        name: detainee.name || '',
+        ice_case_number: detainee.ice_case_number || '',
+        country: detainee.country || '',
+        age: detainee.age || '',
+        sex: detainee.sex || '',
+        race: detainee.race || '',
+        loc_note: detainee.loc_note || '',
+      });
+      setIsEditing(false);
+      setEditError(null);
       setLocalDates({
         book_date_gcj: initialStay?.book_date_gcj || detainee.book_date_gcj || '',
         departure_date: initialStay ? (initialStay.departure_date || '') : (detainee.departure_date || ''),
@@ -628,53 +718,251 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     }
   };
 
+  const handleStartEdit = () => {
+    if (!canEdit || !detainee.id) return;
+    const draft: ProfileEditDraft = {
+      name: localProfile.name || '',
+      ice_case_number: localProfile.ice_case_number || '',
+      country: localProfile.country || '',
+      age: localProfile.age || '',
+      sex: localProfile.sex || '',
+      race: localProfile.race || '',
+      book_date_gcj: localDates.book_date_gcj || '',
+      departure_date: isInCustodyDateValue(localDates.departure_date) ? '' : (localDates.departure_date || ''),
+      jacket_number: displayJacketNumber || '',
+      cell: displayCell || '',
+      days_prior_facility: displayDaysPrior || '',
+      delivering_agency: displayAgency || '',
+      came_from: displayCameFrom || '',
+      came_from_note: displayCameFromNote || '',
+      exit_outcome: displayExitOutcome || '',
+      sent_to: displaySentToFacility || '',
+      sent_to_note: displaySentToNote || '',
+      charges: Array.isArray(displayCharges) ? displayCharges.join('\n') : '',
+      judge_ordered: displayJudgeOrdered || '',
+      decision_date: localDates.decision_date || '',
+      habeas_notes: displayNotes || '',
+      loc_note: localProfile.loc_note || '',
+    };
+    setEditBaseline(draft);
+    setEditDraft(draft);
+    setEditError(null);
+    setEditingPenpal(false);
+    setShowChangeReportForm(false);
+    setIsEditing(true);
+  };
+
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditError(null);
+  };
+
+  const handleSaveFullEdit = async () => {
+    if (!canEdit || !detainee.id) return;
+    setEditError(null);
+
+    const trimmedName = editDraft.name.trim();
+    if (!trimmedName) {
+      setEditError('Full Name is required.');
+      return;
+    }
+
+    const trimmedDaysPrior = editDraft.days_prior_facility.trim();
+    if (trimmedDaysPrior !== '' && !/^\d+$/.test(trimmedDaysPrior)) {
+      setEditError('Days Prior Facility must be a whole number (or blank).');
+      return;
+    }
+
+    const payload: Record<string, any> = {};
+    const addIfChanged = (
+      key: keyof ProfileEditDraft,
+      transform?: (val: string) => any
+    ) => {
+      const nextRaw = editDraft[key].trim();
+      const baseRaw = editBaseline[key].trim();
+      if (nextRaw !== baseRaw) {
+        payload[key] = transform ? transform(nextRaw) : (nextRaw === '' ? null : nextRaw);
+      }
+    };
+
+    // Detainee profile fields
+    addIfChanged('name', v => v);
+    addIfChanged('ice_case_number');
+    addIfChanged('country');
+    addIfChanged('age');
+    addIfChanged('sex');
+    addIfChanged('race');
+
+    // Stay fields
+    const stayKeys: (keyof ProfileEditDraft)[] = [
+      'book_date_gcj',
+      'departure_date',
+      'jacket_number',
+      'cell',
+      'days_prior_facility',
+      'delivering_agency',
+      'came_from',
+      'came_from_note',
+      'exit_outcome',
+      'sent_to',
+      'sent_to_note',
+      'judge_ordered',
+      'decision_date',
+      'habeas_notes',
+    ];
+    for (const k of stayKeys) {
+      if (k === 'days_prior_facility') {
+        addIfChanged(k, v => (v === '' ? null : Number.parseInt(v, 10)));
+      } else {
+        addIfChanged(k);
+      }
+    }
+
+    // Charges (normalize split on newline or semicolon for comparison)
+    const parseChargesList = (raw: string) =>
+      raw
+        .split(/[;\n]+/)
+        .map(c => c.trim())
+        .filter(Boolean);
+    const nextChargesList = parseChargesList(editDraft.charges);
+    const baseChargesList = parseChargesList(editBaseline.charges);
+    if (nextChargesList.join('||') !== baseChargesList.join('||')) {
+      payload.charges = nextChargesList;
+    }
+
+    // Correspondence loc_note
+    addIfChanged('loc_note');
+
+    const changedKeys = Object.keys(payload);
+    if (changedKeys.length === 0) {
+      setIsEditing(false);
+      setToastMessage('No changes to save');
+      setTimeout(() => setToastMessage(null), 2500);
+      return;
+    }
+
+    if (activeStay?.id) {
+      payload.detention_id = activeStay.id;
+    }
+
+    setSavingFullEdit(true);
+    try {
+      await updateDetainee(detainee.id, payload);
+      const refreshed = await getDetaineeDetail(detainee.id);
+      const refDet = refreshed.detainee || {};
+      const refDets: Record<string, any>[] = Array.isArray(refreshed.detentions) ? refreshed.detentions : [];
+      const refCharges: Record<string, any>[] = Array.isArray(refreshed.charges) ? refreshed.charges : [];
+      const refLegal: Record<string, any>[] = Array.isArray(refreshed.legalProceedings) ? refreshed.legalProceedings : [];
+      const refCorr: CorrespondenceHistoryItem[] = Array.isArray(refreshed.correspondence)
+        ? (refreshed.correspondence as CorrespondenceHistoryItem[])
+        : [];
+      const activeCorrRow =
+        refCorr.find(c => Number(c.is_active ?? 1) === 1 && c.penpal && String(c.penpal).trim() !== '') ||
+        refCorr.find(c => Number(c.is_active ?? 1) === 1) ||
+        refCorr[0];
+
+      const nextStays: DetentionStayDetail[] = refDets.map(dt => {
+        const stayCharges = refCharges
+          .filter(c => c.detention_id === dt.id)
+          .map(c => String(c.charge_description || '').trim())
+          .filter(Boolean);
+        const lp = refLegal.find(l => l.detention_id === dt.id);
+        return {
+          id: String(dt.id),
+          category: dt.category ?? null,
+          jacket_number: dt.jacket_number ?? null,
+          book_date_gcj: dt.book_date_gcj ?? null,
+          departure_date: dt.departure_date ?? null,
+          cell: dt.cell ?? null,
+          days_prior_facility: dt.days_prior_facility ?? null,
+          came_from: dt.came_from ?? null,
+          came_from_note: dt.came_from_note ?? null,
+          sent_to: dt.sent_to ?? null,
+          exit_outcome: dt.exit_outcome ?? null,
+          sent_to_note: dt.sent_to_note ?? null,
+          delivering_agency: dt.delivering_agency ?? null,
+          charges: stayCharges,
+          judge_ordered: lp?.judge_ordered ?? null,
+          decision_date: lp?.decision_date ?? null,
+          notes: lp?.notes ?? null,
+        };
+      });
+
+      const nextProfile = {
+        name: String(refDet.name || trimmedName),
+        ice_case_number: String(refDet.ice_case_number || ''),
+        country: String(refDet.country || ''),
+        age: String(refDet.age || ''),
+        sex: String(refDet.sex || ''),
+        race: String(refDet.race || ''),
+        loc_note: String(activeCorrRow?.loc_note || ''),
+      };
+      setLocalProfile(nextProfile);
+      setStaysList(nextStays);
+      setCorrespondenceHistory(refCorr);
+
+      // Keep the edited stay selected after refresh
+      const nextStayIdx = activeStay?.id
+        ? Math.max(0, nextStays.findIndex(s => s.id === activeStay.id))
+        : 0;
+      setSelectedStayIndex(nextStayIdx);
+      const refreshedStay = nextStays[nextStayIdx];
+      if (refreshedStay) {
+        setLocalDates({
+          book_date_gcj: refreshedStay.book_date_gcj || '',
+          departure_date: refreshedStay.departure_date || '',
+          decision_date: refreshedStay.decision_date || '',
+        });
+      }
+
+      // Sync mutable prop fields so parent list reflects updates immediately
+      detainee.name = nextProfile.name;
+      detainee.ice_case_number = nextProfile.ice_case_number || undefined;
+      detainee.country = nextProfile.country || undefined;
+      detainee.age = nextProfile.age || undefined;
+      detainee.sex = nextProfile.sex || undefined;
+      detainee.race = nextProfile.race || undefined;
+      detainee.loc_note = nextProfile.loc_note || undefined;
+      detainee.stays = nextStays;
+      if (nextStayIdx === 0 && refreshedStay) {
+        detainee.jacket_number = refreshedStay.jacket_number || undefined;
+        detainee.book_date_gcj = refreshedStay.book_date_gcj || undefined;
+        detainee.departure_date = refreshedStay.departure_date || undefined;
+        detainee.cell = refreshedStay.cell || undefined;
+        detainee.days_prior_facility = refreshedStay.days_prior_facility != null ? String(refreshedStay.days_prior_facility) : undefined;
+        detainee.delivering_agency = refreshedStay.delivering_agency || undefined;
+        detainee.came_from = refreshedStay.came_from || undefined;
+        detainee.came_from_note = refreshedStay.came_from_note || undefined;
+        detainee.exit_outcome = refreshedStay.exit_outcome || undefined;
+        detainee.sent_to = refreshedStay.sent_to || undefined;
+        detainee.sent_to_note = refreshedStay.sent_to_note || undefined;
+        detainee.charges = refreshedStay.charges;
+        detainee.judge_ordered = refreshedStay.judge_ordered || undefined;
+        detainee.decision_date = refreshedStay.decision_date || undefined;
+        detainee.notes = refreshedStay.notes || undefined;
+      }
+
+      setIsEditing(false);
+      setToastMessage(`✓ Saved ${changedKeys.length} updated field${changedKeys.length === 1 ? '' : 's'}`);
+      setTimeout(() => setToastMessage(null), 3500);
+      onDetaineeUpdated?.();
+    } catch (e: any) {
+      setEditError(e?.message || 'Failed to save changes.');
+    } finally {
+      setSavingFullEdit(false);
+    }
+  };
+
   const handleOpenDatePicker = (key: 'book_date_gcj' | 'departure_date' | 'decision_date', label: string) => {
     if (!detainee.id) return;
     setActiveDateField({ key, label });
   };
 
-  const handleSelectDate = async (newDateStr: string) => {
-    if (!activeDateField || !detainee.id) return;
-    const { key, label } = activeDateField;
-    const prevDate = localDates[key];
+  const handleSelectDate = (newDateStr: string) => {
+    if (!activeDateField) return;
+    const { key } = activeDateField;
     setActiveDateField(null);
-
-    if (newDateStr === prevDate) return;
-
-    // Optimistic update
-    setLocalDates(prev => ({ ...prev, [key]: newDateStr }));
-    setSavingField(key);
-
-    try {
-      const payload: Record<string, any> = { [key]: newDateStr };
-      if (activeStay?.id) {
-        payload.detention_id = activeStay.id;
-      }
-      await updateDetainee(detainee.id, payload);
-      if (activeStay) {
-        setStaysList(prev =>
-          prev.map((st, idx) =>
-            idx === selectedStayIndex ? { ...st, [key]: newDateStr || null } : st
-          )
-        );
-      }
-      if (selectedStayIndex === 0) {
-        if (key === 'book_date_gcj') detainee.book_date_gcj = newDateStr;
-        if (key === 'departure_date') detainee.departure_date = newDateStr;
-        if (key === 'decision_date') detainee.decision_date = newDateStr;
-      }
-      
-      setToastMessage(`✓ Updated ${label}`);
-      setTimeout(() => setToastMessage(null), 3000);
-      onDetaineeUpdated?.();
-    } catch (e: any) {
-      // Revert on error
-      setLocalDates(prev => ({ ...prev, [key]: prevDate }));
-      setToastMessage(`⚠️ Failed to update ${label}: ${e.message}`);
-      setTimeout(() => setToastMessage(null), 4000);
-    } finally {
-      setSavingField(null);
-    }
+    setEditDraft(prev => ({ ...prev, [key]: newDateStr }));
   };
 
   return (
@@ -683,44 +971,158 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
         <View style={styles.modalCard}>
           {/* Header */}
           <View style={styles.header}>
-            <View>
-              <Text style={styles.title}>{detainee.name || 'Detainee Record'}</Text>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text style={styles.title}>{localProfile.name || detainee.name || 'Detainee Record'}</Text>
               <Text style={styles.subtitle}>
-                Jacket: {displayJacketNumber || 'N/A'} • ICE Case / A#: {detainee.ice_case_number || 'N/A'}
+                Jacket: {displayJacketNumber || 'N/A'} • ICE Case / A#: {localProfile.ice_case_number || 'N/A'}
               </Text>
               {toastMessage && (
                 <View style={styles.toastBanner}>
                   <Text style={styles.toastText}>{toastMessage}</Text>
                 </View>
               )}
+              {editError && (
+                <View style={[styles.toastBanner, { backgroundColor: theme.dangerBg, borderColor: theme.dangerBorder }]}>
+                  <Text style={[styles.toastText, { color: theme.dangerText }]}>⚠️ {editError}</Text>
+                </View>
+              )}
             </View>
-            <TouchableOpacity style={styles.closeButton} onPress={onClose}>
-              <Text style={styles.closeButtonText}>✕</Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {canEdit && Boolean(detainee.id) && (
+                isEditing ? (
+                  <>
+                    <TouchableOpacity
+                      style={[styles.headerSaveBtn, savingFullEdit && { opacity: 0.6 }]}
+                      disabled={savingFullEdit}
+                      onPress={handleSaveFullEdit}
+                      accessibilityRole="button"
+                      accessibilityLabel="Save detainee edits"
+                    >
+                      <Text style={styles.headerSaveBtnText}>
+                        {savingFullEdit ? 'Saving...' : '💾 Save'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.headerCancelBtn}
+                      disabled={savingFullEdit}
+                      onPress={handleCancelEdit}
+                      accessibilityRole="button"
+                      accessibilityLabel="Cancel detainee edits"
+                    >
+                      <Text style={styles.headerCancelBtnText}>Cancel</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.headerEditBtn, { backgroundColor: theme.accentTint, borderColor: theme.accentBorder }]}
+                    onPress={handleStartEdit}
+                    accessibilityRole="button"
+                    accessibilityLabel="Edit detainee record"
+                  >
+                    <Text style={[styles.headerEditBtnText, { color: theme.primaryText }]}>✏️ Edit</Text>
+                  </TouchableOpacity>
+                )
+              )}
+              <TouchableOpacity style={styles.closeButton} onPress={onClose}>
+                <Text style={styles.closeButtonText}>✕</Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
           <ScrollView style={styles.body}>
             {/* Core Profile */}
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>👤 Core Demographics & Identity</Text>
-              <View style={styles.grid}>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Country of Origin</Text>
-                  <Text style={styles.value}>{detainee.country || 'Unknown'}</Text>
+              {isEditing ? (
+                <View style={styles.grid}>
+                  <View style={[styles.field, { minWidth: 200 }]}>
+                    <Text style={styles.label}>Full Name *</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.name}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, name: val }))}
+                      placeholder="Full Name"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+                  <View style={[styles.field, { minWidth: 160 }]}>
+                    <Text style={styles.label}>ICE Case / A#</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.ice_case_number}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, ice_case_number: val }))}
+                      placeholder="e.g., A123456789"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Country of Origin</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.country}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, country: val }))}
+                      placeholder="Country"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Age</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.age}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, age: val }))}
+                      placeholder="Age"
+                      placeholderTextColor={theme.placeholder}
+                      keyboardType="numeric"
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Sex</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.sex}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, sex: val }))}
+                      placeholder="Sex"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Race</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.race}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, race: val }))}
+                      placeholder="Race"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
                 </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Age</Text>
-                  <Text style={styles.value}>{detainee.age || 'N/A'}</Text>
+              ) : (
+                <View style={styles.grid}>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Country of Origin</Text>
+                    <Text style={styles.value}>{localProfile.country || 'Unknown'}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Age</Text>
+                    <Text style={styles.value}>{localProfile.age || 'N/A'}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Sex</Text>
+                    <Text style={styles.value}>{localProfile.sex || 'N/A'}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Race</Text>
+                    <Text style={styles.value}>{localProfile.race || 'N/A'}</Text>
+                  </View>
                 </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Sex</Text>
-                  <Text style={styles.value}>{detainee.sex || 'N/A'}</Text>
-                </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Race</Text>
-                  <Text style={styles.value}>{detainee.race || 'N/A'}</Text>
-                </View>
-              </View>
+              )}
             </View>
 
             {/* Multi-Booking / Detention Stays Switcher */}
@@ -730,7 +1132,11 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   <Text style={styles.staysTitle}>
                     🗓️ All Bookings ({staysList.length} Stays Recorded)
                   </Text>
-                  <Text style={styles.staysHint}>Select a stay to inspect its dates, charges & legal orders</Text>
+                  <Text style={styles.staysHint}>
+                    {isEditing
+                      ? `Editing Stay #${staysList.length - selectedStayIndex} — save or cancel before switching stays`
+                      : 'Select a stay to inspect its dates, charges & legal orders'}
+                  </Text>
                 </View>
                 <View style={styles.staysPillRow}>
                   {staysList.map((st, idx) => {
@@ -740,7 +1146,12 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     return (
                       <TouchableOpacity
                         key={st.id}
-                        style={[styles.stayPill, isSelected && styles.stayPillActive]}
+                        disabled={isEditing}
+                        style={[
+                          styles.stayPill,
+                          isSelected && styles.stayPillActive,
+                          isEditing && !isSelected && { opacity: 0.45 },
+                        ]}
                         onPress={() => handleSelectStay(idx)}
                       >
                         <Text style={[styles.stayPillTitle, isSelected && styles.stayPillTitleActive]}>
@@ -769,92 +1180,233 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                   </View>
                 )}
               </View>
-              <View style={styles.grid}>
-                <View style={styles.field}>
-                  <View style={styles.dateLabelRow}>
-                    <Text style={styles.label}>Book Date in GCJ</Text>
-                    {canEdit && detainee.id && (
+              {isEditing ? (
+                <View style={styles.grid}>
+                  <View style={styles.field}>
+                    <View style={styles.dateLabelRow}>
+                      <Text style={styles.label}>Book Date in GCJ</Text>
                       <TouchableOpacity
                         style={styles.dateEditBtn}
+                        disabled={savingFullEdit}
                         onPress={() => handleOpenDatePicker('book_date_gcj', 'Booking Date')}
-                        accessibilityLabel="Change Book Date"
                       >
-                        <Text style={styles.dateEditBtnText}>📅 Change</Text>
+                        <Text style={styles.dateEditBtnText}>📅 Pick</Text>
                       </TouchableOpacity>
-                    )}
+                    </View>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.book_date_gcj}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, book_date_gcj: val }))}
+                      placeholder="YYYY-MM-DD"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
                   </View>
-                  <View style={styles.dateValueRow}>
-                    <Text style={styles.value}>{localDates.book_date_gcj || 'N/A'}</Text>
-                    {savingField === 'book_date_gcj' && <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 6 }} />}
+
+                  <View style={styles.field}>
+                    <View style={styles.dateLabelRow}>
+                      <Text style={styles.label}>Departure / Release Date</Text>
+                      <TouchableOpacity
+                        style={styles.dateEditBtn}
+                        disabled={savingFullEdit}
+                        onPress={() => handleOpenDatePicker('departure_date', 'Departure Date')}
+                      >
+                        <Text style={styles.dateEditBtnText}>📅 Pick</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.departure_date}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, departure_date: val }))}
+                      placeholder="Blank = In Custody"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Jacket Number</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.jacket_number}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, jacket_number: val }))}
+                      placeholder="Jacket #"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Housing Cell</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.cell}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, cell: val }))}
+                      placeholder="Cell / Pod"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Days in GCJ (Calculated)</Text>
+                    <Text style={[styles.value, { color: theme.textMuted }]}>{displayDaysInGcj}</Text>
+                  </View>
+
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Days Prior Facility</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.days_prior_facility}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, days_prior_facility: val }))}
+                      placeholder="Whole number"
+                      placeholderTextColor={theme.placeholder}
+                      keyboardType="numeric"
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={[styles.field, { minWidth: 180 }]}>
+                    <Text style={styles.label}>Delivering Agency</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.delivering_agency}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, delivering_agency: val }))}
+                      placeholder="Delivering Agency"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={[styles.field, { minWidth: 180 }]}>
+                    <Text style={styles.label}>Came From (Facility)</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.came_from}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, came_from: val }))}
+                      placeholder="Origin Facility"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Came From Note</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.came_from_note}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, came_from_note: val }))}
+                      placeholder="Optional origin / transfer-from note"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Exit Outcome</Text>
+                    <View style={styles.presetPillRow}>
+                      {['', ...EXIT_OUTCOMES].map(opt => {
+                        const selected = editDraft.exit_outcome === opt;
+                        return (
+                          <TouchableOpacity
+                            key={opt || 'none'}
+                            disabled={savingFullEdit}
+                            style={[styles.penpalModePill, selected && styles.penpalModePillActive]}
+                            onPress={() => setEditDraft(prev => ({ ...prev, exit_outcome: opt }))}
+                          >
+                            <Text style={[styles.penpalModePillText, selected && styles.penpalModePillTextActive]}>
+                              {opt || 'None'}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+
+                  <View style={[styles.field, { minWidth: 200 }]}>
+                    <Text style={styles.label}>Sent To Facility</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.sent_to}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, sent_to: val }))}
+                      placeholder="Destination Facility"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Sent To Note</Text>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.sent_to_note}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, sent_to_note: val }))}
+                      placeholder="Optional destination / exit note"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
                   </View>
                 </View>
-
-                <View style={styles.field}>
-                  <View style={styles.dateLabelRow}>
-                    <Text style={styles.label}>Departure / Release Date</Text>
-                    {canEdit && detainee.id && (
-                      <TouchableOpacity
-                        style={styles.dateEditBtn}
-                        onPress={() => handleOpenDatePicker('departure_date', 'Departure Date')}
-                        accessibilityLabel="Change Departure Date"
-                      >
-                        <Text style={styles.dateEditBtnText}>📅 Change</Text>
-                      </TouchableOpacity>
-                    )}
+              ) : (
+                <View style={styles.grid}>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Book Date in GCJ</Text>
+                    <Text style={styles.value}>{localDates.book_date_gcj || 'N/A'}</Text>
                   </View>
-                  <View style={styles.dateValueRow}>
+
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Departure / Release Date</Text>
                     <Text style={styles.value}>
                       {isInCustodyDateValue(localDates.departure_date) ? 'In Custody' : localDates.departure_date}
                     </Text>
-                    {savingField === 'departure_date' && <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 6 }} />}
                   </View>
-                </View>
 
-                <View style={styles.field}>
-                  <Text style={styles.label}>Jacket Number</Text>
-                  <Text style={styles.value}>{displayJacketNumber || 'N/A'}</Text>
-                </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Housing Cell</Text>
-                  <Text style={styles.value}>{displayCell || 'N/A'}</Text>
-                </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Days in GCJ</Text>
-                  <Text style={styles.value}>{displayDaysInGcj}</Text>
-                </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Days Prior Facility</Text>
-                  <Text style={styles.value}>{displayDaysPrior || 'N/A'}</Text>
-                </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Delivering Agency</Text>
-                  <Text style={styles.value}>{displayAgency || 'N/A'}</Text>
-                </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Came From</Text>
-                  <Text style={styles.value}>{displayCameFrom || 'N/A'}</Text>
-                </View>
-                {Boolean(displayCameFromNote?.trim()) && (
-                  <View style={styles.fieldFull}>
-                    <Text style={styles.label}>Came From Note</Text>
-                    <Text style={styles.value}>{displayCameFromNote}</Text>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Jacket Number</Text>
+                    <Text style={styles.value}>{displayJacketNumber || 'N/A'}</Text>
                   </View>
-                )}
-                <View style={styles.field}>
-                  <Text style={styles.label}>Exit Outcome</Text>
-                  <Text style={styles.value}>{displayExitOutcome || 'N/A'}</Text>
-                </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Sent To Facility</Text>
-                  <Text style={styles.value}>{displaySentToFacility || 'N/A'}</Text>
-                </View>
-                {Boolean(displaySentToNote?.trim()) && (
-                  <View style={styles.fieldFull}>
-                    <Text style={styles.label}>Sent To Note</Text>
-                    <Text style={styles.value}>{displaySentToNote}</Text>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Housing Cell</Text>
+                    <Text style={styles.value}>{displayCell || 'N/A'}</Text>
                   </View>
-                )}
-              </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Days in GCJ</Text>
+                    <Text style={styles.value}>{displayDaysInGcj}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Days Prior Facility</Text>
+                    <Text style={styles.value}>{displayDaysPrior || 'N/A'}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Delivering Agency</Text>
+                    <Text style={styles.value}>{displayAgency || 'N/A'}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Came From</Text>
+                    <Text style={styles.value}>{displayCameFrom || 'N/A'}</Text>
+                  </View>
+                  {Boolean(displayCameFromNote?.trim()) && (
+                    <View style={styles.fieldFull}>
+                      <Text style={styles.label}>Came From Note</Text>
+                      <Text style={styles.value}>{displayCameFromNote}</Text>
+                    </View>
+                  )}
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Exit Outcome</Text>
+                    <Text style={styles.value}>{displayExitOutcome || 'N/A'}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Sent To Facility</Text>
+                    <Text style={styles.value}>{displaySentToFacility || 'N/A'}</Text>
+                  </View>
+                  {Boolean(displaySentToNote?.trim()) && (
+                    <View style={styles.fieldFull}>
+                      <Text style={styles.label}>Sent To Note</Text>
+                      <Text style={styles.value}>{displaySentToNote}</Text>
+                    </View>
+                  )}
+                </View>
+              )}
             </View>
 
             {/* Charges */}
@@ -862,7 +1414,20 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
               <Text style={styles.sectionTitle}>
                 ⚖️ Charges & Offenses{staysList.length > 1 ? ` (Stay #${staysList.length - selectedStayIndex})` : ''}
               </Text>
-              {displayCharges && displayCharges.length > 0 ? (
+              {isEditing ? (
+                <View>
+                  <Text style={styles.label}>Charges (one per line or semicolon-separated)</Text>
+                  <TextInput
+                    style={[styles.editInput, styles.editInputMultiline]}
+                    value={editDraft.charges}
+                    onChangeText={val => setEditDraft(prev => ({ ...prev, charges: val }))}
+                    placeholder="Leave blank if uncharged"
+                    placeholderTextColor={theme.placeholder}
+                    multiline
+                    editable={!savingFullEdit}
+                  />
+                </View>
+              ) : displayCharges && displayCharges.length > 0 ? (
                 displayCharges.map((charge, idx) => (
                   <View key={idx} style={styles.chargeItem}>
                     <Text style={styles.chargeBullet}>•</Text>
@@ -879,38 +1444,85 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
               <Text style={styles.sectionTitle}>
                 🏛️ Legal Proceedings & Orders{staysList.length > 1 ? ` (Stay #${staysList.length - selectedStayIndex})` : ''}
               </Text>
-              <View style={styles.grid}>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Judge Ordered?</Text>
-                  <Text style={styles.value}>{displayJudgeOrdered || 'N/A'}</Text>
-                </View>
-                <View style={styles.field}>
-                  <View style={styles.dateLabelRow}>
-                    <Text style={styles.label}>Decision Date</Text>
-                    {canEdit && detainee.id && (
+              {isEditing ? (
+                <View style={styles.grid}>
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Judge Ordered?</Text>
+                    <View style={styles.presetPillRow}>
+                      {['', ...JUDGE_ORDER_PRESETS].map(opt => {
+                        const selected = editDraft.judge_ordered === opt;
+                        return (
+                          <TouchableOpacity
+                            key={opt || 'none'}
+                            disabled={savingFullEdit}
+                            style={[styles.penpalModePill, selected && styles.penpalModePillActive]}
+                            onPress={() => setEditDraft(prev => ({ ...prev, judge_ordered: opt }))}
+                          >
+                            <Text style={[styles.penpalModePillText, selected && styles.penpalModePillTextActive]}>
+                              {opt || 'None'}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                  <View style={styles.field}>
+                    <View style={styles.dateLabelRow}>
+                      <Text style={styles.label}>Decision Date</Text>
                       <TouchableOpacity
                         style={styles.dateEditBtn}
+                        disabled={savingFullEdit}
                         onPress={() => handleOpenDatePicker('decision_date', 'Decision Date')}
-                        accessibilityLabel="Change Decision Date"
                       >
-                        <Text style={styles.dateEditBtnText}>📅 Change</Text>
+                        <Text style={styles.dateEditBtnText}>📅 Pick</Text>
                       </TouchableOpacity>
-                    )}
+                    </View>
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.decision_date}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, decision_date: val }))}
+                      placeholder="YYYY-MM-DD"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
                   </View>
-                  <View style={styles.dateValueRow}>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Day Wait (Calculated)</Text>
+                    <Text style={[styles.value, { color: theme.textMuted }]}>{displayDayWait}</Text>
+                  </View>
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Habeas / Legal Notes</Text>
+                    <TextInput
+                      style={[styles.editInput, styles.editInputMultiline]}
+                      value={editDraft.habeas_notes}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, habeas_notes: val }))}
+                      placeholder="Habeas notes, filings, or legal remarks"
+                      placeholderTextColor={theme.placeholder}
+                      multiline
+                      editable={!savingFullEdit}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.grid}>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Judge Ordered?</Text>
+                    <Text style={styles.value}>{displayJudgeOrdered || 'N/A'}</Text>
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Decision Date</Text>
                     <Text style={styles.value}>{localDates.decision_date || 'N/A'}</Text>
-                    {savingField === 'decision_date' && <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 6 }} />}
+                  </View>
+                  <View style={styles.field}>
+                    <Text style={styles.label}>Day Wait</Text>
+                    <Text style={styles.value}>{displayDayWait}</Text>
+                  </View>
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Habeas / Legal Notes</Text>
+                    <Text style={styles.value}>{displayNotes || 'None recorded'}</Text>
                   </View>
                 </View>
-                <View style={styles.field}>
-                  <Text style={styles.label}>Day Wait</Text>
-                  <Text style={styles.value}>{displayDayWait}</Text>
-                </View>
-                <View style={styles.fieldFull}>
-                  <Text style={styles.label}>Habeas / Legal Notes</Text>
-                  <Text style={styles.value}>{displayNotes || 'None recorded'}</Text>
-                </View>
-              </View>
+              )}
             </View>
 
             {/* Correspondence */}
@@ -1088,7 +1700,18 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                 </View>
                 <View style={styles.field}>
                   <Text style={styles.label}>Location / Former Penpal Note</Text>
-                  <Text style={styles.value}>{detainee.loc_note || 'None'}</Text>
+                  {isEditing ? (
+                    <TextInput
+                      style={styles.editInput}
+                      value={editDraft.loc_note}
+                      onChangeText={val => setEditDraft(prev => ({ ...prev, loc_note: val }))}
+                      placeholder="Location / former penpal note"
+                      placeholderTextColor={theme.placeholder}
+                      editable={!savingFullEdit}
+                    />
+                  ) : (
+                    <Text style={styles.value}>{localProfile.loc_note || 'None'}</Text>
+                  )}
                 </View>
               </View>
 
@@ -1461,10 +2084,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
             )}
           </ScrollView>
 
-          {/* Date Picker Modal for editing dates */}
+          {/* Date Picker Modal for editing dates (in Edit mode) */}
           <DatePickerModal
             visible={activeDateField !== null}
-            value={activeDateField ? localDates[activeDateField.key] : ''}
+            value={activeDateField ? editDraft[activeDateField.key] : ''}
             onSelect={handleSelectDate}
             onClose={() => setActiveDateField(null)}
             title={activeDateField ? `Set ${activeDateField.label}` : 'Select Date'}
@@ -1472,7 +2095,27 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
             onClear={() => handleSelectDate('')}
           />
 
-          <View style={styles.footer}>
+          <View style={[styles.footer, { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap' }]}>
+            {isEditing && canEdit && (
+              <>
+                <TouchableOpacity
+                  style={styles.headerCancelBtn}
+                  disabled={savingFullEdit}
+                  onPress={handleCancelEdit}
+                >
+                  <Text style={styles.headerCancelBtnText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.headerSaveBtn, savingFullEdit && { opacity: 0.6 }]}
+                  disabled={savingFullEdit}
+                  onPress={handleSaveFullEdit}
+                >
+                  <Text style={styles.headerSaveBtnText}>
+                    {savingFullEdit ? 'Saving...' : '💾 Save'}
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
             <TouchableOpacity style={styles.dismissButton} onPress={onClose}>
               <Text style={styles.dismissButtonText}>Close Record</Text>
             </TouchableOpacity>
@@ -2232,5 +2875,65 @@ const baseStyles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '800',
     color: '#166534',
+  },
+  headerEditBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 7,
+    backgroundColor: '#e0f5f8',
+    borderWidth: 1,
+    borderColor: '#76d0df',
+  },
+  headerEditBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#1c576d',
+  },
+  headerSaveBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 7,
+    backgroundColor: '#1c576d',
+    borderWidth: 1,
+    borderColor: '#1c576d',
+  },
+  headerSaveBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#ffffff',
+  },
+  headerCancelBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 7,
+    backgroundColor: '#f1f5f9',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+  },
+  headerCancelBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#475569',
+  },
+  editInput: {
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    fontSize: 13,
+    color: '#0f172a',
+    marginTop: 2,
+  },
+  editInputMultiline: {
+    minHeight: 74,
+    textAlignVertical: 'top',
+  },
+  presetPillRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
   },
 });
