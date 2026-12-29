@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView } from 'react-native';
+import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView, useWindowDimensions } from 'react-native';
 import { DynamicRecord, EXIT_OUTCOMES, getDetainees, getDetaineeDetail, getPenpalVolunteers, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
@@ -93,12 +93,16 @@ function formatCell(val: any): string {
 }
 
 const PAGE_SIZE = 100;
+const DETAIL_COL_WIDTH = 80;
+const FREEZE_MIN_WIDTH = 768;
 
 const EMPTY_RECORDS: DynamicRecord[] = [];
 
 export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: SpreadsheetViewProps) {
   const { theme } = useTheme();
   const styles = useThemedStyles(baseStyles);
+  const { width: windowWidth } = useWindowDimensions();
+  const freezeLeadingCols = Platform.OS === 'web' && windowWidth >= FREEZE_MIN_WIDTH;
   const authUser = getAuthUser();
   const userRole = (authUser?.role || 'viewer').toLowerCase();
   const isFullEditor = userRole === 'admin' || userRole === 'analyst';
@@ -753,90 +757,137 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       </View>
 
       {/* Spreadsheet Table Grid */}
-      <ScrollView horizontal contentContainerStyle={styles.horizontalScroll}>
-        <View style={styles.table}>
-          <View style={styles.headerRow}>
-            <View style={[styles.cell, styles.actionCell]}>
+      {(() => {
+        const tableHeader = (
+          <View style={[styles.headerRow, freezeLeadingCols && styles.stickyHeaderRow]}>
+            <View style={[styles.cell, styles.actionCell, freezeLeadingCols && styles.stickyHeaderCol1]}>
               <Text style={styles.headerText}>Detail</Text>
             </View>
-            {columns.map(col => (
-              <TouchableOpacity key={col} style={[styles.cell, styles.dataCell, { width: getColumnWidth(col) }]} onPress={() => handleSort(col)}>
+            {columns.map((col, colIndex) => (
+              <TouchableOpacity
+                key={col}
+                style={[
+                  styles.cell,
+                  styles.dataCell,
+                  { width: getColumnWidth(col) },
+                  freezeLeadingCols && colIndex === 0 && styles.stickyHeaderCol2
+                ]}
+                onPress={() => handleSort(col)}
+              >
                 <Text style={styles.headerText} numberOfLines={1}>
                   {col} {sortField === col ? (sortAsc ? '▲' : '▼') : ''}
                 </Text>
               </TouchableOpacity>
             ))}
           </View>
+        );
 
-          <ScrollView style={styles.bodyScroll}>
-            {paginatedRows.length === 0 ? (
-              <View style={styles.emptyRow}>
-                <Text style={styles.emptyText}>No matching records found.</Text>
-              </View>
-            ) : (
-              paginatedRows.map((row: any, index: number) => (
-                <View 
-                  key={row.id || index} 
-                  style={[styles.row, index % 2 === 1 && styles.evenRow]}
+        const tableRows = paginatedRows.length === 0 ? (
+          <View style={[styles.emptyRow, freezeLeadingCols && styles.stickyEmptyRow]}>
+            <Text style={styles.emptyText}>No matching records found.</Text>
+          </View>
+        ) : (
+          paginatedRows.map((row: any, index: number) => {
+            const isEven = index % 2 === 1;
+            const stickyRowBg = isEven ? styles.stickyBodyEvenBg : styles.stickyBodyOddBg;
+            return (
+              <View
+                key={row.id || index}
+                style={[styles.row, isEven && styles.evenRow]}
+              >
+                <TouchableOpacity
+                  style={[
+                    styles.cell,
+                    styles.actionCell,
+                    freezeLeadingCols && styles.stickyBodyCol1,
+                    freezeLeadingCols && stickyRowBg
+                  ]}
+                  onPress={() => handleRowClick(row)}
                 >
-                  <TouchableOpacity 
-                    style={[styles.cell, styles.actionCell]}
-                    onPress={() => handleRowClick(row)}
-                  >
-                    <Text style={styles.viewBadge}>View 🔍</Text>
-                  </TouchableOpacity>
-                  {columns.map(col => {
-                    const isEditing = editingCell?.rowId === row.id && editingCell?.field === col;
-                    const cellKey = `${row.id}:${col}`;
-                    const isSaving = savingCellKey === cellKey;
-                    const val = String(row[col] ?? '');
-                    const colWidth = getColumnWidth(col);
+                  <Text style={styles.viewBadge}>View 🔍</Text>
+                </TouchableOpacity>
+                {columns.map((col, colIndex) => {
+                  const isEditing = editingCell?.rowId === row.id && editingCell?.field === col;
+                  const cellKey = `${row.id}:${col}`;
+                  const isSaving = savingCellKey === cellKey;
+                  const val = String(row[col] ?? '');
+                  const colWidth = getColumnWidth(col);
+                  const isFrozenSecondCol = freezeLeadingCols && colIndex === 0;
 
-                    if (!canEditColumn(col)) {
-                      return (
-                        <TouchableOpacity
-                          key={col}
-                          style={[styles.cell, styles.dataCell, { width: colWidth }]}
-                          onPress={() => handleRowClick(row)}
-                          activeOpacity={0.7}
-                        >
-                          <Text style={styles.cellText} numberOfLines={2}>
-                            {val || '—'}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    }
-
+                  if (!canEditColumn(col)) {
                     return (
                       <TouchableOpacity
                         key={col}
                         style={[
                           styles.cell,
                           styles.dataCell,
-                          styles.editableCell,
-                          isEditing && styles.activeEditCell,
-                          { width: colWidth }
+                          { width: colWidth },
+                          isFrozenSecondCol && styles.stickyBodyCol2,
+                          isFrozenSecondCol && stickyRowBg
                         ]}
-                        onPress={() => handleCellClick(row, col, val)}
+                        onPress={() => handleRowClick(row)}
                         activeOpacity={0.7}
                       >
                         <Text style={styles.cellText} numberOfLines={2}>
                           {val || '—'}
                         </Text>
-                        {isSaving ? (
-                          <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 4 }} />
-                        ) : (
-                          <Text style={styles.editPencil}>{isDateColumn(col) ? '📅' : '✎'}</Text>
-                        )}
                       </TouchableOpacity>
                     );
-                  })}
-                </View>
-              ))
-            )}
+                  }
+
+                  return (
+                    <TouchableOpacity
+                      key={col}
+                      style={[
+                        styles.cell,
+                        styles.dataCell,
+                        styles.editableCell,
+                        { width: colWidth },
+                        isFrozenSecondCol && styles.stickyBodyCol2,
+                        isFrozenSecondCol && stickyRowBg,
+                        isEditing && styles.activeEditCell
+                      ]}
+                      onPress={() => handleCellClick(row, col, val)}
+                      activeOpacity={0.7}
+                    >
+                      <Text style={styles.cellText} numberOfLines={2}>
+                        {val || '—'}
+                      </Text>
+                      {isSaving ? (
+                        <ActivityIndicator size="small" color={theme.primaryText} style={{ marginLeft: 4 }} />
+                      ) : (
+                        <Text style={styles.editPencil}>{isDateColumn(col) ? '📅' : '✎'}</Text>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            );
+          })
+        );
+
+        if (freezeLeadingCols) {
+          return (
+            <View style={styles.stickyGridViewport}>
+              <View style={styles.stickyTable}>
+                {tableHeader}
+                {tableRows}
+              </View>
+            </View>
+          );
+        }
+
+        return (
+          <ScrollView horizontal contentContainerStyle={styles.horizontalScroll}>
+            <View style={styles.table}>
+              {tableHeader}
+              <ScrollView style={styles.bodyScroll}>
+                {tableRows}
+              </ScrollView>
+            </View>
           </ScrollView>
-        </View>
-      </ScrollView>
+        );
+      })()}
 
       {/* Pagination Bar */}
       <View style={styles.paginationBar}>
@@ -1255,6 +1306,15 @@ const baseStyles = StyleSheet.create({
   horizontalScroll: {
     flexGrow: 1,
   },
+  stickyGridViewport: {
+    maxHeight: 560,
+    overflow: 'auto' as any,
+    position: 'relative',
+  },
+  stickyTable: {
+    width: 'max-content' as any,
+    minWidth: '100%',
+  },
   table: {
     flex: 1,
     minWidth: '100%',
@@ -1264,6 +1324,51 @@ const baseStyles = StyleSheet.create({
     backgroundColor: '#1e293b',
     borderBottomWidth: 2,
     borderBottomColor: '#0f172a',
+  },
+  stickyHeaderRow: {
+    position: 'sticky' as any,
+    top: 0,
+    zIndex: 4,
+  },
+  stickyHeaderCol1: {
+    position: 'sticky' as any,
+    left: 0,
+    zIndex: 6,
+    backgroundColor: '#1e293b',
+  },
+  stickyHeaderCol2: {
+    position: 'sticky' as any,
+    left: DETAIL_COL_WIDTH,
+    zIndex: 6,
+    backgroundColor: '#1e293b',
+    borderRightWidth: 2,
+    borderRightColor: '#475569',
+    boxShadow: '4px 0 6px -2px rgba(15, 23, 42, 0.28)' as any,
+  },
+  stickyBodyCol1: {
+    position: 'sticky' as any,
+    left: 0,
+    zIndex: 2,
+  },
+  stickyBodyCol2: {
+    position: 'sticky' as any,
+    left: DETAIL_COL_WIDTH,
+    zIndex: 2,
+    borderRightWidth: 2,
+    borderRightColor: '#cbd5e1',
+    boxShadow: '4px 0 6px -2px rgba(15, 23, 42, 0.14)' as any,
+  },
+  stickyBodyOddBg: {
+    backgroundColor: '#ffffff',
+  },
+  stickyBodyEvenBg: {
+    backgroundColor: '#f2fafb',
+  },
+  stickyEmptyRow: {
+    position: 'sticky' as any,
+    left: 0,
+    alignItems: 'flex-start',
+    paddingLeft: 24,
   },
   bodyScroll: {
     maxHeight: 520,
@@ -1283,7 +1388,7 @@ const baseStyles = StyleSheet.create({
     justifyContent: 'center',
   },
   actionCell: {
-    width: 80,
+    width: DETAIL_COL_WIDTH,
     borderRightWidth: 1,
     borderRightColor: '#e2e8f0',
     alignItems: 'center',
