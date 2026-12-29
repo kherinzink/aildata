@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView, ActivityIndicator } from 'react-native';
+import { StyleSheet, Text, View, TouchableOpacity, ScrollView, SafeAreaView, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { initializeDatabase, getTableNames, getStorageMode, getCurrentSessionUser, getChangeReports, logoutUser, setUnauthorizedCallback, AuthUser } from './src/services/dataService';
 import { SpreadsheetView } from './src/views/SpreadsheetView';
 import { DashboardView } from './src/views/DashboardView';
@@ -94,7 +94,10 @@ function AppWorkspace({
 }: AppWorkspaceProps) {
   const { theme, isDark, toggleTheme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const { width: windowWidth } = useWindowDimensions();
+  const isMobileViewport = windowWidth < 768;
   const subtitleQuote = useMemo(() => getRollingBibleQuoteForPageLoad(), []);
+  const [showMobileQuote, setShowMobileQuote] = useState<boolean>(false);
 
   const [activeTab, setActiveTab] = useState<'my_penpals' | 'dashboard' | 'penpals' | 'change_reports' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
   const [dbStatus, setDbStatus] = useState<string>('Initializing...');
@@ -213,12 +216,37 @@ function AppWorkspace({
       <View style={styles.header}>
         <View style={styles.titleContainer}>
           <Text style={styles.title}>Abide In Love - Database</Text>
-          <Text style={styles.subtitle}>
-            Uplifting Immigrants -{' '}
-            <Text style={styles.subtitleQuote}>"{subtitleQuote.text}"</Text>
-            {' - '}
-            <Text style={styles.subtitleReference}>{subtitleQuote.reference}</Text>
-          </Text>
+          {isMobileViewport ? (
+            <View style={styles.mobileSubtitleWrap}>
+              <View style={styles.mobileSubtitleRow}>
+                <Text style={styles.subtitle}>Uplifting Immigrants</Text>
+                <TouchableOpacity
+                  style={styles.quoteToggleBtn}
+                  onPress={() => setShowMobileQuote(prev => !prev)}
+                  accessibilityRole="button"
+                  accessibilityLabel={showMobileQuote ? 'Hide scripture quote' : 'Show scripture quote'}
+                >
+                  <Text style={styles.quoteToggleText}>
+                    {showMobileQuote ? '▾ Hide quote' : '▸ Quote'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {showMobileQuote && (
+                <Text style={styles.subtitle}>
+                  <Text style={styles.subtitleQuote}>"{subtitleQuote.text}"</Text>
+                  {' - '}
+                  <Text style={styles.subtitleReference}>{subtitleQuote.reference}</Text>
+                </Text>
+              )}
+            </View>
+          ) : (
+            <Text style={styles.subtitle}>
+              Uplifting Immigrants -{' '}
+              <Text style={styles.subtitleQuote}>"{subtitleQuote.text}"</Text>
+              {' - '}
+              <Text style={styles.subtitleReference}>{subtitleQuote.reference}</Text>
+            </Text>
+          )}
         </View>
         <View style={styles.headerRight}>
           {currentUser?.email && (
@@ -493,6 +521,29 @@ const createStyles = (theme: ThemeColors) =>
     },
     subtitleReference: {
       fontWeight: '600',
+    },
+    mobileSubtitleWrap: {
+      marginTop: 3,
+      gap: 4,
+    },
+    mobileSubtitleRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: 8,
+    },
+    quoteToggleBtn: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 10,
+      backgroundColor: 'rgba(180, 237, 244, 0.14)',
+      borderWidth: 1,
+      borderColor: 'rgba(180, 237, 244, 0.35)',
+    },
+    quoteToggleText: {
+      color: theme.textAccentOnPrimary,
+      fontSize: 10,
+      fontWeight: '700',
     },
     userBadge: {
       paddingHorizontal: 10,
