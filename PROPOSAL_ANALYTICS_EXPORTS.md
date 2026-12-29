@@ -43,7 +43,7 @@ Every export call writes an immutable `audit_logs` record capturing:
 
 ## 4. UX Integration in `AnalyticsView.tsx`
 - An **⬇️ Export** button in the Analytics Workbench header and inside the **Cohort Drill-Down Modal** opens `src/components/AnalyticsExportModal.tsx`:
-  - **Export Aggregate Report (Safe / No PII):** CSV or JSON + optional `Suppress counts < 5` toggle.
+  - **Export Aggregate Report (Safe / No PII):** CSV or JSON + `Suppress counts < 5` toggle (enabled by default in both UI and API).
   - **Export Matching Cohort:** Choose `Pseudonymized (Recommended for sharing)` or `Full Record (Internal PII)` + optional export justification note (recorded in `audit_logs`).
 - Legacy `POST /api/export` in `worker/index.ts` is already restricted to `analyst` and `admin` roles (`403` for `penpal`, `viewer`, and `penpal_coordinator`).
 

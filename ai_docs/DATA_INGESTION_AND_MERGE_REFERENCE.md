@@ -93,10 +93,10 @@ For each logical field, the normalizer checks in strict priority order and retur
   1. Returns `null` for `n/a`, `na`, `none`, `-`, `--`, `null`, `unknown`, `false`, `true`, `=today()`, `today()`, Excel errors, and `Unclear...`.
   2. Preserves custody-status words verbatim: `present`, `today`, `ongoing`, `in custody`, `active`, `current`.
   3. Parses Excel 5-digit serial numbers (`20000`–`75000`, with optional fractional time) to `YYYY-MM-DD`.
-  4. Parses ISO (`YYYY-MM-DD`, `YYYY/M/D`, with optional time), US 4-digit year (`M/D/YYYY`, `MM-DD-YYYY`), US 2-digit year (`M/D/YY`: `>= 70 → 19xx`, `< 70 → 20xx`), and month-name formats (`May 15, 2025`, `15-May-25`) to `YYYY-MM-DD` (validated to years `1900–2100`, month `1–12`, day `1–31`).
+  4. Parses ISO (`YYYY-MM-DD`, `YYYY/M/D`, with optional time), US 4-digit year (`M/D/YYYY`, `MM-DD-YYYY`), US 2-digit year (`M/D/YY`: `>= 70 → 19xx`, `< 70 → 20xx`), and month-name formats (`May 15, 2025`, `15-May-25`) to `YYYY-MM-DD` validated as real calendar dates via `formatValidYMD()` (years `1900–2100`, rejecting impossible dates like `2026-02-30`).
   5. **Fallback:** Any unrecognized non-empty string is returned **as-is**.
-- **`normalizeStrictDateString`** (used **only** for `decision_date`):
-  - Calls `normalizeDateString(val)` and returns `null` unless the result strictly matches `/^\d{4}-\d{2}-\d{2}$/`.
+- **`normalizeStrictDateString`** (used for `decision_date` during ingestion and for `book_date_gcj`, `departure_date`, and `decision_date` on direct `PATCH /api/detainees/:id` edits):
+  - Calls `normalizeDateString(val)`, requires a strict `/^\d{4}-\d{2}-\d{2}$/` match, and re-validates through `formatValidYMD()` so impossible calendar dates (such as `2026-02-30`) return `null`.
 
 ### Complete Field-by-Field Matrix
 
