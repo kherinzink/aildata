@@ -1976,7 +1976,7 @@ export default {
                   .map(s => s.trim())
                   .filter(s => s.length > 0 && s.length <= 80)
               )
-            ).slice(0, 100)
+            ).slice(0, 90)
           : [];
 
         let query = 'SELECT id, actor_id, actor_email, action, target_id, metadata, ip_address, created_at FROM audit_logs';
@@ -2509,8 +2509,12 @@ export default {
         const isPenpalRole = authUser.role === 'penpal';
         const scopeToMyMatches =
           isPenpalRole ||
-          url.searchParams.get('myMatches') === 'true' ||
-          url.searchParams.get('myMatches') === '1';
+          (authUser.role !== 'viewer' &&
+            (url.searchParams.get('myMatches') === 'true' ||
+              url.searchParams.get('myMatches') === '1'));
+        const includeRecentActivity =
+          url.searchParams.get('includeRecent') !== 'false' &&
+          url.searchParams.get('includeRecent') !== '0';
         // Coordinators viewing their own My Penpals tab receive the same temporal & replacement-penpal isolation
         // as `penpal` accounts so former personal matches never leak another group's active penpal or post-match stays.
         const isPenpalScopedList = isPenpalRole || (authUser.role === 'penpal_coordinator' && scopeToMyMatches);
@@ -2813,10 +2817,16 @@ export default {
 
         const { results } = await stmt.all();
 
-        // For My Penpals (`?myMatches=true`), attach the last 3 visible correspondence log notes AND
-        // last 3 visible logged support amounts per detainee, enforcing the exact same visibility,
-        // temporal-cutoff, admin-hidden, and email-redaction rules.
-        if (scopeToMyMatches && Array.isArray(results) && results.length > 0) {
+        // For My Penpals (`?myMatches=true`, non-viewer roles only), attach the last 3 visible correspondence log notes AND
+        // last 3 visible logged support amounts per detainee (unless `?includeRecent=false` for count-only requests),
+        // enforcing the exact same visibility, temporal-cutoff, admin-hidden, and email-redaction rules.
+        if (
+          scopeToMyMatches &&
+          authUser.role !== 'viewer' &&
+          includeRecentActivity &&
+          Array.isArray(results) &&
+          results.length > 0
+        ) {
           const detaineeIds = results
             .map((r: any) => String(r.id || ''))
             .filter(Boolean);
@@ -2824,151 +2834,153 @@ export default {
           const recentSupportMap = new Map<string, any[]>();
           const supportCountMap = new Map<string, number>();
           const chunkSize = 80;
-
+          const chunks: string[][] = [];
           for (let i = 0; i < detaineeIds.length; i += chunkSize) {
-            const chunk = detaineeIds.slice(i, i + chunkSize);
-            const placeholders = chunk.map(() => '?').join(', ');
-            let notesQuery: string;
-            let notesParams: any[];
-            let supportQuery: string;
-            let supportCountQuery: string;
-            let supportParams: any[];
+            chunks.push(detaineeIds.slice(i, i + chunkSize));
+          }
 
-            if (isPenpalScopedList) {
-              notesQuery = `
-                SELECT id, detainee_id, author_user_id, author_name, note, created_at, is_hidden
-                FROM (
-                  SELECT
-                    cn.id,
-                    cn.detainee_id,
-                    cn.author_user_id,
-                    cn.author_name,
-                    cn.note,
-                    cn.created_at,
-                    COALESCE(cn.is_hidden, 0) AS is_hidden,
-                    ROW_NUMBER() OVER (PARTITION BY cn.detainee_id ORDER BY cn.created_at DESC, cn.id DESC) AS rn
-                  FROM correspondence_notes cn
-                  LEFT JOIN user cu ON cu.id = cn.author_user_id
-                  WHERE cn.detainee_id IN (${placeholders})
-                    AND COALESCE(cn.is_hidden, 0) = 0
-                    AND (
-                      cn.author_user_id = ?
-                      OR (
-                        COALESCE(cu.role, '') != 'penpal'
-                        AND (
-                          EXISTS (
-                            SELECT 1 FROM correspondence cp_act
-                            WHERE cp_act.detainee_id = cn.detainee_id
-                              AND cp_act.penpal_user_id = ?
-                              AND COALESCE(cp_act.is_active, 1) = 1
-                          )
-                          OR cn.created_at <= COALESCE(
-                            (SELECT MAX(cp_end.ended_at) FROM correspondence cp_end WHERE cp_end.detainee_id = cn.detainee_id AND cp_end.penpal_user_id = ?),
-                            ''
+          const chunkResults = await Promise.all(
+            chunks.map(async chunk => {
+              const placeholders = chunk.map(() => '?').join(', ');
+              let notesQuery: string;
+              let notesParams: any[];
+              let supportQuery: string;
+              let supportParams: any[];
+
+              if (isPenpalScopedList) {
+                notesQuery = `
+                  SELECT id, detainee_id, author_user_id, author_name, note, created_at, is_hidden
+                  FROM (
+                    SELECT
+                      cn.id,
+                      cn.detainee_id,
+                      cn.author_user_id,
+                      cn.author_name,
+                      cn.note,
+                      cn.created_at,
+                      cn.is_hidden AS is_hidden,
+                      ROW_NUMBER() OVER (PARTITION BY cn.detainee_id ORDER BY cn.created_at DESC, cn.id DESC) AS rn
+                    FROM correspondence_notes cn
+                    LEFT JOIN user cu ON cu.id = cn.author_user_id
+                    WHERE cn.detainee_id IN (${placeholders})
+                      AND cn.is_hidden = 0
+                      AND (
+                        cn.author_user_id = ?
+                        OR (
+                          COALESCE(cu.role, '') != 'penpal'
+                          AND (
+                            EXISTS (
+                              SELECT 1 FROM correspondence cp_act
+                              WHERE cp_act.detainee_id = cn.detainee_id
+                                AND cp_act.penpal_user_id = ?
+                                AND COALESCE(cp_act.is_active, 1) = 1
+                            )
+                            OR cn.created_at <= COALESCE(
+                              (SELECT MAX(cp_end.ended_at) FROM correspondence cp_end WHERE cp_end.detainee_id = cn.detainee_id AND cp_end.penpal_user_id = ?),
+                              ''
+                            )
                           )
                         )
                       )
-                    )
-                )
-                WHERE rn <= 3
-                ORDER BY detainee_id ASC, created_at DESC, id DESC
-              `;
-              notesParams = [...chunk, authUser.id, authUser.id, authUser.id];
-              supportQuery = `
-                SELECT id, detainee_id, product_type, product_other_detail, amount_cents, report_date, notes, submitted_by_name
-                FROM (
-                  SELECT
-                    r.id,
-                    r.detainee_id,
-                    r.product_type,
-                    r.product_other_detail,
-                    r.amount_cents,
-                    r.report_date,
-                    r.notes,
-                    r.submitted_by_name,
-                    ROW_NUMBER() OVER (PARTITION BY r.detainee_id ORDER BY r.report_date DESC, r.id DESC) AS rn
-                  FROM penpal_support_reports r
-                  WHERE r.detainee_id IN (${placeholders})
-                    AND r.submitted_by_user_id = ?
-                )
-                WHERE rn <= 3
-                ORDER BY detainee_id ASC, report_date DESC, id DESC
-              `;
-              supportCountQuery = `
-                SELECT detainee_id, COUNT(*) AS cnt
-                FROM penpal_support_reports
-                WHERE detainee_id IN (${placeholders})
-                  AND submitted_by_user_id = ?
-                GROUP BY detainee_id
-              `;
-              supportParams = [...chunk, authUser.id];
-            } else {
-              const hiddenClause = authUser.role === 'admin' ? '' : 'AND COALESCE(cn.is_hidden, 0) = 0';
-              notesQuery = `
-                SELECT id, detainee_id, author_user_id, author_name, author_email, note, created_at, is_hidden
-                FROM (
-                  SELECT
-                    cn.id,
-                    cn.detainee_id,
-                    cn.author_user_id,
-                    cn.author_name,
-                    cn.author_email,
-                    cn.note,
-                    cn.created_at,
-                    COALESCE(cn.is_hidden, 0) AS is_hidden,
-                    ROW_NUMBER() OVER (PARTITION BY cn.detainee_id ORDER BY cn.created_at DESC, cn.id DESC) AS rn
-                  FROM correspondence_notes cn
-                  WHERE cn.detainee_id IN (${placeholders})
-                    ${hiddenClause}
-                )
-                WHERE rn <= 3
-                ORDER BY detainee_id ASC, created_at DESC, id DESC
-              `;
-              notesParams = [...chunk];
-              supportQuery = `
-                SELECT id, detainee_id, product_type, product_other_detail, amount_cents, report_date, notes, submitted_by_name, submitted_by_email
-                FROM (
-                  SELECT
-                    r.id,
-                    r.detainee_id,
-                    r.product_type,
-                    r.product_other_detail,
-                    r.amount_cents,
-                    r.report_date,
-                    r.notes,
-                    r.submitted_by_name,
-                    r.submitted_by_email,
-                    ROW_NUMBER() OVER (PARTITION BY r.detainee_id ORDER BY r.report_date DESC, r.id DESC) AS rn
-                  FROM penpal_support_reports r
-                  WHERE r.detainee_id IN (${placeholders})
-                )
-                WHERE rn <= 3
-                ORDER BY detainee_id ASC, report_date DESC, id DESC
-              `;
-              supportCountQuery = `
-                SELECT detainee_id, COUNT(*) AS cnt
-                FROM penpal_support_reports
-                WHERE detainee_id IN (${placeholders})
-                GROUP BY detainee_id
-              `;
-              supportParams = [...chunk];
-            }
+                  )
+                  WHERE rn <= 3
+                  ORDER BY detainee_id ASC, created_at DESC, id DESC
+                `;
+                notesParams = [...chunk, authUser.id, authUser.id, authUser.id];
+                supportQuery = `
+                  SELECT id, detainee_id, product_type, product_other_detail, amount_cents, report_date, notes, submitted_by_name, total_cnt
+                  FROM (
+                    SELECT
+                      r.id,
+                      r.detainee_id,
+                      r.product_type,
+                      r.product_other_detail,
+                      r.amount_cents,
+                      r.report_date,
+                      r.notes,
+                      r.submitted_by_name,
+                      COUNT(*) OVER (PARTITION BY r.detainee_id) AS total_cnt,
+                      ROW_NUMBER() OVER (PARTITION BY r.detainee_id ORDER BY r.report_date DESC, r.id DESC) AS rn
+                    FROM penpal_support_reports r
+                    WHERE r.detainee_id IN (${placeholders})
+                      AND r.submitted_by_user_id = ?
+                  )
+                  WHERE rn <= 3
+                  ORDER BY detainee_id ASC, report_date DESC, id DESC
+                `;
+                supportParams = [...chunk, authUser.id];
+              } else {
+                const hiddenClause = authUser.role === 'admin' ? '' : 'AND cn.is_hidden = 0';
+                notesQuery = `
+                  SELECT id, detainee_id, author_user_id, author_name, author_email, note, created_at, is_hidden
+                  FROM (
+                    SELECT
+                      cn.id,
+                      cn.detainee_id,
+                      cn.author_user_id,
+                      cn.author_name,
+                      cn.author_email,
+                      cn.note,
+                      cn.created_at,
+                      cn.is_hidden AS is_hidden,
+                      ROW_NUMBER() OVER (PARTITION BY cn.detainee_id ORDER BY cn.created_at DESC, cn.id DESC) AS rn
+                    FROM correspondence_notes cn
+                    WHERE cn.detainee_id IN (${placeholders})
+                      ${hiddenClause}
+                  )
+                  WHERE rn <= 3
+                  ORDER BY detainee_id ASC, created_at DESC, id DESC
+                `;
+                notesParams = [...chunk];
+                supportQuery = `
+                  SELECT id, detainee_id, product_type, product_other_detail, amount_cents, report_date, notes, submitted_by_name, submitted_by_email, total_cnt
+                  FROM (
+                    SELECT
+                      r.id,
+                      r.detainee_id,
+                      r.product_type,
+                      r.product_other_detail,
+                      r.amount_cents,
+                      r.report_date,
+                      r.notes,
+                      r.submitted_by_name,
+                      r.submitted_by_email,
+                      COUNT(*) OVER (PARTITION BY r.detainee_id) AS total_cnt,
+                      ROW_NUMBER() OVER (PARTITION BY r.detainee_id ORDER BY r.report_date DESC, r.id DESC) AS rn
+                    FROM penpal_support_reports r
+                    WHERE r.detainee_id IN (${placeholders})
+                  )
+                  WHERE rn <= 3
+                  ORDER BY detainee_id ASC, report_date DESC, id DESC
+                `;
+                supportParams = [...chunk];
+              }
 
-            const [notesRes, supportRes, supportCntRes] = await Promise.all([
-              env.DB.prepare(notesQuery).bind(...notesParams).all<any>(),
-              env.DB.prepare(supportQuery).bind(...supportParams).all<any>(),
-              env.DB.prepare(supportCountQuery).bind(...supportParams).all<any>(),
-            ]);
+              const [notesRes, supportRes] = await Promise.all([
+                env.DB.prepare(notesQuery).bind(...notesParams).all<any>(),
+                env.DB.prepare(supportQuery).bind(...supportParams).all<any>(),
+              ]);
+              return { notes: notesRes.results || [], supports: supportRes.results || [] };
+            })
+          );
 
-            for (const row of notesRes.results || []) {
+          for (const { notes, supports } of chunkResults) {
+            for (const row of notes) {
               const detId = String(row.detainee_id);
               const list = recentNotesMap.get(detId) || [];
               if (isPenpalScopedList) {
                 const isOwn = row.author_user_id === authUser.id;
+                const rawAuthorName = typeof row.author_name === 'string' ? row.author_name.trim() : '';
+                const safeAuthorName =
+                  rawAuthorName && (isOwn || !rawAuthorName.includes('@'))
+                    ? rawAuthorName
+                    : isOwn
+                      ? 'You'
+                      : 'Staff';
                 list.push({
                   id: Number(row.id),
                   detainee_id: detId,
-                  author_name: row.author_name || (isOwn ? 'You' : 'Staff'),
+                  author_name: safeAuthorName,
                   author_email: null,
                   note: row.note,
                   created_at: row.created_at,
@@ -2988,9 +3000,10 @@ export default {
               recentNotesMap.set(detId, list);
             }
 
-            for (const row of supportRes.results || []) {
+            for (const row of supports) {
               const detId = String(row.detainee_id);
               const list = recentSupportMap.get(detId) || [];
+              const rawSubmitterName = typeof row.submitted_by_name === 'string' ? row.submitted_by_name.trim() : '';
               list.push({
                 id: Number(row.id),
                 detainee_id: detId,
@@ -3000,14 +3013,13 @@ export default {
                 report_date: row.report_date,
                 notes: row.notes ?? null,
                 submitted_by_name: isPenpalScopedList
-                  ? (row.submitted_by_name || 'You')
-                  : (row.submitted_by_name || row.submitted_by_email || 'Staff'),
+                  ? (rawSubmitterName || 'You')
+                  : (rawSubmitterName || row.submitted_by_email || 'Staff'),
               });
               recentSupportMap.set(detId, list);
-            }
-
-            for (const row of supportCntRes.results || []) {
-              supportCountMap.set(String(row.detainee_id), Number(row.cnt || 0));
+              if (!supportCountMap.has(detId)) {
+                supportCountMap.set(detId, Number(row.total_cnt || 0));
+              }
             }
           }
 
@@ -3402,12 +3414,21 @@ export default {
         const rawReports = rowsRes.results || [];
         const reports = isReviewer
           ? rawReports
-          : rawReports.map((r: any) => ({
-              ...r,
-              reviewed_by_user_id: null,
-              reviewed_by_email: null,
-              reviewed_by_name: r.reviewed_by_name ? r.reviewed_by_name : (r.reviewed_at ? 'Reviewer' : null),
-            }));
+          : rawReports.map((r: any) => {
+              const rawRevName = typeof r.reviewed_by_name === 'string' ? r.reviewed_by_name.trim() : '';
+              return {
+                ...r,
+                reviewed_by_user_id: null,
+                reviewed_by_email: null,
+                reviewed_by_name:
+                  rawRevName && !rawRevName.includes('@')
+                    ? rawRevName
+                    : r.reviewed_at
+                      ? 'Reviewer'
+                      : null,
+                review_note: null,
+              };
+            });
 
         return new Response(
           JSON.stringify({

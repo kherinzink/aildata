@@ -122,7 +122,7 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | `current_value` / `proposed_value` / `reporter_notes` | `TEXT` | Snapshot of the value at submission, the suggested value, and optional reporter notes |
 | `status` | `TEXT NOT NULL DEFAULT 'pending'` | `pending`, `approved`, or `rejected` |
 | `submitted_by_user_id` / `submitted_by_email` / `submitted_by_name`, `submitted_at` | `TEXT` / `DATETIME` | Submitter (FK → `user(id)`, `ON DELETE SET NULL`) and timestamp |
-| `reviewed_by_user_id` / `reviewed_by_email` / `reviewed_by_name`, `reviewed_at`, `review_note`, `applied_value` | `TEXT` / `DATETIME` | Analyst/admin review outcome and the normalized value actually applied (`migrations/0021_penpal_change_reports.sql`) |
+| `reviewed_by_user_id` / `reviewed_by_email` / `reviewed_by_name`, `reviewed_at`, `review_note`, `applied_value` | `TEXT` / `DATETIME` | Analyst/admin review outcome and the normalized value actually applied (`migrations/0021_penpal_change_reports.sql`); `reviewed_by_user_id`, `reviewed_by_email`, and internal `review_note` are redacted (`null`) by `GET /api/change-reports` for non-approving roles (`penpal`, `penpal_coordinator`) |
 
 ### `penpal_support_reports` (Commissary / IC Solutions / Goldpass / Other Support Amounts)
 | Column Name | Data Type | Description |

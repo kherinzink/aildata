@@ -1095,6 +1095,7 @@ export async function getDetainees(params?: {
   penpalFilter?: 'unassigned' | 'assigned' | 'linked' | 'unlinked' | 'all';
   penpalUserId?: string;
   groupId?: number;
+  includeRecent?: boolean;
 }): Promise<DetaineeListResponse> {
   const query = new URLSearchParams();
   if (params?.search) query.set('search', params.search);
@@ -1108,6 +1109,7 @@ export async function getDetainees(params?: {
   if (params?.penpalFilter && params.penpalFilter !== 'all') query.set('penpalFilter', params.penpalFilter);
   if (params?.penpalUserId) query.set('penpalUserId', params.penpalUserId);
   if (params?.groupId && params.groupId > 0) query.set('groupId', String(params.groupId));
+  if (params?.includeRecent === false) query.set('includeRecent', 'false');
 
   const url = `${API_URL}/api/detainees${query.toString() ? '?' + query.toString() : ''}`;
   const res = await apiFetch(url);

@@ -482,7 +482,15 @@ async function main() {
     403
   );
   assert.equal((await api(viewerToken, 'GET', '/api/penpals/volunteers')).status, 403);
-assert.equal((await api(viewerToken, 'GET', '/api/records/categories')).status, 403);
+  assert.equal((await api(viewerToken, 'GET', '/api/records/categories')).status, 403);
+  const viewerMyMatchesAttempt = await api(viewerToken, 'GET', '/api/detainees?myMatches=true&matchStatus=all');
+  assert.equal(viewerMyMatchesAttempt.status, 200);
+  assert.ok(
+    (viewerMyMatchesAttempt.json.results || []).every(
+      r => r.recent_support_reports === undefined && r.recent_notes === undefined && r.support_report_count === undefined
+    ),
+    'Viewer must never receive My Penpals recent_notes or recent_support_reports enrichment'
+  );
   const viewerDet1 = await api(viewerToken, 'GET', '/api/detainees/det_1');
   assert.equal(viewerDet1.status, 200);
   assert.ok(viewerDet1.json.correspondence.every(c => c.penpal_user_email === null && c.penpal_user_id === null));
@@ -722,8 +730,21 @@ assert.equal((await api(viewerToken, 'GET', '/api/records/categories')).status, 
   assert.equal(penpalAReportsAfter.json.counts.approved, 3);
   assert.equal(penpalAReportsAfter.json.counts.rejected, 1);
   assert.ok(
-    penpalAReportsAfter.json.reports.every(r => r.reviewed_by_email === null && r.reviewed_by_user_id === null),
-    'Reviewer internal emails/IDs must be redacted for penpal users'
+    penpalAReportsAfter.json.reports.every(
+      r =>
+        r.reviewed_by_email === null &&
+        r.reviewed_by_user_id === null &&
+        r.review_note === null &&
+        (!r.reviewed_by_name || !String(r.reviewed_by_name).includes('@'))
+    ),
+    'Reviewer internal emails/IDs, email-shaped display names, and review notes must be redacted for non-approving roles'
+  );
+  const analystReportsAfter = await api(analystToken, 'GET', '/api/change-reports?status=all');
+  const rejectedForAnalyst = analystReportsAfter.json.reports.find(r => r.id === repRejectTarget.json.report.id);
+  assert.equal(
+    rejectedForAnalyst?.review_note,
+    'Confirmed Honduras on intake sheet',
+    'Approving roles (analyst/admin) must still see review_note'
   );
 
   console.log('5a3. Testing Penpal Support / Commissary Reporting (Commissary, IC Solutions, Goldpass, Other)...');

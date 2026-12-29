@@ -77,6 +77,8 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
   const [myGroups, setMyGroups] = useState<PenpalGroup[]>([]);
   const isGroupMemberRole =
     currentUser?.role === 'penpal' || currentUser?.role === 'penpal_coordinator';
+  const canSeeReviewNotes =
+    currentUser?.role === 'analyst' || currentUser?.role === 'admin';
   useEffect(() => {
     if (!isGroupMemberRole) {
       setMyGroups([]);
@@ -148,8 +150,8 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
         }),
         isDefaultActiveQuery
           ? Promise.resolve(null)
-          : getDetainees({ myMatches: true, matchStatus: 'active', limit: 1, offset: 0 }),
-        getDetainees({ myMatches: true, matchStatus: 'former', limit: 1, offset: 0 }),
+          : getDetainees({ myMatches: true, matchStatus: 'active', limit: 1, offset: 0, includeRecent: false }),
+        getDetainees({ myMatches: true, matchStatus: 'former', limit: 1, offset: 0, includeRecent: false }),
         getChangeReports({ mineOnly: true, status: 'all', limit: 200, offset: 0 }).catch(() => null),
       ]);
       const activeTotal = (extraActiveCountRes ?? listRes).total || 0;
@@ -656,7 +658,7 @@ export function MyPenpalsView({ currentUser, refreshKey }: MyPenpalsViewProps) {
                         <Text style={styles.myReportDetail}>
                           <Text style={{ fontWeight: '700' }}>{fieldShortLabel(r.field_name)}:</Text>{' '}
                           {r.status === 'approved' && r.applied_value ? r.applied_value : r.proposed_value}
-                          {r.review_note ? ` — Note: ${r.review_note}` : ''}
+                          {canSeeReviewNotes && r.review_note ? ` — Note: ${r.review_note}` : ''}
                         </Text>
                       </View>
                     ))}
