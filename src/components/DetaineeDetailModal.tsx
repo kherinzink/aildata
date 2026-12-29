@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, TextInput, View, Modal, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { DatePickerModal } from './DatePicker';
 import { PenpalVolunteerPicker } from './PenpalVolunteerPicker';
+import { FacilityPickerInput, findMatchingCanonicalFacility, isBlankOrPlaceholderFacility } from './FacilityPickerInput';
 import {
   updateDetainee,
   getDetaineeDetail,
@@ -11,6 +12,11 @@ import {
   submitChangeReport,
   getPenpalVolunteers,
   getSupportReports,
+  getCanonicalFacilities,
+  CanonicalFacilityOption,
+  validateDirectEditDate,
+  validateDirectEditAge,
+  validateDirectEditDaysPrior,
   EXIT_OUTCOMES,
   ChangeReportField,
   CorrespondenceNote,
@@ -228,9 +234,21 @@ interface DetaineeDetailModalProps {
   onDetaineeUpdated?: () => void;
   /** Optional preloaded active penpal volunteers (avoids extra network fetch when opened from PenpalCoordinatorView). */
   volunteers?: PenpalVolunteer[];
+  /** Optional preloaded canonical facilities (avoids extra network fetch when opened from SpreadsheetView). */
+  canonicalFacilities?: CanonicalFacilityOption[];
+  /** Optional callback notified when a direct edit creates a brand-new canonical facility. */
+  onFacilitiesChanged?: () => void;
 }
 
-export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpdated, volunteers: propVolunteers }: DetaineeDetailModalProps) {
+export function DetaineeDetailModal({
+  visible,
+  onClose,
+  detainee,
+  onDetaineeUpdated,
+  volunteers: propVolunteers,
+  canonicalFacilities: propFacilities,
+  onFacilitiesChanged,
+}: DetaineeDetailModalProps) {
   const { theme } = useTheme();
   const styles = useThemedStyles(baseStyles);
   const [localDates, setLocalDates] = useState<{
@@ -311,6 +329,27 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
   const [editBaseline, setEditBaseline] = useState<ProfileEditDraft>(EMPTY_EDIT_DRAFT);
   const [savingFullEdit, setSavingFullEdit] = useState<boolean>(false);
   const [editError, setEditError] = useState<string | null>(null);
+  const [fetchedFacilities, setFetchedFacilities] = useState<CanonicalFacilityOption[]>([]);
+  const [facilitiesLoaded, setFacilitiesLoaded] = useState<boolean>(false);
+  const [loadingFacilities, setLoadingFacilities] = useState<boolean>(false);
+  const [confirmNewCameFrom, setConfirmNewCameFrom] = useState<boolean>(false);
+  const [confirmNewSentTo, setConfirmNewSentTo] = useState<boolean>(false);
+  const canonicalFacilities = propFacilities !== undefined ? propFacilities : fetchedFacilities;
+
+  const loadCanonicalFacilities = async (force = false) => {
+    if (!canEdit) return;
+    if (!force && (propFacilities !== undefined || facilitiesLoaded)) return;
+    setLoadingFacilities(true);
+    try {
+      const list = await getCanonicalFacilities();
+      setFetchedFacilities(list);
+      setFacilitiesLoaded(true);
+    } catch {
+      // Allow editing even if facility list fails to load; server enforces canonical guard
+    } finally {
+      setLoadingFacilities(false);
+    }
+  };
 
   // Logged Commissary / Support Amounts state
   const [supportReports, setSupportReports] = useState<PenpalSupportReport[]>([]);
@@ -747,14 +786,19 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     setEditBaseline(draft);
     setEditDraft(draft);
     setEditError(null);
+    setConfirmNewCameFrom(false);
+    setConfirmNewSentTo(false);
     setEditingPenpal(false);
     setShowChangeReportForm(false);
     setIsEditing(true);
+    loadCanonicalFacilities();
   };
 
   const handleCancelEdit = () => {
     setIsEditing(false);
     setEditError(null);
+    setConfirmNewCameFrom(false);
+    setConfirmNewSentTo(false);
   };
 
   const handleSaveFullEdit = async () => {
@@ -767,10 +811,25 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       return;
     }
 
-    const trimmedDaysPrior = editDraft.days_prior_facility.trim();
-    if (trimmedDaysPrior !== '' && !/^\d+$/.test(trimmedDaysPrior)) {
-      setEditError('Days Prior Facility must be a whole number (or blank).');
-      return;
+    if (editDraft.age.trim() !== editBaseline.age.trim()) {
+      const ageErr = validateDirectEditAge(editDraft.age);
+      if (ageErr) { setEditError(ageErr); return; }
+    }
+    if (editDraft.days_prior_facility.trim() !== editBaseline.days_prior_facility.trim()) {
+      const daysErr = validateDirectEditDaysPrior(editDraft.days_prior_facility);
+      if (daysErr) { setEditError(daysErr); return; }
+    }
+    if (editDraft.book_date_gcj.trim() !== editBaseline.book_date_gcj.trim()) {
+      const bookErr = validateDirectEditDate(editDraft.book_date_gcj, 'Book Date');
+      if (bookErr) { setEditError(bookErr); return; }
+    }
+    if (editDraft.departure_date.trim() !== editBaseline.departure_date.trim()) {
+      const depErr = validateDirectEditDate(editDraft.departure_date, 'Departure Date', { allowCustodyWords: true });
+      if (depErr) { setEditError(depErr); return; }
+    }
+    if (editDraft.decision_date.trim() !== editBaseline.decision_date.trim()) {
+      const decErr = validateDirectEditDate(editDraft.decision_date, 'Decision Date');
+      if (decErr) { setEditError(decErr); return; }
     }
 
     const payload: Record<string, any> = {};
@@ -818,6 +877,39 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       }
     }
 
+    // Canonical facility confirmation check for modified came_from / sent_to
+    let createdNewFacility = false;
+    for (const [fKey, label, noteHint, isConfirmed, flagKey] of [
+      ['came_from', 'Came From', 'Came From Note', confirmNewCameFrom, 'allowNewCameFrom'],
+      ['sent_to', 'Sent To', 'Sent To Note', confirmNewSentTo, 'allowNewSentTo'],
+    ] as const) {
+      if (typeof payload[fKey] === 'string' && payload[fKey].trim()) {
+        const val = payload[fKey].trim();
+        if (/^[=+@]/.test(val)) {
+          setEditError(`${label} facility name cannot start with =, +, or @.`);
+          return;
+        }
+        if (val.length > 120) {
+          setEditError(`${label} facility name cannot exceed 120 characters.`);
+          return;
+        }
+        if (!isBlankOrPlaceholderFacility(val)) {
+          const matched = findMatchingCanonicalFacility(val, canonicalFacilities);
+          if (matched) {
+            payload[fKey] = matched.name;
+          } else if (!isConfirmed) {
+            setEditError(
+              `${label} facility “${val}” is not in canonical facilities. Pick an existing facility, move notes to ${noteHint}, or click “+ Confirm New Facility” below the field.`
+            );
+            return;
+          } else {
+            payload[flagKey] = true;
+            createdNewFacility = true;
+          }
+        }
+      }
+    }
+
     // Charges (normalize split on newline or semicolon for comparison)
     const parseChargesList = (raw: string) =>
       raw
@@ -833,8 +925,10 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     // Correspondence loc_note
     addIfChanged('loc_note');
 
-    const changedKeys = Object.keys(payload);
-    if (changedKeys.length === 0) {
+    const updatedFieldCount = Object.keys(payload).filter(
+      k => k !== 'allowNewCameFrom' && k !== 'allowNewSentTo' && k !== 'allowNewFacility' && k !== 'detention_id'
+    ).length;
+    if (updatedFieldCount === 0) {
       setIsEditing(false);
       setToastMessage('No changes to save');
       setTimeout(() => setToastMessage(null), 2500);
@@ -848,6 +942,13 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
     setSavingFullEdit(true);
     try {
       await updateDetainee(detainee.id, payload);
+      if (createdNewFacility) {
+        if (onFacilitiesChanged) {
+          onFacilitiesChanged();
+        } else {
+          loadCanonicalFacilities(true);
+        }
+      }
       const refreshed = await getDetaineeDetail(detainee.id);
       const refDet = refreshed.detainee || {};
       const refDets: Record<string, any>[] = Array.isArray(refreshed.detentions) ? refreshed.detentions : [];
@@ -943,7 +1044,7 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
       }
 
       setIsEditing(false);
-      setToastMessage(`✓ Saved ${changedKeys.length} updated field${changedKeys.length === 1 ? '' : 's'}`);
+      setToastMessage(`✓ Saved ${updatedFieldCount} updated field${updatedFieldCount === 1 ? '' : 's'}`);
       setTimeout(() => setToastMessage(null), 3500);
       onDetaineeUpdated?.();
     } catch (e: any) {
@@ -1278,15 +1379,22 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     />
                   </View>
 
-                  <View style={[styles.field, { minWidth: 180 }]}>
-                    <Text style={styles.label}>Came From (Facility)</Text>
-                    <TextInput
-                      style={styles.editInput}
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Came From (Canonical Facility)</Text>
+                    <FacilityPickerInput
+                      facilities={canonicalFacilities}
+                      loading={loadingFacilities}
                       value={editDraft.came_from}
-                      onChangeText={val => setEditDraft(prev => ({ ...prev, came_from: val }))}
-                      placeholder="Origin Facility"
-                      placeholderTextColor={theme.placeholder}
-                      editable={!savingFullEdit}
+                      onChangeText={val => {
+                        setEditDraft(prev => ({ ...prev, came_from: val }));
+                        setConfirmNewCameFrom(false);
+                      }}
+                      confirmNew={confirmNewCameFrom}
+                      onConfirmNewChange={setConfirmNewCameFrom}
+                      placeholder="Search canonical origin facilities…"
+                      noteFieldHint="Came From Note"
+                      disabled={savingFullEdit}
+                      maxListHeight={160}
                     />
                   </View>
 
@@ -1323,15 +1431,22 @@ export function DetaineeDetailModal({ visible, onClose, detainee, onDetaineeUpda
                     </View>
                   </View>
 
-                  <View style={[styles.field, { minWidth: 200 }]}>
-                    <Text style={styles.label}>Sent To Facility</Text>
-                    <TextInput
-                      style={styles.editInput}
+                  <View style={styles.fieldFull}>
+                    <Text style={styles.label}>Sent To (Canonical Facility)</Text>
+                    <FacilityPickerInput
+                      facilities={canonicalFacilities}
+                      loading={loadingFacilities}
                       value={editDraft.sent_to}
-                      onChangeText={val => setEditDraft(prev => ({ ...prev, sent_to: val }))}
-                      placeholder="Destination Facility"
-                      placeholderTextColor={theme.placeholder}
-                      editable={!savingFullEdit}
+                      onChangeText={val => {
+                        setEditDraft(prev => ({ ...prev, sent_to: val }));
+                        setConfirmNewSentTo(false);
+                      }}
+                      confirmNew={confirmNewSentTo}
+                      onConfirmNewChange={setConfirmNewSentTo}
+                      placeholder="Search canonical destination facilities…"
+                      noteFieldHint="Sent To Note"
+                      disabled={savingFullEdit}
+                      maxListHeight={160}
                     />
                   </View>
 

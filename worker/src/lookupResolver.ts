@@ -150,6 +150,52 @@ export async function resolveLookupIds(
 }
 
 /**
+ * Looks up an existing canonical facility by exact canonical name or saved alias
+ * WITHOUT creating a new row. Returns `{ id, name }` or `null`.
+ */
+export async function findExistingFacility(
+  db: D1Database,
+  rawName: string | null | undefined
+): Promise<CanonicalFacilityRef | null> {
+  if (rawName === null || rawName === undefined) return null;
+  const trimmed = String(rawName).trim();
+  if (!trimmed) return null;
+
+  const aliasKey = normalizeFacilityAliasKey(trimmed);
+  if (!aliasKey) return null;
+
+  // Single-round-trip lookup keeping canonical `facilities.name` (priority 0) authoritative over `facility_aliases` (priority 1)
+  try {
+    const row = await db
+      .prepare(
+        `SELECT id, name
+         FROM (
+           SELECT id, name, 0 AS priority
+           FROM facilities
+           WHERE LOWER(TRIM(name)) = ?
+           UNION ALL
+           SELECT f.id, f.name, 1 AS priority
+           FROM facility_aliases fa
+           INNER JOIN facilities f ON f.id = fa.facility_id
+           WHERE fa.alias_norm = ?
+         )
+         ORDER BY priority ASC, id ASC
+         LIMIT 1`
+      )
+      .bind(aliasKey, aliasKey)
+      .first<{ id: number; name: string }>();
+    return row?.id ? { id: Number(row.id), name: row.name } : null;
+  } catch {
+    // Fallback if facility_aliases table is absent on an unmigrated DB
+    const existingFac = await db
+      .prepare('SELECT id, name FROM facilities WHERE LOWER(TRIM(name)) = ? ORDER BY id ASC LIMIT 1')
+      .bind(aliasKey)
+      .first<{ id: number; name: string }>();
+    return existingFac?.id ? { id: Number(existingFac.id), name: existingFac.name } : null;
+  }
+}
+
+/**
  * Convenience resolver for a single facility or agency name (e.g. inline PATCH updates).
  */
 export async function resolveSingleLookupId(

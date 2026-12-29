@@ -1,9 +1,10 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, TextInput, ScrollView, TouchableOpacity, ActivityIndicator, Platform, Modal, KeyboardAvoidingView, useWindowDimensions } from 'react-native';
-import { DynamicRecord, EXIT_OUTCOMES, getDetainees, getDetaineeDetail, getPenpalVolunteers, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser } from '../services/dataService';
+import { DynamicRecord, EXIT_OUTCOMES, getDetainees, getDetaineeDetail, getPenpalVolunteers, PenpalVolunteer, DetaineeSummary, updateDetainee, getAuthUser, getCanonicalFacilities, CanonicalFacilityOption, validateDirectEditDate, validateDirectEditAge, validateDirectEditDaysPrior } from '../services/dataService';
 import { DetaineeDetailModal, DetaineeDetailRecord, buildDetentionStays } from '../components/DetaineeDetailModal';
 import { DatePickerModal, DatePickerInput } from '../components/DatePicker';
 import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
+import { FacilityPickerInput, findMatchingCanonicalFacility, isBlankOrPlaceholderFacility } from '../components/FacilityPickerInput';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface SpreadsheetViewProps {
@@ -140,10 +141,33 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     originalPenpalUserId?: string | null;
     penpalMode?: 'account' | 'freetext';
     detaineeName?: string;
+    confirmNewFacility?: boolean;
   } | null>(null);
+  const [cellError, setCellError] = useState<string | null>(null);
   const [cellDatePickerVisible, setCellDatePickerVisible] = useState(false);
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Lazy-loaded canonical facility directory for Came From / Sent To pickers
+  const [canonicalFacilities, setCanonicalFacilities] = useState<CanonicalFacilityOption[]>([]);
+  const [canonicalFacilitiesLoaded, setCanonicalFacilitiesLoaded] = useState(false);
+  const [canonicalFacilitiesLoading, setCanonicalFacilitiesLoading] = useState(false);
+
+  const loadCanonicalFacilities = async (force = false) => {
+    if (!isFullEditor) return [];
+    if (!force && canonicalFacilitiesLoaded) return canonicalFacilities;
+    setCanonicalFacilitiesLoading(true);
+    try {
+      const list = await getCanonicalFacilities();
+      setCanonicalFacilities(list);
+      setCanonicalFacilitiesLoaded(true);
+      return list;
+    } catch {
+      return [];
+    } finally {
+      setCanonicalFacilitiesLoading(false);
+    }
+  };
 
   // Lazy-loaded volunteer directory for Penpal cell & detail modal pickers
   const [penpalVolunteers, setPenpalVolunteers] = useState<PenpalVolunteer[]>([]);
@@ -351,6 +375,10 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
 
   const handleCellClick = (row: any, col: string, val: string) => {
     const cleanVal = val === '—' || val === 'In Custody' ? '' : val;
+    setCellError(null);
+    if (col === 'Came From' || col === 'Sent To') {
+      loadCanonicalFacilities();
+    }
     if (col === 'Penpal') {
       const rec: DetaineeSummary | undefined = row.__normalizedRecord;
       const currentUserId = rec?.penpal_user_id ?? null;
@@ -387,12 +415,14 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       rowId: row.id,
       field: col,
       value: cleanVal,
-      originalValue: val
+      originalValue: val,
+      confirmNewFacility: false,
     });
   };
 
   const handleCancelCell = () => {
     setConfirmEndPenpalCell(false);
+    setCellError(null);
     setEditingCell(null);
     setCellDatePickerVisible(false);
   };
@@ -476,7 +506,58 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       return;
     }
 
-    const trimmed = value.trim();
+    let trimmed = value.trim();
+    setCellError(null);
+
+    // Client-side validation for dates, age, days prior, and canonical facilities
+    if (fieldKey === 'name' && !trimmed) {
+      setCellError('Detainee name cannot be empty.');
+      return;
+    }
+    if (fieldKey === 'book_date_gcj') {
+      const err = validateDirectEditDate(trimmed, 'Book Date');
+      if (err) { setCellError(err); return; }
+    } else if (fieldKey === 'departure_date') {
+      const err = validateDirectEditDate(trimmed, 'Departure Date', { allowCustodyWords: true });
+      if (err) { setCellError(err); return; }
+    } else if (fieldKey === 'decision_date') {
+      const err = validateDirectEditDate(trimmed, 'Decision Date');
+      if (err) { setCellError(err); return; }
+    } else if (fieldKey === 'age') {
+      const err = validateDirectEditAge(trimmed);
+      if (err) { setCellError(err); return; }
+    } else if (fieldKey === 'days_prior_facility') {
+      const err = validateDirectEditDaysPrior(trimmed);
+      if (err) { setCellError(err); return; }
+    }
+
+    let allowNewFacilityPayload: Record<string, boolean> = {};
+    let createdNewFacility = false;
+    if (fieldKey === 'came_from' || fieldKey === 'sent_to') {
+      if (trimmed && /^[=+@]/.test(trimmed)) {
+        setCellError('Facility name cannot start with =, +, or @.');
+        return;
+      }
+      if (trimmed.length > 120) {
+        setCellError('Facility name cannot exceed 120 characters.');
+        return;
+      }
+      if (trimmed && !isBlankOrPlaceholderFacility(trimmed)) {
+        const matched = findMatchingCanonicalFacility(trimmed, canonicalFacilities);
+        if (matched) {
+          trimmed = matched.name;
+        } else if (!editingCell.confirmNewFacility) {
+          setCellError(
+            `“${trimmed}” is not an existing canonical facility. Select one from the list, put notes in ${fieldKey === 'came_from' ? 'Came From Note' : 'Sent To Note'}, or click “+ Confirm New Facility” above.`
+          );
+          return;
+        } else {
+          allowNewFacilityPayload =
+            fieldKey === 'came_from' ? { allowNewCameFrom: true } : { allowNewSentTo: true };
+          createdNewFacility = true;
+        }
+      }
+    }
 
     if (trimmed === originalValue.trim()) {
       setEditingCell(null);
@@ -523,10 +604,13 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     );
 
     try {
-      await updateDetainee(rowId, { [fieldKey]: trimmed });
+      await updateDetainee(rowId, { [fieldKey]: trimmed, ...allowNewFacilityPayload });
+      if (createdNewFacility) {
+        loadCanonicalFacilities(true);
+      }
       setToastMessage(`✓ Saved ${field}`);
       setTimeout(() => setToastMessage(null), 2500);
-      if (fieldKey === 'book_date_gcj' || fieldKey === 'departure_date' || fieldKey === 'decision_date' || fieldKey === 'sent_to') {
+      if (fieldKey === 'book_date_gcj' || fieldKey === 'departure_date' || fieldKey === 'decision_date' || fieldKey === 'sent_to' || fieldKey === 'came_from') {
         loadNormalizedDetainees(currentPage, searchQuery, sortField, sortAsc);
       }
     } catch (e: any) {
@@ -938,6 +1022,8 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
           if (penpalVolunteersLoaded) loadPenpalVolunteers(true);
         }}
         volunteers={penpalVolunteersLoaded ? penpalVolunteers : undefined}
+        canonicalFacilities={canonicalFacilitiesLoaded ? canonicalFacilities : undefined}
+        onFacilitiesChanged={() => loadCanonicalFacilities(true)}
       />
 
       {/* Centered Cell Editor Modal (consistent location, room for large text or volunteer picker) */}
@@ -1121,6 +1207,45 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                   </View>
                 </View>
               </View>
+            ) : editingCell?.field === 'Came From' || editingCell?.field === 'Sent To' ? (
+              <View style={{ gap: 10 }}>
+                <FacilityPickerInput
+                  facilities={canonicalFacilities}
+                  loading={canonicalFacilitiesLoading}
+                  value={editingCell.value}
+                  onChangeText={text => {
+                    setCellError(null);
+                    setEditingCell(prev => (prev ? { ...prev, value: text, confirmNewFacility: false } : null));
+                  }}
+                  confirmNew={Boolean(editingCell.confirmNewFacility)}
+                  onConfirmNewChange={confirmed => {
+                    setCellError(null);
+                    setEditingCell(prev => (prev ? { ...prev, confirmNewFacility: confirmed } : null));
+                  }}
+                  placeholder={`Search canonical ${editingCell.field === 'Came From' ? 'origin' : 'destination'} facilities…`}
+                  noteFieldHint={editingCell.field === 'Came From' ? 'Came From Note' : 'Sent To Note'}
+                  autoFocus
+                  defaultOpen
+                  maxListHeight={220}
+                  onSubmitEditing={() => handleSaveCell()}
+                />
+                {cellError && (
+                  <View style={{ backgroundColor: theme.dangerBg, borderColor: theme.dangerBorder, borderWidth: 1, borderRadius: 8, padding: 8 }}>
+                    <Text style={{ fontSize: 12, color: theme.dangerText, fontWeight: '600' }}>⚠️ {cellError}</Text>
+                  </View>
+                )}
+                <View style={styles.editorFooter}>
+                  <Text style={styles.editorCount}>Pick a canonical facility or leave blank to clear</Text>
+                  <View style={styles.editorButtons}>
+                    <TouchableOpacity style={styles.editorCancelBtn} onPress={handleCancelCell} accessibilityLabel="Cancel">
+                      <Text style={styles.editorCancelText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.editorSaveBtn} onPress={() => handleSaveCell()} accessibilityLabel="Save">
+                      <Text style={styles.editorSaveText}>Save</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </View>
             ) : (
               <>
                 {editingCell?.field === 'Exit Outcome' && (
@@ -1130,7 +1255,10 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                       return (
                         <TouchableOpacity
                           key={opt}
-                          onPress={() => setEditingCell(prev => (prev ? { ...prev, value: active ? '' : opt } : null))}
+                          onPress={() => {
+                            setCellError(null);
+                            setEditingCell(prev => (prev ? { ...prev, value: active ? '' : opt } : null));
+                          }}
                           style={{
                             paddingHorizontal: 10,
                             paddingVertical: 6,
@@ -1151,7 +1279,10 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                 <TextInput
                   style={[styles.editorInput, editingCell && isDateColumn(editingCell.field) && styles.inlineDateInput]}
                   value={editingCell?.value ?? ''}
-                  onChangeText={text => setEditingCell(prev => prev ? { ...prev, value: text } : null)}
+                  onChangeText={text => {
+                    setCellError(null);
+                    setEditingCell(prev => prev ? { ...prev, value: text } : null);
+                  }}
                   placeholder={editingCell && isDateColumn(editingCell.field) ? 'YYYY-MM-DD' : undefined}
                   placeholderTextColor={theme.placeholder}
                   multiline
@@ -1167,6 +1298,11 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
                     }
                   }}
                 />
+                {cellError && (
+                  <View style={{ backgroundColor: theme.dangerBg, borderColor: theme.dangerBorder, borderWidth: 1, borderRadius: 8, padding: 8, marginTop: 8 }}>
+                    <Text style={{ fontSize: 12, color: theme.dangerText, fontWeight: '600' }}>⚠️ {cellError}</Text>
+                  </View>
+                )}
                 <View style={styles.editorFooter}>
                   <Text style={styles.editorCount}>
                     {(editingCell?.value ?? '').length} chars · Ctrl/Cmd+Enter to save

@@ -19,6 +19,11 @@ import {
   insertRecord,
   getAnalyticsOptions,
   getPenpalVolunteers,
+  getCanonicalFacilities,
+  CanonicalFacilityOption,
+  validateDirectEditAge,
+  validateDirectEditDaysPrior,
+  isValidCalendarYMD,
   AnalyticsOptions,
   PenpalVolunteer,
   FlaggedRecord,
@@ -26,6 +31,7 @@ import {
 } from '../services/dataService';
 import { DatePickerInput, getTodayISO, parseISODate } from '../components/DatePicker';
 import { PenpalVolunteerPicker } from '../components/PenpalVolunteerPicker';
+import { FacilityPickerInput, findMatchingCanonicalFacility, isBlankOrPlaceholderFacility } from '../components/FacilityPickerInput';
 import { useTheme, useThemedStyles } from '../theme/ThemeContext';
 
 interface AddRecordViewProps {
@@ -145,6 +151,23 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     }
   };
 
+  const [canonicalFacilities, setCanonicalFacilities] = useState<CanonicalFacilityOption[]>([]);
+  const [loadingFacilities, setLoadingFacilities] = useState(false);
+  const [confirmNewCameFrom, setConfirmNewCameFrom] = useState(false);
+  const [confirmNewSentTo, setConfirmNewSentTo] = useState(false);
+
+  const loadCanonicalFacilitiesList = async () => {
+    setLoadingFacilities(true);
+    try {
+      const list = await getCanonicalFacilities();
+      setCanonicalFacilities(list);
+    } catch {
+      // Gracefully work offline / empty DB without suggestions
+    } finally {
+      setLoadingFacilities(false);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     getAnalyticsOptions()
@@ -154,6 +177,7 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
       .catch(() => {
         // Gracefully work offline / empty DB without suggestions
       });
+    loadCanonicalFacilitiesList();
     loadVolunteers().then(list => {
       if (active && list.length === 0) {
         setPenpalMode('freetext');
@@ -163,13 +187,6 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
       active = false;
     };
   }, []);
-
-  const allFacilities = useMemo(() => {
-    if (!dbOptions) return [];
-    return Array.from(
-      new Set([...(dbOptions.cameFromFacilities || []), ...(dbOptions.sentToFacilities || [])])
-    ).sort((a, b) => a.localeCompare(b));
-  }, [dbOptions]);
 
   const judgeOrderChoices = useMemo(() => {
     const base: Array<{ label: string; value: string }> = JUDGE_ORDER_OPTIONS.map(o => ({ ...o }));
@@ -307,10 +324,12 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     setDeliveringAgency('');
     setCameFrom('');
     setCameFromNote('');
+    setConfirmNewCameFrom(false);
     setDaysPrior('');
     setExitOutcome('');
     setSentTo('');
     setSentToNote('');
+    setConfirmNewSentTo(false);
     setChargeInput('');
     setCharges([]);
     setJudgeOrdered('');
@@ -349,11 +368,17 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     }
     if (cell.trim()) payload['Cell'] = cell.trim();
     if (deliveringAgency.trim()) payload['Delivering Agency'] = deliveringAgency.trim();
-    if (cameFrom.trim()) payload['Came From'] = cameFrom.trim();
+    if (cameFrom.trim()) {
+      const matchedFrom = findMatchingCanonicalFacility(cameFrom, canonicalFacilities);
+      payload['Came From'] = matchedFrom ? matchedFrom.name : cameFrom.trim();
+    }
     if (cameFromNote.trim()) payload['Origin Note'] = cameFromNote.trim();
     if (daysPrior.trim()) payload['Days Prior Facility'] = daysPrior.trim();
     if (exitOutcome.trim()) payload['Exit Outcome'] = exitOutcome.trim();
-    if (sentTo.trim()) payload['Sent To'] = sentTo.trim();
+    if (sentTo.trim()) {
+      const matchedTo = findMatchingCanonicalFacility(sentTo, canonicalFacilities);
+      payload['Sent To'] = matchedTo ? matchedTo.name : sentTo.trim();
+    }
     if (sentToNote.trim()) payload['Destination Note'] = sentToNote.trim();
     if (allCharges.length > 0) payload['Charges'] = allCharges.join('; ');
     if (judgeOrdered.trim()) payload['Judge Ordered'] = judgeOrdered.trim();
@@ -379,12 +404,12 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
     if (!name.trim()) {
       errors.name = 'Full name is required.';
     }
-    if (!bookDate.trim() || !parseISODate(bookDate)) {
-      errors.bookDate = 'A valid booking date (YYYY-MM-DD) is required.';
+    if (!bookDate.trim() || !parseISODate(bookDate) || !isValidCalendarYMD(bookDate)) {
+      errors.bookDate = 'A valid calendar booking date (YYYY-MM-DD) is required.';
     }
     if (!inCustody) {
-      if (!departureDate.trim() || !parseISODate(departureDate)) {
-        errors.departureDate = 'Enter an exit date or switch status back to In Custody.';
+      if (!departureDate.trim() || !parseISODate(departureDate) || !isValidCalendarYMD(departureDate)) {
+        errors.departureDate = 'Enter a valid calendar exit date (YYYY-MM-DD) or switch status back to In Custody.';
       } else {
         const diff = computeDayDiff(bookDate, departureDate);
         if (diff !== null && diff < 0) {
@@ -392,20 +417,30 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
         }
       }
     }
-    if (age.trim() !== '') {
-      const parsedAge = parseInt(age.trim(), 10);
-      if (Number.isNaN(parsedAge) || parsedAge < 0 || parsedAge > 120) {
-        errors.age = 'Age must be between 0 and 120.';
-      }
+    const ageErr = validateDirectEditAge(age);
+    if (ageErr) {
+      errors.age = ageErr;
     }
-    if (daysPrior.trim() !== '') {
-      const parsedPrior = parseInt(daysPrior.trim(), 10);
-      if (Number.isNaN(parsedPrior) || parsedPrior < 0 || parsedPrior > 10000) {
-        errors.daysPrior = 'Enter a non-negative whole number of days.';
-      }
+    const daysPriorErr = validateDirectEditDaysPrior(daysPrior);
+    if (daysPriorErr) {
+      errors.daysPrior = daysPriorErr;
     }
-    if (decisionDate.trim() && !parseISODate(decisionDate)) {
-      errors.decisionDate = 'Decision date must be in YYYY-MM-DD format.';
+    if (decisionDate.trim() && (!parseISODate(decisionDate) || !isValidCalendarYMD(decisionDate))) {
+      errors.decisionDate = 'Decision date must be a valid calendar date (YYYY-MM-DD).';
+    }
+    for (const [val, key, label, noteHint, confirmed] of [
+      [cameFrom, 'cameFrom', 'Came From', 'Came From Note', confirmNewCameFrom],
+      [sentTo, 'sentTo', 'Sent To', 'Sent To Note', confirmNewSentTo],
+    ] as const) {
+      const trimmed = val.trim();
+      if (!trimmed || isBlankOrPlaceholderFacility(trimmed)) continue;
+      if (/^[=+@]/.test(trimmed)) {
+        errors[key] = `${label} facility name cannot start with =, +, or @.`;
+      } else if (trimmed.length > 120) {
+        errors[key] = `${label} facility name cannot exceed 120 characters.`;
+      } else if (!findMatchingCanonicalFacility(trimmed, canonicalFacilities) && !confirmed) {
+        errors[key] = `“${trimmed}” is not an existing canonical facility. Select one, move free-text notes to ${noteHint}, or confirm creating it.`;
+      }
     }
 
     setFieldErrors(errors);
@@ -420,6 +455,9 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
   const finalizeSuccess = (savedName: string, navigateToGrid: boolean, detailMsg?: string) => {
     if (selectedVolunteerId) {
       loadVolunteers();
+    }
+    if (confirmNewCameFrom || confirmNewSentTo) {
+      loadCanonicalFacilitiesList();
     }
     if (navigateToGrid) {
       resetForm(false);
@@ -934,26 +972,50 @@ export function AddRecordView({ onRecordSaved }: AddRecordViewProps) {
                 />
 
                 <View style={isCompactPhone ? styles.stackRow : styles.twoColRow}>
-                  <View style={!isCompactPhone ? styles.flexHalf : undefined}>
-                    <SuggestionField
-                      label="Came From (Prior Facility)"
+                  <View style={[styles.fieldBlock, !isCompactPhone && styles.flexHalf]}>
+                    <Text style={styles.label}>Came From (Canonical Facility)</Text>
+                    <FacilityPickerInput
+                      facilities={canonicalFacilities}
+                      loading={loadingFacilities}
                       value={cameFrom}
-                      onChangeText={setCameFrom}
-                      placeholder="e.g. SteGen, Clay"
-                      suggestions={allFacilities}
+                      onChangeText={val => {
+                        setCameFrom(val);
+                        setConfirmNewCameFrom(false);
+                        if (fieldErrors.cameFrom) setFieldErrors(prev => ({ ...prev, cameFrom: '' }));
+                      }}
+                      confirmNew={confirmNewCameFrom}
+                      onConfirmNewChange={confirmed => {
+                        setConfirmNewCameFrom(confirmed);
+                        if (confirmed && fieldErrors.cameFrom) setFieldErrors(prev => ({ ...prev, cameFrom: '' }));
+                      }}
+                      placeholder="Search canonical origin facilities…"
+                      noteFieldHint="Came From Note"
+                      maxListHeight={160}
                     />
+                    {fieldErrors.cameFrom ? <Text style={styles.errorText}>{fieldErrors.cameFrom}</Text> : null}
                   </View>
-                  <View style={!isCompactPhone ? styles.flexHalf : undefined}>
-                    <SuggestionField
-                      label="Sent To Facility (Canonical)"
+                  <View style={[styles.fieldBlock, !isCompactPhone && styles.flexHalf]}>
+                    <Text style={styles.label}>Sent To (Canonical Facility)</Text>
+                    <FacilityPickerInput
+                      facilities={canonicalFacilities}
+                      loading={loadingFacilities}
                       value={sentTo}
                       onChangeText={val => {
                         setSentTo(val);
+                        setConfirmNewSentTo(false);
                         if (val.trim() && !exitOutcome) setExitOutcome('Transferred');
+                        if (fieldErrors.sentTo) setFieldErrors(prev => ({ ...prev, sentTo: '' }));
                       }}
-                      placeholder="e.g. Chase, Ste. Genevieve"
-                      suggestions={allFacilities}
+                      confirmNew={confirmNewSentTo}
+                      onConfirmNewChange={confirmed => {
+                        setConfirmNewSentTo(confirmed);
+                        if (confirmed && fieldErrors.sentTo) setFieldErrors(prev => ({ ...prev, sentTo: '' }));
+                      }}
+                      placeholder="Search canonical destination facilities…"
+                      noteFieldHint="Sent To Note"
+                      maxListHeight={160}
                     />
+                    {fieldErrors.sentTo ? <Text style={styles.errorText}>{fieldErrors.sentTo}</Text> : null}
                   </View>
                 </View>
 

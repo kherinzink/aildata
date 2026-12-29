@@ -199,6 +199,14 @@ function formatValidYMD(year: number, month: number, day: number): string | null
   if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
     return null;
   }
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() + 1 !== month ||
+    probe.getUTCDate() !== day
+  ) {
+    return null;
+  }
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
@@ -342,7 +350,7 @@ export function normalizeIceCaseNumber(raw: any): string | undefined {
 
 export function normalizeFacilityName(raw: any): string | undefined {
   if (raw === null || raw === undefined) return undefined;
-  let val = String(raw).trim();
+  let val = String(raw).replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!val) return undefined;
   if (EXCEL_ERROR_RE.test(val)) return undefined;
   if (/^unclear\b/i.test(val)) return undefined;

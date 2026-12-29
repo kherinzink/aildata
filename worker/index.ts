@@ -9,7 +9,7 @@ import {
 } from './src/deduplicator';
 import { recordAuditLog } from './src/auditLogger';
 import { PENPAL_GROUP_COLORS, isValidGroupColor, isGroupEligibleRole, sanitizeGroupName, coordinatorDetaineeScopeSql, coordinatorCanAccessDetainee, coordinatorCanAssignUser, COORD_GROUP_MEMBERS_SQL } from './src/penpalGroups';
-import { resolveLookupIds, resolveSingleLookupId, loadFacilityAliasMap, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
+import { resolveLookupIds, resolveSingleLookupId, findExistingFacility, loadFacilityAliasMap, lookupId, parseOptionalInt, insertHabeasRecords } from './src/lookupResolver';
 import {
   getAnalyticsFilterOptions,
   runAnalyticsSummary,
@@ -4419,6 +4419,17 @@ export default {
           : null;
 
         const diffs: { field: string; before: any; after: any }[] = [];
+        const createdFacilities: { id: number; name: string; field: string }[] = [];
+
+        // Pre-validate decision_date up front so no lookup inserts occur if decision_date is invalid
+        if (body.decision_date !== undefined && body.decision_date !== null && String(body.decision_date).trim() !== '') {
+          if (!normalizeStrictDateString(String(body.decision_date).trim())) {
+            return new Response(
+              JSON.stringify({ error: 'Invalid Decision Date: enter a valid calendar date (YYYY-MM-DD) or leave blank.' }),
+              { status: 400, headers: corsHeaders }
+            );
+          }
+        }
 
         // 1. Detainee profile updates
         const detaineeFields: Record<string, string> = {
@@ -4443,7 +4454,22 @@ export default {
                 { status: 400, headers: corsHeaders }
               );
             }
-            if (col === 'country') {
+            if (col === 'age' && rawVal !== null) {
+              if (!/^\d+$/.test(rawVal)) {
+                return new Response(
+                  JSON.stringify({ error: 'Invalid Age: must be a whole number between 1 and 120 (or blank).' }),
+                  { status: 400, headers: corsHeaders }
+                );
+              }
+              const parsedAge = Number.parseInt(rawVal, 10);
+              if (parsedAge < 1 || parsedAge > 120) {
+                return new Response(
+                  JSON.stringify({ error: 'Invalid Age: must be a whole number between 1 and 120 (or blank).' }),
+                  { status: 400, headers: corsHeaders }
+                );
+              }
+              newVal = String(parsedAge);
+            } else if (col === 'country') {
               newVal = normalizeCountry(rawVal) ?? null;
             } else if (col === 'ice_case_number') {
               newVal = normalizeIceCaseNumber(rawVal) ?? null;
@@ -4491,22 +4517,101 @@ export default {
             if (hasDetentionFields) {
               const detentionUpdates: string[] = [];
               const detentionParams: any[] = [];
+              const pendingFacilityCreates: { paramIdx: number; name: string; field: string }[] = [];
               let setSentToFacilityNonEmpty = false;
               for (const [key, col] of Object.entries(detentionFields)) {
                 if (body[key] !== undefined) {
                   changedFields.push(`detention_${key}`);
                   const rawNewVal = body[key] !== null && String(body[key]).trim() !== '' ? String(body[key]).trim() : null;
                   let newVal: string | number | null = rawNewVal;
-                  if ((col === 'book_date_gcj' || col === 'departure_date') && rawNewVal) {
-                    newVal = normalizeDateString(rawNewVal);
+                  let resolvedFacilityId: number | null = null;
+                  let needsFacilityCreate = false;
+                  if (col === 'book_date_gcj' && rawNewVal) {
+                    const parsedDate = normalizeStrictDateString(rawNewVal);
+                    if (!parsedDate) {
+                      return new Response(
+                        JSON.stringify({ error: 'Invalid Book Date: enter a valid calendar date (YYYY-MM-DD) or leave blank.' }),
+                        { status: 400, headers: corsHeaders }
+                      );
+                    }
+                    newVal = parsedDate;
+                  } else if (col === 'departure_date' && rawNewVal) {
+                    const lowerDep = rawNewVal.toLowerCase();
+                    if (
+                      lowerDep === 'present' ||
+                      lowerDep === 'today' ||
+                      lowerDep === 'ongoing' ||
+                      lowerDep === 'in custody' ||
+                      lowerDep === 'active' ||
+                      lowerDep === 'current'
+                    ) {
+                      newVal = rawNewVal;
+                    } else {
+                      const parsedDate = normalizeStrictDateString(rawNewVal);
+                      if (!parsedDate) {
+                        return new Response(
+                          JSON.stringify({ error: 'Invalid Departure Date: enter a valid calendar date (YYYY-MM-DD) or leave blank for In Custody.' }),
+                          { status: 400, headers: corsHeaders }
+                        );
+                      }
+                      newVal = parsedDate;
+                    }
                   } else if (col === 'days_prior_facility') {
-                    newVal = parseOptionalInt(rawNewVal);
+                    if (rawNewVal !== null) {
+                      if (!/^\d+$/.test(rawNewVal)) {
+                        return new Response(
+                          JSON.stringify({ error: 'Invalid Days Prior Facility: must be a whole number (0 or greater, or blank).' }),
+                          { status: 400, headers: corsHeaders }
+                        );
+                      }
+                      const parsedDays = Number.parseInt(rawNewVal, 10);
+                      if (parsedDays < 0 || parsedDays > 36500) {
+                        return new Response(
+                          JSON.stringify({ error: 'Invalid Days Prior Facility: must be a whole number between 0 and 36,500.' }),
+                          { status: 400, headers: corsHeaders }
+                        );
+                      }
+                      newVal = parsedDays;
+                    } else {
+                      newVal = null;
+                    }
                   } else if (col === 'came_from' || col === 'sent_to') {
                     if (rawNewVal && /^[=+@]/.test(rawNewVal)) {
                       return new Response(JSON.stringify({ error: 'Facility name cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
                     }
-                    newVal = normalizeFacilityName(rawNewVal) ?? null;
-                    if (col === 'sent_to' && newVal) setSentToFacilityNonEmpty = true;
+                    if (rawNewVal && rawNewVal.length > 120) {
+                      return new Response(JSON.stringify({ error: 'Facility name cannot exceed 120 characters' }), { status: 400, headers: corsHeaders });
+                    }
+                    const cleanedFac = normalizeFacilityName(rawNewVal) ?? null;
+                    if (cleanedFac) {
+                      const existingFac = await findExistingFacility(env.DB, cleanedFac);
+                      if (existingFac) {
+                        resolvedFacilityId = existingFac.id;
+                        newVal = existingFac.name;
+                      } else {
+                        const allowNew = Boolean(
+                          body.allowNewFacility ||
+                            (col === 'came_from' ? body.allowNewCameFrom : body.allowNewSentTo)
+                        );
+                        if (!allowNew) {
+                          return new Response(
+                            JSON.stringify({
+                              error: `Facility "${cleanedFac}" is not in canonical facilities. Select an existing facility, use ${col === 'came_from' ? 'Came From Note' : 'Sent To Note'} for free-text notes, or confirm creating it as a new canonical facility.`,
+                              code: 'UNKNOWN_FACILITY_CONFIRMATION_REQUIRED',
+                              field: col,
+                              value: cleanedFac,
+                            }),
+                            { status: 400, headers: corsHeaders }
+                          );
+                        }
+                        needsFacilityCreate = true;
+                        newVal = cleanedFac;
+                      }
+                      if (col === 'sent_to') setSentToFacilityNonEmpty = true;
+                    } else {
+                      newVal = null;
+                      resolvedFacilityId = null;
+                    }
                   } else if (col === 'exit_outcome') {
                     if (rawNewVal) {
                       const normOutcome = normalizeExitOutcome(rawNewVal);
@@ -4523,6 +4628,12 @@ export default {
                   } else if (col === 'sent_to_note' || col === 'came_from_note') {
                     newVal = rawNewVal ? (normalizeSentToNote(rawNewVal) ?? null) : null;
                   } else if (col === 'delivering_agency') {
+                    if (rawNewVal && /^[=+@]/.test(rawNewVal)) {
+                      return new Response(JSON.stringify({ error: 'Agency name cannot start with =, +, or @' }), { status: 400, headers: corsHeaders });
+                    }
+                    if (rawNewVal && rawNewVal.length > 120) {
+                      return new Response(JSON.stringify({ error: 'Agency name cannot exceed 120 characters' }), { status: 400, headers: corsHeaders });
+                    }
                     newVal = normalizeAgencyName(rawNewVal) ?? null;
                   }
                   const oldVal = existingDetention ? existingDetention[col] ?? null : null;
@@ -4533,10 +4644,26 @@ export default {
                   if (col === 'delivering_agency') {
                     detentionParams.push(await resolveSingleLookupId(env.DB, 'agencies', newVal ? String(newVal) : null));
                   } else if (col === 'came_from' || col === 'sent_to') {
-                    detentionParams.push(await resolveSingleLookupId(env.DB, 'facilities', newVal ? String(newVal) : null));
+                    if (needsFacilityCreate && typeof newVal === 'string') {
+                      pendingFacilityCreates.push({ paramIdx: detentionParams.length, name: newVal, field: col });
+                      detentionParams.push(null);
+                    } else {
+                      detentionParams.push(resolvedFacilityId);
+                    }
                   } else {
                     detentionParams.push(newVal);
                   }
+                }
+              }
+
+              // All detention fields validated — now insert any explicitly confirmed new canonical facilities
+              const seenCreatedFacilityIds = new Set<number>();
+              for (const pending of pendingFacilityCreates) {
+                const newFacId = await resolveSingleLookupId(env.DB, 'facilities', pending.name);
+                detentionParams[pending.paramIdx] = newFacId;
+                if (newFacId !== null && !seenCreatedFacilityIds.has(newFacId)) {
+                  seenCreatedFacilityIds.add(newFacId);
+                  createdFacilities.push({ id: newFacId, name: pending.name, field: pending.field });
                 }
               }
 
@@ -4762,7 +4889,18 @@ export default {
           if (hasDecisionDate) {
             changedFields.push('decision_date');
             const rawDecVal = body.decision_date !== null && String(body.decision_date).trim() !== '' ? String(body.decision_date).trim() : null;
-            nextDecisionDate = rawDecVal ? normalizeStrictDateString(rawDecVal) : null;
+            if (rawDecVal !== null) {
+              const parsedDec = normalizeStrictDateString(rawDecVal);
+              if (!parsedDec) {
+                return new Response(
+                  JSON.stringify({ error: 'Invalid Decision Date: enter a valid calendar date (YYYY-MM-DD) or leave blank.' }),
+                  { status: 400, headers: corsHeaders }
+                );
+              }
+              nextDecisionDate = parsedDec;
+            } else {
+              nextDecisionDate = null;
+            }
             const oldDec = existingProc?.decision_date || null;
             if (String(oldDec ?? '') !== String(nextDecisionDate ?? '')) {
               diffs.push({ field: 'decision_date', before: oldDec, after: nextDecisionDate });
@@ -4860,6 +4998,16 @@ export default {
           if (correspondenceModified) {
             const corrDiffs = diffs.filter(d => d.field === 'penpal' || d.field === 'penpal_user_id' || d.field === 'loc_note');
             await recordAuditLog(env.DB, authUser, 'CORRESPONDENCE_MODIFIED', detaineeId, { changedFields, diffs: corrDiffs }, request);
+          }
+          for (const cf of createdFacilities) {
+            await recordAuditLog(
+              env.DB,
+              authUser,
+              'FACILITY_CREATED',
+              String(cf.id),
+              { name: cf.name, source: 'direct_edit', field: cf.field, detaineeId },
+              request
+            );
           }
         }
 
@@ -5912,8 +6060,43 @@ export default {
 
       // ======================================================================
       // Destination & Facility Curation Endpoints (Analyst | Admin)
-      // - Unmapped destination triage, canonical facility aliases, merge & legacy outcome conversion
+      // - Canonical facility list (autocomplete), unmapped triage, aliases, merge & legacy outcome conversion
       // ======================================================================
+      if (path === '/api/facilities' && method === 'GET') {
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Listing canonical facilities requires analyst or admin permissions' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const [facRes, aliasRes] = await Promise.all([
+          env.DB.prepare(
+            'SELECT id, name, max_capacity, COALESCE(is_home, 0) AS is_home FROM facilities ORDER BY COALESCE(is_home, 0) DESC, LOWER(name) ASC, id ASC'
+          ).all<{ id: number; name: string; max_capacity: number | null; is_home: number }>(),
+          env.DB.prepare('SELECT facility_id, alias_norm FROM facility_aliases ORDER BY alias_norm ASC')
+            .all<{ facility_id: number; alias_norm: string }>()
+            .catch(() => ({ results: [] as Array<{ facility_id: number; alias_norm: string }> })),
+        ]);
+
+        const aliasesByFac = new Map<number, string[]>();
+        for (const a of aliasRes.results || []) {
+          const list = aliasesByFac.get(a.facility_id) || [];
+          list.push(a.alias_norm);
+          aliasesByFac.set(a.facility_id, list);
+        }
+
+        const facilities = (facRes.results || []).map(f => ({
+          id: Number(f.id),
+          name: f.name,
+          maxCapacity: f.max_capacity != null ? Number(f.max_capacity) : null,
+          isHome: Number(f.is_home || 0) === 1,
+          aliases: aliasesByFac.get(Number(f.id)) || [],
+        }));
+
+        return new Response(JSON.stringify({ facilities }), { status: 200, headers: corsHeaders });
+      }
+
       if (path === '/api/facilities/unmapped' && method === 'GET') {
         if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
           return new Response(

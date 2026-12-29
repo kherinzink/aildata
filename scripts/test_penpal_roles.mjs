@@ -1069,6 +1069,59 @@ async function main() {
     .get('det_1');
   assert.equal(Number(det1ActiveAfterDel.c), 0, 'Active match for deleted penpal must be deactivated before user delete');
 
+  console.log('7b. Testing GET /api/facilities RBAC and PATCH /api/detainees/:id strict input & facility confirmation guards...');
+  for (const [label, tok] of [
+    ['penpal', penpalAToken],
+    ['viewer', viewerToken],
+    ['penpal_coordinator', coordToken],
+  ]) {
+    assert.equal(
+      (await api(tok, 'GET', '/api/facilities')).status,
+      403,
+      `Expected 403 for ${label} on GET /api/facilities`
+    );
+  }
+  const facListRes = await api(analystToken, 'GET', '/api/facilities');
+  assert.equal(facListRes.status, 200);
+  assert.ok(Array.isArray(facListRes.json.facilities) && facListRes.json.facilities.length >= 1);
+
+  // Strict date validation (impossible calendar date & garbage text rejected with 400; never silently wipes decision_date)
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { book_date_gcj: '2026-02-30' })).status, 400);
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { departure_date: 'garbage-text' })).status, 400);
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { decision_date: 'not-a-date' })).status, 400);
+
+  // Strict age (1..120) and days_prior_facility (0..36500) validation
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { age: 'abc' })).status, 400);
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { age: '0' })).status, 400);
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { age: '121' })).status, 400);
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { days_prior_facility: '-5' })).status, 400);
+  assert.equal((await api(analystToken, 'PATCH', '/api/detainees/det_1', { days_prior_facility: '12abc' })).status, 400);
+
+  // Canonical facility confirmation guard on came_from / sent_to
+  const unconfirmedFac = await api(analystToken, 'PATCH', '/api/detainees/det_1', {
+    came_from: 'Brand New Test Facility',
+  });
+  assert.equal(unconfirmedFac.status, 400);
+  assert.equal(unconfirmedFac.json.code, 'UNKNOWN_FACILITY_CONFIRMATION_REQUIRED');
+  assert.equal(
+    db.prepare('SELECT id FROM facilities WHERE name = ?').get('Brand New Test Facility'),
+    undefined,
+    'Unconfirmed unknown facility must NOT be inserted into facilities'
+  );
+
+  // Explicit confirmation creates canonical facility and emits FACILITY_CREATED
+  const confirmedFac = await api(analystToken, 'PATCH', '/api/detainees/det_1', {
+    came_from: 'Brand New Test Facility',
+    allowNewCameFrom: true,
+    age: '34',
+    days_prior_facility: '7',
+  });
+  assert.equal(confirmedFac.status, 200, JSON.stringify(confirmedFac.json));
+  assert.ok(
+    db.prepare('SELECT id FROM facilities WHERE name = ?').get('Brand New Test Facility'),
+    'Confirmed new facility must be inserted into facilities'
+  );
+
   console.log('8. Verifying immutable audit logs recorded all new actions...');
   const auditActions = db
     .prepare('SELECT DISTINCT action FROM audit_logs')
@@ -1092,6 +1145,7 @@ async function main() {
     'PENPAL_GROUP_MEMBER_REMOVED',
     'PENPAL_ROSTER_EXPORTED',
     'CORRESPONDENCE_AUTO_ENDED',
+    'FACILITY_CREATED',
     'STATUS_CHANGED',
     'USER_DELETED',
   ]) {

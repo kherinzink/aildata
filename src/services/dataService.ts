@@ -1470,6 +1470,66 @@ export interface CanonicalFacilitySummary {
   aliases: string[];
 }
 
+export interface CanonicalFacilityOption {
+  id: number;
+  name: string;
+  maxCapacity: number | null;
+  isHome: boolean;
+  aliases: string[];
+}
+
+export async function getCanonicalFacilities(): Promise<CanonicalFacilityOption[]> {
+  const res = await apiFetch(`${API_URL}/api/facilities`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to load canonical facilities');
+  return Array.isArray(data.facilities) ? data.facilities : [];
+}
+
+const CUSTODY_DATE_WORDS = new Set(['present', 'today', 'ongoing', 'in custody', 'active', 'current']);
+
+export function isValidCalendarYMD(raw: string): boolean {
+  const m = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const y = Number.parseInt(m[1], 10);
+  const mo = Number.parseInt(m[2], 10);
+  const d = Number.parseInt(m[3], 10);
+  if (y < 1900 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  return probe.getUTCFullYear() === y && probe.getUTCMonth() + 1 === mo && probe.getUTCDate() === d;
+}
+
+export function validateDirectEditDate(
+  raw: string,
+  fieldLabel: string,
+  opts?: { allowCustodyWords?: boolean }
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (opts?.allowCustodyWords && CUSTODY_DATE_WORDS.has(trimmed.toLowerCase())) return null;
+  if (isValidCalendarYMD(trimmed)) return null;
+  return opts?.allowCustodyWords
+    ? `${fieldLabel} must be a valid calendar date (YYYY-MM-DD) or blank for In Custody.`
+    : `${fieldLabel} must be a valid calendar date (YYYY-MM-DD) or blank.`;
+}
+
+export function validateDirectEditAge(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return 'Age must be a whole number between 1 and 120 (or blank).';
+  const n = Number.parseInt(trimmed, 10);
+  if (n < 1 || n > 120) return 'Age must be a whole number between 1 and 120 (or blank).';
+  return null;
+}
+
+export function validateDirectEditDaysPrior(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!/^\d+$/.test(trimmed)) return 'Days Prior Facility must be a whole number (0 or greater, or blank).';
+  const n = Number.parseInt(trimmed, 10);
+  if (n < 0 || n > 36500) return 'Days Prior Facility must be between 0 and 36,500.';
+  return null;
+}
+
 export interface UnmappedDestinationsResponse {
   unmapped: UnmappedDestinationItem[];
   totalUnmappedStays: number;
