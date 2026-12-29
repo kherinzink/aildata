@@ -107,7 +107,7 @@ function AppWorkspace({
       setStorageMode(getStorageMode());
       setDbStatus('Connected & Secured');
       const effectiveRole = (roleOverride || currentUser?.role || '').toLowerCase();
-      if (effectiveRole !== 'penpal' && effectiveRole !== 'penpal_coordinator') {
+      if (effectiveRole === 'admin' || effectiveRole === 'analyst') {
         const tableList = await getTableNames();
         setTables(tableList);
       } else {

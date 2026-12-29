@@ -2387,12 +2387,12 @@ export default {
         return new Response(JSON.stringify(results), { status: 200, headers: corsHeaders });
       }
 
-      // 7b. Imported File / Batch Staging Breakdown (Viewer / Analyst / Admin — blocked for penpal & penpal_coordinator)
+      // 7b. Imported File / Batch Staging Breakdown (Analyst / Admin only — blocked for penpal, viewer, & penpal_coordinator)
       // Only returns batches currently present in dynamic_records staging, ordered newest-first,
       // including per-run breakdown so legacy multi-upload categories can be inspected or deleted per run.
       if (path === '/api/records/categories' && method === 'GET') {
-        if (authUser.role === 'penpal' || authUser.role === 'penpal_coordinator') {
-          return new Response(JSON.stringify({ error: 'Forbidden: This role cannot access dataset categories' }), { status: 403, headers: corsHeaders });
+        if (authUser.role !== 'admin' && authUser.role !== 'analyst') {
+          return new Response(JSON.stringify({ error: 'Forbidden: Dataset categories require analyst or admin permissions' }), { status: 403, headers: corsHeaders });
         }
         const summaryQuery = `
           SELECT 

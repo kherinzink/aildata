@@ -482,6 +482,7 @@ async function main() {
     403
   );
   assert.equal((await api(viewerToken, 'GET', '/api/penpals/volunteers')).status, 403);
+assert.equal((await api(viewerToken, 'GET', '/api/records/categories')).status, 403);
   const viewerDet1 = await api(viewerToken, 'GET', '/api/detainees/det_1');
   assert.equal(viewerDet1.status, 200);
   assert.ok(viewerDet1.json.correspondence.every(c => c.penpal_user_email === null && c.penpal_user_id === null));
