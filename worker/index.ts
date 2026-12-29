@@ -5273,13 +5273,10 @@ export default {
           ORDER BY count DESC
         `).bind(asOf, asOf).all<{ sex: string; count: number }>()).results || [];
 
-        // Recent aggregate rollups + Tracked Home ("Here") Facility metadata (zero PII)
-        const [rollupsRes, homeFacilityRow] = await Promise.all([
-          env.DB.prepare(`SELECT * FROM aggregate_rollups ORDER BY snapshot_date DESC LIMIT 7`).all(),
-          env.DB.prepare(`SELECT id, name, max_capacity FROM facilities WHERE is_home = 1 LIMIT 1`)
-            .first<{ id: number; name: string; max_capacity: number | null }>(),
-        ]);
-        const rollups = rollupsRes.results || [];
+        // Tracked Home ("Here") Facility metadata (zero PII; daily rollups are admin-only via /api/admin/rollups/status)
+        const homeFacilityRow = await env.DB.prepare(
+          `SELECT id, name, max_capacity FROM facilities WHERE is_home = 1 LIMIT 1`
+        ).first<{ id: number; name: string; max_capacity: number | null }>();
         const homeFacility = homeFacilityRow
           ? {
               id: Number(homeFacilityRow.id),
@@ -5320,9 +5317,39 @@ export default {
           topAgencies: topAgencies.map(r => [r.agency, r.count]),
           topAgenciesCurrent: topAgenciesCurrent.map(r => [r.agency, r.count]),
           sexDistribution: sexDistribution.map(r => [r.sex, r.count]),
-          sexDistributionCurrent: sexDistributionCurrent.map(r => [r.sex, r.count]),
-          rollups
+          sexDistributionCurrent: sexDistributionCurrent.map(r => [r.sex, r.count])
         }), { status: 200, headers: corsHeaders });
+      }
+
+      // 10-admin. Rollup Archive Health Status (Admin only — zero PII)
+      if (path === '/api/admin/rollups/status' && method === 'GET') {
+        if (authUser.role !== 'admin') {
+          return new Response(
+            JSON.stringify({ error: 'Forbidden: Administrator privileges required' }),
+            { status: 403, headers: corsHeaders }
+          );
+        }
+
+        const [dailyRow, monthlyRow] = await Promise.all([
+          env.DB.prepare(
+            'SELECT COUNT(*) AS cnt, MIN(snapshot_date) AS oldest, MAX(snapshot_date) AS latest FROM aggregate_rollups'
+          ).first<{ cnt: number; oldest: string | null; latest: string | null }>(),
+          env.DB.prepare(
+            'SELECT COUNT(*) AS cnt, MIN(month) AS oldest, MAX(month) AS latest FROM monthly_rollups'
+          ).first<{ cnt: number; oldest: string | null; latest: string | null }>().catch(() => null),
+        ]);
+
+        return new Response(
+          JSON.stringify({
+            dailyCount: Number(dailyRow?.cnt || 0),
+            oldestDaily: dailyRow?.oldest || null,
+            latestDaily: dailyRow?.latest || null,
+            monthlyCount: Number(monthlyRow?.cnt || 0),
+            oldestMonth: monthlyRow?.oldest || null,
+            latestMonth: monthlyRow?.latest || null,
+          }),
+          { status: 200, headers: corsHeaders }
+        );
       }
 
       // 10a. Advanced Analytics: Filter Options (Analyst & Admin only)
@@ -7685,6 +7712,7 @@ export default {
         const stepUpErr = requireStepUpResponse(authUser, corsHeaders);
         if (stepUpErr) return stepUpErr;
         const scope = url.searchParams.get('scope') || 'all';
+        const includeRollups = url.searchParams.get('includeRollups') === 'true';
 
         if (scope === 'staging') {
           // Purge all raw staging records and safely orphan all detentions without removing them from normalized tables
@@ -7695,7 +7723,7 @@ export default {
           await recordAuditLog(env.DB, authUser, 'DATABASE_STAGING_PURGED', null, { scope: 'staging', orphanedRelational: true }, request);
           return new Response(JSON.stringify({ success: true, scope: 'staging', orphanedRelational: true }), { status: 200, headers: corsHeaders });
         } else if (scope === 'relational') {
-          await env.DB.batch([
+          const stmts: D1PreparedStatement[] = [
             env.DB.prepare('DELETE FROM penpal_support_reports;'),
             env.DB.prepare('DELETE FROM penpal_change_reports;'),
             env.DB.prepare('DELETE FROM correspondence_notes;'),
@@ -7709,13 +7737,17 @@ export default {
             env.DB.prepare('DELETE FROM facilities;'),
             env.DB.prepare("INSERT INTO facilities (name, is_home) VALUES ('This Facility', 1);"),
             env.DB.prepare('DELETE FROM agencies;'),
-            env.DB.prepare('DELETE FROM aggregate_rollups;')
-          ]);
-          await recordAuditLog(env.DB, authUser, 'DATABASE_RELATIONAL_CLEARED', null, { scope: 'relational' }, request);
-          return new Response(JSON.stringify({ success: true, scope: 'relational' }), { status: 200, headers: corsHeaders });
+          ];
+          if (includeRollups) {
+            stmts.push(env.DB.prepare('DELETE FROM aggregate_rollups;'));
+            stmts.push(env.DB.prepare('DELETE FROM monthly_rollups;'));
+          }
+          await env.DB.batch(stmts);
+          await recordAuditLog(env.DB, authUser, 'DATABASE_RELATIONAL_CLEARED', null, { scope: 'relational', rollupsCleared: includeRollups }, request);
+          return new Response(JSON.stringify({ success: true, scope: 'relational', rollupsCleared: includeRollups }), { status: 200, headers: corsHeaders });
         } else {
-          // Full Reset (scope === 'all')
-          await env.DB.batch([
+          // Full Reset (scope === 'all') — permanent anonymous rollups are preserved unless includeRollups=true
+          const stmts: D1PreparedStatement[] = [
             env.DB.prepare('DELETE FROM dynamic_records;'),
             env.DB.prepare('DELETE FROM penpal_support_reports;'),
             env.DB.prepare('DELETE FROM penpal_change_reports;'),
@@ -7730,10 +7762,14 @@ export default {
             env.DB.prepare('DELETE FROM facilities;'),
             env.DB.prepare("INSERT INTO facilities (name, is_home) VALUES ('This Facility', 1);"),
             env.DB.prepare('DELETE FROM agencies;'),
-            env.DB.prepare('DELETE FROM aggregate_rollups;')
-          ]);
-          await recordAuditLog(env.DB, authUser, 'DATABASE_CLEARED', null, { scope: 'all' }, request);
-          return new Response(JSON.stringify({ success: true, scope: 'all' }), { status: 200, headers: corsHeaders });
+          ];
+          if (includeRollups) {
+            stmts.push(env.DB.prepare('DELETE FROM aggregate_rollups;'));
+            stmts.push(env.DB.prepare('DELETE FROM monthly_rollups;'));
+          }
+          await env.DB.batch(stmts);
+          await recordAuditLog(env.DB, authUser, 'DATABASE_CLEARED', null, { scope: 'all', rollupsCleared: includeRollups }, request);
+          return new Response(JSON.stringify({ success: true, scope: 'all', rollupsCleared: includeRollups }), { status: 200, headers: corsHeaders });
         }
       }
 

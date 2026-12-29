@@ -314,10 +314,31 @@ CREATE TABLE IF NOT EXISTS aggregate_rollups (
     total_active INTEGER NOT NULL,
     total_released INTEGER NOT NULL,
     with_penpal INTEGER NOT NULL,
+    home_max_capacity INTEGER,
     by_country_json TEXT NOT NULL,
     by_agency_json TEXT NOT NULL,
     by_sex_json TEXT NOT NULL,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS monthly_rollups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    month TEXT NOT NULL UNIQUE,
+    bookings_count INTEGER NOT NULL DEFAULT 0,
+    departures_count INTEGER NOT NULL DEFAULT 0,
+    active_end_of_month INTEGER NOT NULL DEFAULT 0,
+    with_penpal_end_of_month INTEGER NOT NULL DEFAULT 0,
+    home_max_capacity INTEGER,
+    los_median_days REAL,
+    los_p75_days REAL,
+    post_decision_wait_median_days REAL,
+    exit_outcomes_json TEXT NOT NULL DEFAULT '{}',
+    by_age_group_json TEXT NOT NULL DEFAULT '{}',
+    by_country_json TEXT NOT NULL DEFAULT '{}',
+    by_agency_json TEXT NOT NULL DEFAULT '{}',
+    support_totals_cents_json TEXT NOT NULL DEFAULT '{}',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 6. Indexes for Fast Lookups
@@ -363,6 +384,7 @@ CREATE INDEX IF NOT EXISTS idx_ba_passkey_credential_id ON passkey(credentialID)
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_id);
+CREATE INDEX IF NOT EXISTS idx_monthly_rollups_month ON monthly_rollups(month DESC);
 
 -- 7. Immutability Triggers for Audit Logs
 CREATE TRIGGER IF NOT EXISTS prevent_audit_logs_update

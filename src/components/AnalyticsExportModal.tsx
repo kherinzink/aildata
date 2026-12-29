@@ -246,7 +246,7 @@ export function AnalyticsExportModal({
                   </Text>
                 </TouchableOpacity>
                 <Text style={{ fontSize: 11, color: theme.textMuted, marginTop: 4 }}>
-                  Masks counts between 1 and 4 as "&lt;5" so rare intersections cannot re-identify individuals.
+                  Masks counts between 1 and 4 as "&lt;5" and applies complementary suppression ("suppressed") so rare intersections cannot be recovered by subtracting from row/column totals.
                 </Text>
               </View>
             ) : (

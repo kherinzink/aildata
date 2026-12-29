@@ -17,8 +17,8 @@ This document describes **Module 7: Controlled Aggregate & Filtered Cohort Expor
 | **Filtered Cohort Export (CSV / JSON)** | Row-level detainee/detention records matching the active `AnalyticsFilter` + optional drill-down slice | `analyst`, `admin` | **Yes** (or Pseudonymized) | `ANALYTICS_COHORT_EXPORTED` |
 | **Pseudonymized Cohort Export (CSV / JSON)** | Row-level matching stays (capped at 10,000 rows) with `name`, `jacket_number`, and `ice_case_number` replaced by a per-export salted SHA-256 ID (`subj_<8hex>`), exact age bucketed to 4-year `age_group` brackets (`Under 18`, `18–21`…`78–81`, `82+`, `Unknown`), `habeas_notes`/`penpal` reduced to `Yes`/`No`, and free-text notes stripped | `analyst`, `admin` | **Stripped / Hashed** | `ANALYTICS_PSEUDONYMIZED_EXPORTED` |
 
-### Small-Cell Suppression (Optional Privacy Guard for Aggregate Exports)
-- For public-facing aggregate exports, provide an opt-in **"Suppress cells < 5"** checkbox that masks counts `1–4` as `<5` to prevent re-identification of individuals in sparse cross-tab intersections (e.g., rare country × rare facility × age group).
+### Small-Cell & Complementary Suppression (Privacy Guard for Aggregate Exports)
+- Enabled by default on aggregate exports, **"Suppress small cells (< 5)"** masks counts `1–4` as `<5` **and** applies complementary suppression (`suppressed`) to the next-smallest cell whenever a breakdown, binary split, or pivot row/column contains a single hidden cell, preventing readers from subtracting visible numbers from totals to reconstruct rare intersections.
 
 ---
 

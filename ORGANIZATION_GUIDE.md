@@ -91,6 +91,6 @@ Aildata records sign-ins, failed login attempts, lockouts, role/status changes, 
 ## 6. Automatic 3-Year Data Retention
 
 To limit how long sensitive personal data is held while supporting multi-year penpal correspondence:
-- **Daily Anonymous Rollup:** Every night at 3:00 AM UTC, Aildata saves anonymous aggregate totals (headcount, releases, active penpals, and demographic/agency breakdowns) so multi-year trends remain available for reporting.
+- **Daily & Monthly Anonymous Rollups:** Every night at 3:00 AM UTC, Aildata saves zero-PII daily snapshots (active headcount, penpal count, tracked facility capacity, and active demographic breakdowns) and monthly summaries (bookings, departures, exit outcomes, length-of-stay medians, 4-year age groups, and aggregate support totals), automatically collapsing small groups of 1–4 people into *"Other / <5"* so multi-year trends remain available without risking re-identification. Administrators can verify archive health on the Maintenance card, and permanent rollups are preserved by default during relational resets.
 - **3-Year Cascading Purge:** Completed stays where the person left the facility more than three years ago—along with their charges, legal notes, penpal assignments, outreach check-in notes, **support amounts, change reports**, raw import rows, and profiles with no remaining recent stays—are automatically deleted.
 - **Active Protection:** People currently in custody, or who left the facility less than three years ago, are never removed by the automated sweep.

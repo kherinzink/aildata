@@ -19,7 +19,9 @@ import {
   DashboardStats,
   EntityTableName,
   PenpalGroup,
+  RollupArchiveStatus,
   UserRole,
+  getAdminRollupStatus,
   getAdminSessions,
   getAdminUsers,
   getAuditLogs,
@@ -386,6 +388,17 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   const [homeCurrentCount, setHomeCurrentCount] = useState<number | null>(null);
   const [loadingEntityCounts, setLoadingEntityCounts] = useState<boolean>(true);
   const [inspectedEntityTable, setInspectedEntityTable] = useState<EntityTableName | null>(null);
+  const [rollupStatus, setRollupStatus] = useState<RollupArchiveStatus | null>(null);
+  const [includeRollupsOnFullReset, setIncludeRollupsOnFullReset] = useState<boolean>(false);
+
+  const loadRollupStatus = async () => {
+    try {
+      const status = await getAdminRollupStatus();
+      setRollupStatus(status);
+    } catch {
+      // Non-blocking status display
+    }
+  };
 
   // State: Tracked Home ("Here") Facility label-to-edit toggle (Admin-only)
   const [editingHomeFacility, setEditingHomeFacility] = useState<boolean>(false);
@@ -700,6 +713,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     loadAuditLogs(1, 5, 'ALL');
     loadCategories();
     loadEntityCounts();
+    loadRollupStatus();
   }, []);
 
   useEffect(() => {
@@ -1180,10 +1194,15 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     try {
       const res = await runRetentionPurge();
       const r = res.result || {};
+      const monthsNote =
+        Array.isArray(r.monthlyRollupsUpdated) && r.monthlyRollupsUpdated.length > 0
+          ? ` Monthly rollups refreshed: ${r.monthlyRollupsUpdated.join(', ')}.`
+          : '';
       setPurgeResult(
-        `3-year sweep complete (cutoff ${r.cutoffDate || '3y ago'}): ${r.purgedDetentionsCount ?? 0} stay(s), ${r.purgedDetaineesCount ?? 0} profile(s), ${r.purgedCorrespondenceCount ?? 0} penpal link(s), ${r.purgedCorrespondenceNotesCount ?? 0} note(s), and ${r.purgedDynamicRecordsCount ?? 0} staging row(s) purged.`
+        `3-year sweep complete (cutoff ${r.cutoffDate || '3y ago'}): ${r.purgedDetentionsCount ?? 0} stay(s), ${r.purgedDetaineesCount ?? 0} profile(s), ${r.purgedCorrespondenceCount ?? 0} penpal link(s), ${r.purgedCorrespondenceNotesCount ?? 0} note(s), and ${r.purgedDynamicRecordsCount ?? 0} staging row(s) purged.${monthsNote}`
       );
       loadEntityCounts(true);
+      loadRollupStatus();
       if (onDataChanged) onDataChanged();
     } catch (err: any) {
       Alert.alert('Purge Error', err.message || 'Purge failed.');
@@ -1218,7 +1237,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   };
 
   const handleClearNormalized = async () => {
-    const msg = 'CRITICAL WARNING: This will permanently delete ALL normalized detainee profiles, charges, detentions, legal proceedings, and correspondence.\n\n• Raw staging imports in dynamic_records will remain intact.\n• Are you sure?';
+    const msg = 'CRITICAL WARNING: This will permanently delete ALL normalized detainee profiles, charges, detentions, legal proceedings, and correspondence.\n\n• Raw staging imports in dynamic_records and archived anonymous rollups will remain intact.\n• Are you sure?';
     if (Platform.OS === 'web') {
       if (!window.confirm(msg)) return;
       if (!window.confirm('Please confirm a second time: This cannot be undone.')) return;
@@ -1227,9 +1246,10 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
       setActiveMaintenanceAction('relational');
       try {
         await clearDatabase('relational');
-        Alert.alert('Normalized Database Cleared', 'All normalized detainee profiles and relational entities have been wiped. Staging imports remain preserved.');
+        Alert.alert('Normalized Database Cleared', 'All normalized detainee profiles and relational entities have been wiped. Staging imports and archived anonymous rollups remain preserved.');
         loadCategories(true);
         loadEntityCounts(true);
+        loadRollupStatus();
         if (onDataChanged) onDataChanged();
       } catch (err: any) {
         if (err instanceof StepUpRequiredError) {
@@ -1245,7 +1265,11 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
   };
 
   const handleFullReset = async () => {
-    const msg = 'CRITICAL WARNING: This will permanently delete ALL detainee profiles, charges, detentions, correspondence, AND dynamic staging records.\n\nAre you completely sure?';
+    const clearRollupsToo = includeRollupsOnFullReset;
+    const rollupNote = clearRollupsToo
+      ? '• Archived anonymous daily & monthly rollups WILL ALSO BE DELETED.'
+      : '• Archived anonymous daily & monthly rollups will remain preserved.';
+    const msg = `CRITICAL WARNING: This will permanently delete ALL detainee profiles, charges, detentions, correspondence, AND dynamic staging records.\n\n${rollupNote}\n\nAre you completely sure?`;
     if (Platform.OS === 'web') {
       if (!window.confirm(msg)) return;
       if (!window.confirm('FINAL CONFIRMATION: Type OK or press Enter to completely erase all data records. Admin users and audit logs will be kept.')) return;
@@ -1253,10 +1277,17 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
     const runFullReset = async () => {
       setActiveMaintenanceAction('all');
       try {
-        await clearDatabase('all');
-        Alert.alert('Database Reset', 'All dynamic staging records and relational entities have been wiped.');
+        await clearDatabase('all', { includeRollups: clearRollupsToo });
+        Alert.alert(
+          'Database Reset',
+          clearRollupsToo
+            ? 'All staging records, relational entities, and archived rollups have been wiped.'
+            : 'All dynamic staging records and relational entities have been wiped. Archived anonymous rollups remain preserved.'
+        );
+        setIncludeRollupsOnFullReset(false);
         loadCategories(true);
         loadEntityCounts(true);
+        loadRollupStatus();
         if (onDataChanged) onDataChanged();
         await loadUsers(true);
       } catch (err: any) {
@@ -3065,6 +3096,39 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           </View>
         </View>
 
+        {rollupStatus && (
+          <View
+            style={{
+              backgroundColor: theme.surfaceSubtle,
+              borderColor: theme.border,
+              borderWidth: 1,
+              borderRadius: 8,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              marginBottom: 12,
+            }}
+          >
+            <Text style={{ fontSize: 12, color: theme.textSecondary, lineHeight: 18 }}>
+              <Text style={{ fontWeight: '700', color: theme.textPrimary }}>📊 Rollup Archive (Zero PII): </Text>
+              {rollupStatus.dailyCount === 0 && rollupStatus.monthlyCount === 0 ? (
+                'No snapshots archived yet — runs automatically at 03:00 UTC daily or via Run 3-Year Retention Sweep.'
+              ) : (
+                <>
+                  {rollupStatus.dailyCount} daily
+                  {rollupStatus.latestDaily
+                    ? ` (${rollupStatus.oldestDaily && rollupStatus.oldestDaily !== rollupStatus.latestDaily ? `${rollupStatus.oldestDaily} → ` : ''}${rollupStatus.latestDaily})`
+                    : ''}
+                  {' • '}
+                  {rollupStatus.monthlyCount} monthly
+                  {rollupStatus.latestMonth
+                    ? ` (${rollupStatus.oldestMonth && rollupStatus.oldestMonth !== rollupStatus.latestMonth ? `${rollupStatus.oldestMonth} → ` : ''}${rollupStatus.latestMonth})`
+                    : ''}
+                </>
+              )}
+            </Text>
+          </View>
+        )}
+
         {purgeResult && (
           <View style={styles.purgeResultBox}>
             <Text style={styles.purgeResultText}>✓ {purgeResult}</Text>
@@ -3114,7 +3178,7 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           <View style={styles.maintenanceCol}>
             <Text style={styles.maintenanceHeading}>Clear Normalized Database Only</Text>
             <Text style={styles.maintenanceDesc}>
-              Clears all normalized detainee profiles, charges, detentions, and correspondence. Raw spreadsheet staging records remain intact for re-processing.
+              Clears all normalized detainee profiles, charges, detentions, and correspondence. Raw spreadsheet staging records and archived anonymous rollups remain intact.
             </Text>
             <TouchableOpacity
               style={[styles.relationalClearButton, activeMaintenanceAction === 'relational' && styles.disabledButton]}
@@ -3133,8 +3197,16 @@ export function AdminView({ currentUser, storageMode, onDataChanged, onForceRelo
           <View style={styles.maintenanceCol}>
             <Text style={styles.maintenanceHeading}>Full Database Reset (Destructive)</Text>
             <Text style={styles.maintenanceDesc}>
-              Clears both raw dynamic_records and all normalized relational tables (detainees, charges, detentions, correspondence). User accounts and audit logs are preserved.
+              Clears both raw dynamic_records and all normalized relational tables (detainees, charges, detentions, correspondence). User accounts, audit logs, and archived rollups are preserved by default.
             </Text>
+            <TouchableOpacity
+              onPress={() => setIncludeRollupsOnFullReset(prev => !prev)}
+              style={{ marginBottom: 8 }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '600', color: includeRollupsOnFullReset ? theme.dangerText : theme.textSecondary }}>
+                {includeRollupsOnFullReset ? '☑' : '☐'} Also clear archived anonymous rollups
+              </Text>
+            </TouchableOpacity>
             <TouchableOpacity
               style={[styles.fullResetButton, activeMaintenanceAction === 'all' && styles.disabledButton]}
               disabled={activeMaintenanceAction !== null}

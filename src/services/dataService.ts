@@ -267,7 +267,7 @@ export interface DashboardStats {
   topAgenciesCurrent?: [string, number][];
   sexDistribution: [string, number][];
   sexDistributionCurrent?: [string, number][];
-  rollups: any[];
+  rollups?: any[];
 }
 
 export interface AdminUser {
@@ -2198,6 +2198,22 @@ export async function exportAnalyticsCohort(params: {
   return { content, filename, contentType, rowCount, truncated };
 }
 
+export interface RollupArchiveStatus {
+  dailyCount: number;
+  oldestDaily: string | null;
+  latestDaily: string | null;
+  monthlyCount: number;
+  oldestMonth: string | null;
+  latestMonth: string | null;
+}
+
+export async function getAdminRollupStatus(): Promise<RollupArchiveStatus> {
+  const res = await apiFetch(`${API_URL}/api/admin/rollups/status`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throwApiError(data, 'Failed to load rollup archive status');
+  return data;
+}
+
 export async function runRetentionPurge(): Promise<any> {
   const res = await apiFetch(`${API_URL}/api/maintenance/purge`, { method: 'POST' });
   const data = await res.json();
@@ -2245,8 +2261,12 @@ export async function getSpreadsheetCategories(): Promise<CategoryBreakdown[]> {
   return [];
 }
 
-export async function clearDatabase(scope: 'all' | 'staging' | 'relational' = 'all'): Promise<void> {
-  const res = await apiFetch(`${API_URL}/api/records?scope=${encodeURIComponent(scope)}`, {
+export async function clearDatabase(
+  scope: 'all' | 'staging' | 'relational' = 'all',
+  options?: { includeRollups?: boolean }
+): Promise<void> {
+  const includeRollupsQs = options?.includeRollups ? '&includeRollups=true' : '';
+  const res = await apiFetch(`${API_URL}/api/records?scope=${encodeURIComponent(scope)}${includeRollupsQs}`, {
     method: 'DELETE',
     headers: { 'X-Confirm-Destructive': 'true' }
   });

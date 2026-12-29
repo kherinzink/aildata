@@ -31,7 +31,7 @@
   - **UI notes:** The Admin tab's *Normalized Relational Entities* card shows live clickable counts for all 9 relational tables (`detainees`, `detentions`, `charges`, `legal_proceedings`, `correspondence`, `correspondence_notes`, `facilities`, `agencies`, `habeas`), opening a server-paginated Admin Entity Inspector modal (`AdminEntityInspectorModal`) to audit grouped counts, repeats (`>1`), and raw rows. Spreadsheet cells open a centered multiline editor modal (Ctrl/Cmd+Enter saves, Esc cancels); derived columns (`Days in GCJ`, `Day Wait`, `Returned?`, `Corr. Notes`) are read-only. The Dashboard world heat map uses an 8-step red ramp on a square-root scale with a data-driven legend of count ranges and hover tooltips (country, detainee count, share).
   - Analyst / Admin workbench (not available to group-scoped Penpal Coordinators) offering cohort filters (including `Exit Outcome`), collapsible **Data Completeness & QA Scorecard**, allowlisted cross-tab pivots (sequential ordering for `age_group`/`los_bucket`), length-of-stay & post-decision wait percentiles, **Facility Transfer Flows & Exit Outcomes** (with clickable exit outcome breakdown bars, facility capacity coverage & sort toggle, unmapped destination & unmapped origin note drill-downs, clickable `N with note` pills, and inline 3-tab `DestinationCleanupModal` curation), legal/charge/habeas outcomes plus an active **Post-Decision Bottleneck Watchlist**, O(N+B) daily/weekly/monthly active census (with the Tracked Home Facility dashed capacity limit line & over-capacity spike badge when configured), **Exit Outcomes Over Time**, period comparisons, **Module 6: Outreach, Penpal Groups & Support Analytics** (`POST /api/analytics/outreach`), server-sortable paginated drill-downs (with dedicated `Came From`, `Came From Note`, `Exit / Sent To`, and `Sent To Note` columns), and **Controlled Aggregate & Pseudonymized Exports** (`POST /api/analytics/export/{aggregate,cohort}`).
 - **🧹 Automated 3-Year Retention Lifecycle:**
-  - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots daily metrics into `aggregate_rollups` and purges completed detentions older than 3 years, cascading to orphaned charges, legal proceedings, `habeas` notes, `penpal_support_reports`, `penpal_change_reports`, correspondence notes, correspondence, detainees, and raw staging rows.
+  - Cloudflare Worker Cron Trigger (`0 3 * * *`) snapshots zero-PII active-custody daily metrics (`aggregate_rollups`, with `< 5` small-cell suppression and historical `home_max_capacity`) and zero-PII monthly summaries (`monthly_rollups`, capturing bookings, departures, exit outcomes, LOS/wait medians, 4-year age groups, demographics, penpal coverage, capacity ceiling, and aggregate support dollar totals with `< 5` suppression) and purges completed detentions older than 3 years, cascading to orphaned charges, legal proceedings, `habeas` notes, `penpal_support_reports`, `penpal_change_reports`, correspondence notes, correspondence, detainees, and raw staging rows.
 
 ---
 
@@ -89,7 +89,7 @@ aildata/
 │       ├── auditLogger.ts      # Immutable audit_logs writer with CF-Connecting-IP & 4 KB metadata cap
 │       ├── entityInspector.ts  # Allowlisted, bounded Admin entity counts, repeats (>1) & row inspector
 │       └── retention.ts        # 3-year retention purge & aggregate_rollups snapshot engine
-├── migrations/                 # D1 SQL migrations (0002_ through 0029_*.sql)
+├── migrations/                 # D1 SQL migrations (0002_ through 0030_*.sql)
 ├── scripts/                    # deploy_prod.sh, deploy_pages.sh, bootstrap_admin.mjs, test_ci.sh, test suites & generators
 ├── App.tsx                     # Root application shell & role-aware tab navigation
 ├── wrangler.toml               # Cloudflare Workers, nodejs_compat, D1 database binding, and Cron triggers
@@ -120,6 +120,7 @@ aildata/
 | `POST /api/admin/sessions/terminate` | **Admin** (+ Step-Up for `admin` sessions) | Selectively or bulk-terminates 1–100 active sessions (`ADMIN_SESSIONS_TERMINATED`) |
 | `GET /api/admin/audit-logs` | **Admin** | Lists immutable security/edit audit logs (bounded pagination `1..500`, optional `?action=` or category `?actions=A,B,...`, plus live `actionCounts`) |
 | `GET /api/admin/entities/:table` | **Admin** | Paginated (`1..100`) grouped counts, repeats (`?repeatsOnly=true`), and raw rows for allowlisted normalized tables |
+| `GET /api/admin/rollups/status` | **Admin** | Returns zero-PII archive health summary for `aggregate_rollups` (daily count & date span) and `monthly_rollups` (monthly count & month span) |
 | `PUT /api/admin/home-facility` | **Admin** | Renames or designates the canonical tracked ("Here") facility (`facilities.is_home = 1`, defaulting to `"This Facility"`) and sets/clears its public `maxCapacity` (`HOME_FACILITY_UPDATED`) |
 | `PATCH /api/admin/correspondence-notes/:noteId` | **Admin** | Hides or unhides a correspondence note from all non-admin roles with optional admin-only reason (`CORRESPONDENCE_NOTE_HIDDEN` / `CORRESPONDENCE_NOTE_UNHIDDEN`) |
 | `GET /api/admin/import-reports/:category` | **Admin** | Per-row staging import report stored on `dynamic_records` (outcome/run filters, search, pagination `1..200`, formula-safe audited CSV export) |
@@ -171,10 +172,10 @@ aildata/
 | `POST /api/analytics/timeseries` | **Analyst+** | Daily/weekly/monthly active census (with Home Facility capacity ceiling line & over-capacity spike detection when `is_home = 1` has `max_capacity` set), net-flow bookings vs. departures, exit outcomes over time, and repeat bookings |
 | `POST /api/analytics/compare` | **Analyst+** | Side-by-side custom date window comparison with metric deltas |
 | `POST /api/analytics/outreach` | **Analyst+** | Cohort-scoped (`Current` / `Left Facility` / `All Stays` + global filters) first-time penpal match speed percentiles (excluding records with former penpal history), unmatched departures, Matched check-in freshness (excluding admin-hidden notes for non-admins), Penpal Group coverage balance, and 12-month support spending trends |
-| `POST /api/analytics/export/aggregate` | **Analyst+** | PII-stripped, formula-safe aggregate CSV/JSON export with optional `<5` small-cell suppression (`ANALYTICS_AGGREGATE_EXPORTED`) |
+| `POST /api/analytics/export/aggregate` | **Analyst+** | PII-stripped, formula-safe aggregate CSV/JSON export with primary `<5` and complementary small-cell suppression (`ANALYTICS_AGGREGATE_EXPORTED`) |
 | `POST /api/analytics/export/cohort` | **Analyst+** | Formula-safe filtered cohort CSV/JSON export (up to 10,000 rows) in **Pseudonymized** (`subj_<8hex>`, notes/PII stripped) or **Full Internal PII** mode (`ANALYTICS_PSEUDONYMIZED_EXPORTED` / `ANALYTICS_COHORT_EXPORTED`) |
 | `DELETE /api/records/category/:cat` | **Admin** (+ Step-Up) | Scoped import batch deletion (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`, optional `&runId=<import_run_id\|legacy>`) |
-| `DELETE /api/records` | **Admin** (+ Step-Up) | Scoped database reset (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`; re-seeds default `"This Facility"` `is_home = 1` row when `facilities` is cleared) |
+| `DELETE /api/records` | **Admin** (+ Step-Up) | Scoped database reset (`X-Confirm-Destructive: true`; `?scope=staging\|relational\|all`; preserves permanent anonymous rollups by default unless `&includeRollups=true`; re-seeds default `"This Facility"` `is_home = 1` row when `facilities` is cleared) |
 | `POST /api/maintenance/purge` | **Admin** | Triggers 3-year retention rollup and cascading ephemeral purge on demand |
 
 ---
