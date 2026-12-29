@@ -1624,6 +1624,7 @@ const baseStyles = StyleSheet.create({
   filterPillTextActive: { color: '#ffffff' },
   activeFilterTag: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     backgroundColor: '#e6f8fa',
@@ -1637,6 +1638,7 @@ const baseStyles = StyleSheet.create({
   activeFilterTagText: { fontSize: 12, fontWeight: '600', color: '#1c576d', flex: 1 },
   clearFilterText: { fontSize: 12, fontWeight: '700', color: '#1c576d' },
   searchInput: {
+    minWidth: 0,
     backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
@@ -1734,7 +1736,7 @@ const baseStyles = StyleSheet.create({
     borderRadius: 14,
   },
   caseloadText: { fontSize: 12, fontWeight: '700', color: '#1c576d' },
-  checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  checkboxRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 },
   checkbox: {
     width: 18,
     height: 18,
@@ -1845,6 +1847,7 @@ const baseStyles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 10,
   },

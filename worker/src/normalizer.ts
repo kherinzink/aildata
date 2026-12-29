@@ -309,7 +309,9 @@ const VOLUNTEER_PROMPT_RE = /^(?:enter\s+dec(?:\s+date)?|enter\b.*\bdate)\s*:?$/
 export function normalizeStrictDateString(val: any): string | null {
   const parsed = normalizeDateString(val);
   if (!parsed) return null;
-  return /^\d{4}-\d{2}-\d{2}$/.test(parsed) ? parsed : null;
+  const m = parsed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  return formatValidYMD(parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10));
 }
 
 export function normalizeCountry(raw: any): string | undefined {

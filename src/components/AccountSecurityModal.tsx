@@ -671,8 +671,10 @@ const baseStyles = StyleSheet.create({
   },
   modalHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     paddingHorizontal: 20,
     paddingVertical: 16,
     borderBottomWidth: 1,
@@ -863,6 +865,7 @@ const baseStyles = StyleSheet.create({
   },
   listRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingVertical: 8,

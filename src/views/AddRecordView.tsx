@@ -1540,8 +1540,10 @@ const baseStyles = StyleSheet.create({
   },
   cardHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     marginBottom: 14,
     paddingBottom: 10,
     borderBottomWidth: 1,
@@ -1549,12 +1551,15 @@ const baseStyles = StyleSheet.create({
   },
   collapsibleHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     minHeight: 32,
   },
   cardTitleRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
   },
@@ -1599,6 +1604,7 @@ const baseStyles = StyleSheet.create({
   },
   flexHalf: {
     flex: 1,
+    minWidth: 0,
   },
   fieldBlock: {
     marginBottom: 14,
@@ -1773,6 +1779,7 @@ const baseStyles = StyleSheet.create({
   },
   chargeTextInput: {
     flex: 1,
+    minWidth: 0,
   },
   addChargeBtn: {
     backgroundColor: '#1c576d',
@@ -1859,8 +1866,10 @@ const baseStyles = StyleSheet.create({
   },
   desktopFooter: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 12,
     marginTop: 18,
     paddingTop: 16,
     borderTopWidth: 1,
@@ -1868,6 +1877,7 @@ const baseStyles = StyleSheet.create({
   },
   desktopFooterRight: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 12,
   },
   resetBtn: {

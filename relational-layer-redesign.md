@@ -1,7 +1,7 @@
 # Relational Layer Reference: Current Schema & Ingestion Mapping
 
 ## Objective
-Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0029_home_facility.sql`) and spreadsheet normalization rules in the Aildata repository.
+Provide a clean, comprehensive reference of the **current** relational database schema (through migration `0030_monthly_rollups.sql`) and spreadsheet normalization rules in the Aildata repository.
 
 ---
 
@@ -152,6 +152,10 @@ Provide a clean, comprehensive reference of the **current** relational database 
 | `user_id` | `TEXT NOT NULL` | Composite PK part 2; FK → `user(id)` (`ON DELETE CASCADE`); indexed via `(user_id, group_id)`. A `penpal` belongs to at most 1 group; a `penpal_coordinator` may belong to several |
 | `added_by_user_id` | `TEXT` | User ID of the analyst/admin who added the member |
 | `added_at` | `DATETIME` | Membership timestamp |
+
+### Permanent Zero-PII Rollup Archives (`aggregate_rollups` & `monthly_rollups` — Migration `0030`)
+- **`aggregate_rollups`:** Permanent daily active-custody snapshots (`snapshot_date`, `total_active`, `total_released`, `with_penpal`, `home_max_capacity`, plus `< 5`-suppressed active `by_country_json`, `by_agency_json`, `by_sex_json`).
+- **`monthly_rollups`:** Permanent monthly longitudinal summaries (`month`, `bookings_count`, `departures_count`, `active_end_of_month`, `with_penpal_end_of_month`, `home_max_capacity`, `< 5`-suppressed `los_median_days` / `los_p75_days` / `post_decision_wait_median_days`, and `< 5`-suppressed `exit_outcomes_json`, `by_age_group_json`, `by_country_json`, `by_agency_json`, `support_totals_cents_json`). Protected by default during database resets (`DELETE /api/records`) unless `&includeRollups=true` is explicitly passed.
 
 ---
 

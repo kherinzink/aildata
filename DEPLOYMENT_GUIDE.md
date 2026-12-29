@@ -133,6 +133,6 @@ node scripts/bootstrap_admin.mjs admin@example.org --remote
 
 ## Part 5: Automated 3-Year Retention Policy
 
-- **Daily Snapshot:** A Cloudflare Worker Cron Trigger executes daily at 03:00 UTC (`crons = ["0 3 * * *"]`), saving a longitudinal metrics snapshot into `aggregate_rollups`.
+- **Daily & Monthly Zero-PII Rollups:** A Cloudflare Worker Cron Trigger executes daily at 03:00 UTC (`crons = ["0 3 * * *"]`), updating active-custody daily snapshots in `aggregate_rollups` (including historical `home_max_capacity`) and monthly longitudinal summaries in `monthly_rollups` (`migrations/0030_monthly_rollups.sql` — bookings, departures, exit outcomes, LOS/post-decision wait medians, 4-year age groups, demographics, penpal coverage, capacity ceiling, and aggregate support totals) with `< 5` small-cell suppression.
 - **3-Year Cascading Purge Window:** Completed detention records where the person left the facility more than 3 years ago are automatically purged, cascading to associated `charges`, `legal_proceedings`, orphaned `habeas` notes, `penpal_support_reports`, `penpal_change_reports`, `correspondence_notes`, `correspondence`, orphaned `detainees`, and `dynamic_records` older than 3 years.
-- **On-Demand Maintenance:** An administrator can also trigger the sweep manually from the **🛡️ Admin** tab (`POST /api/maintenance/purge`).
+- **Archive Health & Reset Protection:** Permanent rollups are preserved by default during database resets (`DELETE /api/records`) unless `&includeRollups=true` is explicitly requested, and administrators can inspect rollup archive health (`GET /api/admin/rollups/status`) or trigger the sweep manually from the **🛡️ Admin** tab (`POST /api/maintenance/purge`).

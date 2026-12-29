@@ -34,6 +34,25 @@ type DecisionState = {
   chosenSource: 'existing' | 'incoming' | 'custom';
 };
 
+const REPEAT_STAY_FIELDS = new Set<string>([
+  'jacket_number',
+  'book_date_gcj',
+  'departure_date',
+  'days_prior_facility',
+  'cell',
+  'came_from',
+  'came_from_note',
+  'sent_to',
+  'exit_outcome',
+  'sent_to_note',
+  'delivering_agency',
+  'charges',
+  'judge_ordered',
+  'decision_date',
+  'habeas_notes',
+]);
+const REPEAT_LEGAL_FIELDS = ['judge_ordered', 'decision_date', 'habeas_notes'] as const;
+
 function buildInitialDecisions(items: FlaggedRecord[]): Record<string, DecisionState> {
   const initial: Record<string, DecisionState> = {};
   items.forEach(item => {
@@ -131,6 +150,65 @@ export function IngestionReviewModal({
   const isRepeatBooking = currentItem.matchType === 'REPEAT_BOOKING';
   const currentOverrides = overridesByItem[currentItem.id] || {};
   const currentOverrideCount = Object.keys(currentOverrides).length;
+
+  // Repeat-booking legal proceedings carry-forward state (for detainees returning while still in country)
+  const priorLegalDiffs = isRepeatBooking
+    ? currentItem.diffs.filter(
+        d =>
+          (REPEAT_LEGAL_FIELDS as readonly string[]).includes(d.field) &&
+          d.existing !== null &&
+          String(d.existing).trim() !== ''
+      )
+    : [];
+  const missingPriorLegalDiffs = priorLegalDiffs.filter(
+    d => d.incoming === null || String(d.incoming).trim() === ''
+  );
+  const targetCarryLegalDiffs =
+    missingPriorLegalDiffs.length > 0
+      ? missingPriorLegalDiffs
+      : priorLegalDiffs.filter(d => d.status !== 'identical');
+  const legalCarryForwardActive =
+    targetCarryLegalDiffs.length > 0 &&
+    targetCarryLegalDiffs.every(
+      d =>
+        Object.prototype.hasOwnProperty.call(currentOverrides, d.field) &&
+        (currentOverrides[d.field] ?? null) === (d.existing ?? null)
+    );
+  const priorExitOutcome = currentItem.existingDetention?.exit_outcome || null;
+  const priorSentTo = currentItem.existingDetention?.sent_to || null;
+  const priorDepartDate = currentItem.existingDetention?.departure_date || null;
+  const priorLeftCountry =
+    priorExitOutcome === 'Removed / Deported' || priorExitOutcome === 'Voluntary Departure';
+  const priorStayedInCountry =
+    priorExitOutcome === 'Transferred' || priorExitOutcome === 'Released / Bond';
+
+  const handleToggleCarryForwardLegal = () => {
+    if (targetCarryLegalDiffs.length === 0) return;
+    setOverridesByItem(prev => {
+      const nextForItem = { ...(prev[currentItem.id] || {}) };
+      if (legalCarryForwardActive) {
+        for (const d of targetCarryLegalDiffs) {
+          delete nextForItem[d.field];
+        }
+      } else {
+        for (const d of targetCarryLegalDiffs) {
+          nextForItem[d.field] = d.existing ?? null;
+        }
+      }
+      if (Object.keys(nextForItem).length === 0) {
+        const nextAll = { ...prev };
+        delete nextAll[currentItem.id];
+        return nextAll;
+      }
+      return { ...prev, [currentItem.id]: nextForItem };
+    });
+    if (
+      editingField?.itemId === currentItem.id &&
+      (REPEAT_LEGAL_FIELDS as readonly string[]).includes(editingField.field)
+    ) {
+      setEditingField(null);
+    }
+  };
   const changedCount = currentItem.diffs.filter(
     d => d.status === 'changed' || d.status === 'added' || Object.prototype.hasOwnProperty.call(currentOverrides, d.field)
   ).length;
@@ -510,6 +588,138 @@ export function IngestionReviewModal({
               </View>
             </View>
 
+            {/* REPEAT BOOKING: PRIOR STAY LEGAL PROCEEDINGS CARRY-FORWARD BANNER */}
+            {isRepeatBooking && currentDecision.action === 'merge' && priorLegalDiffs.length > 0 && (
+              <View
+                style={[
+                  styles.repeatLegalCard,
+                  {
+                    backgroundColor: legalCarryForwardActive
+                      ? theme.successBg
+                      : priorLeftCountry
+                        ? theme.warningBg
+                        : theme.accentTint,
+                    borderColor: legalCarryForwardActive
+                      ? theme.successBorder
+                      : priorLeftCountry
+                        ? theme.warningBorder
+                        : theme.accentBorder,
+                  },
+                ]}
+              >
+                <View style={styles.repeatLegalHeader}>
+                  <Text
+                    style={[
+                      styles.repeatLegalTitle,
+                      {
+                        color: legalCarryForwardActive
+                          ? theme.successText
+                          : priorLeftCountry
+                            ? theme.warningText
+                            : theme.primaryText,
+                      },
+                    ]}
+                  >
+                    🏛️ Repeat Stay — Prior Legal Proceedings
+                  </Text>
+                  {(priorExitOutcome || priorDepartDate) && (
+                    <View
+                      style={[
+                        styles.repeatExitPill,
+                        {
+                          backgroundColor: theme.surface,
+                          borderColor: priorLeftCountry ? theme.warningBorder : theme.borderStrong,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.repeatExitPillText,
+                          { color: priorLeftCountry ? theme.warningText : theme.textPrimary },
+                        ]}
+                      >
+                        Prior Exit: {priorExitOutcome || 'Unspecified'}
+                        {priorSentTo ? ` → ${priorSentTo}` : ''}
+                        {priorDepartDate ? ` (${priorDepartDate})` : ''}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                <Text
+                  style={[
+                    styles.repeatLegalDesc,
+                    {
+                      color: legalCarryForwardActive
+                        ? theme.successText
+                        : priorLeftCountry
+                          ? theme.warningText
+                          : theme.textSecondary,
+                    },
+                  ]}
+                >
+                  {priorStayedInCountry
+                    ? `Prior stay ended via ${priorExitOutcome} (detainee likely remained in the US). Stay-level legal proceedings do not copy automatically to a new stay — carry them forward if the same immigration case is still active.`
+                    : priorLeftCountry
+                      ? `Prior stay ended via ${priorExitOutcome}. If this return is a new entry/case, leave legal fields blank; otherwise you can carry forward the prior legal proceedings below.`
+                      : 'Prior stay has recorded legal proceedings that do not copy automatically onto the new stay. Carry them forward if this return continues the same case.'}
+                </Text>
+
+                <View style={styles.repeatLegalPreviewRow}>
+                  {priorLegalDiffs.map(d => (
+                    <View
+                      key={d.field}
+                      style={[
+                        styles.repeatLegalChip,
+                        { backgroundColor: theme.surface, borderColor: theme.border },
+                      ]}
+                    >
+                      <Text style={[styles.repeatLegalChipLabel, { color: theme.textMuted }]}>
+                        {d.label}:
+                      </Text>
+                      <Text
+                        style={[styles.repeatLegalChipVal, { color: theme.textPrimary }]}
+                        numberOfLines={2}
+                      >
+                        {d.existing}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+
+                <View style={styles.repeatLegalActions}>
+                  {targetCarryLegalDiffs.length === 0 ? (
+                    <Text style={[styles.repeatLegalMatchedNote, { color: theme.successText }]}>
+                      ✓ Incoming spreadsheet row already includes matching legal data.
+                    </Text>
+                  ) : (
+                    <TouchableOpacity
+                      style={[
+                        styles.repeatLegalBtn,
+                        legalCarryForwardActive
+                          ? { backgroundColor: theme.surface, borderColor: theme.successBorder, borderWidth: 1 }
+                          : { backgroundColor: theme.primary },
+                      ]}
+                      onPress={handleToggleCarryForwardLegal}
+                    >
+                      <Text
+                        style={[
+                          styles.repeatLegalBtnText,
+                          { color: legalCarryForwardActive ? theme.successText : '#ffffff' },
+                        ]}
+                      >
+                        {legalCarryForwardActive
+                          ? `✓ Legal Data Carried Forward (${targetCarryLegalDiffs.length}) • Undo`
+                          : missingPriorLegalDiffs.length > 0
+                            ? `📋 Carry Forward Prior Legal Data (${targetCarryLegalDiffs.length})`
+                            : `📋 Use Prior Stay's Legal Data (${targetCarryLegalDiffs.length})`}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              </View>
+            )}
+
             {/* SIDE-BY-SIDE FIELD COMPARISON TABLE */}
             <View style={styles.diffTableSection}>
               <View style={styles.diffTableHeadingBar}>
@@ -523,7 +733,7 @@ export function IngestionReviewModal({
                         '🗄️ Currently set to KEEP DATABASE: Left column values will be preserved (select Update or Create New above to manually override individual fields).'}
                       {currentDecision.action === 'merge' &&
                         (isRepeatBooking
-                          ? '📊 Currently set to ADD REPEAT STAY: Prior stay on left stays untouched; use Use DB / ✏️ Edit on any row to manually override values (logged in audit trail).'
+                          ? '📊 Currently set to ADD REPEAT STAY: Prior stay on left stays untouched; stay-level fields (including Legal & Charges) start fresh unless you click → Carry Forward or ✏️ Edit (logged in audit trail).'
                           : '📊 Currently set to SPREADSHEET MERGE: Right column values will update the database; use Use DB / ✏️ Edit on any row to tweak specific fields (logged in audit trail).')}
                       {currentDecision.action === 'create_new' &&
                         '👤➕ Currently set to CREATE NEW: Right column values will create a brand new profile; use ✏️ Edit on any row to manually override values (logged in audit trail).'}
@@ -624,6 +834,14 @@ export function IngestionReviewModal({
                     currentDecision.action === 'create_new';
                   const willOverwrite =
                     currentDecision.action === 'merge' && !isRepeatBooking && (hasOverride || isChanged || isAdded);
+                  const isRepeatStayField =
+                    isRepeatBooking && currentDecision.action === 'merge' && REPEAT_STAY_FIELDS.has(diff.field);
+                  const isCarriedForward =
+                    isRepeatStayField &&
+                    hasOverride &&
+                    diff.existing !== null &&
+                    String(diff.existing).trim() !== '' &&
+                    (overrideRawVal ?? null) === diff.existing;
 
                   return (
                     <View key={diff.field} style={[styles.tableRow, dIdx % 2 === 1 && styles.tableRowAlt]}>
@@ -653,15 +871,29 @@ export function IngestionReviewModal({
                           <Text style={styles.badgeLeftKept}>✓ PRIOR STAY KEPT</Text>
                         )}
                         {currentDecision.action !== 'skip' && !isIdentical && (
-                          <TouchableOpacity
-                            style={styles.useDbBtn}
-                            onPress={() => {
-                              setFieldOverride(currentItem.id, diff.field, diff.existing ?? null);
-                              if (isEditingThis) setEditingField(null);
-                            }}
-                          >
-                            <Text style={styles.useDbBtnText}>← Keep DB Value</Text>
-                          </TouchableOpacity>
+                          isRepeatStayField ? (
+                            diff.existing !== null && String(diff.existing).trim() !== '' && !isCarriedForward ? (
+                              <TouchableOpacity
+                                style={styles.useDbBtn}
+                                onPress={() => {
+                                  setFieldOverride(currentItem.id, diff.field, diff.existing ?? null);
+                                  if (isEditingThis) setEditingField(null);
+                                }}
+                              >
+                                <Text style={styles.useDbBtnText}>→ Carry Forward</Text>
+                              </TouchableOpacity>
+                            ) : null
+                          ) : (
+                            <TouchableOpacity
+                              style={styles.useDbBtn}
+                              onPress={() => {
+                                setFieldOverride(currentItem.id, diff.field, diff.existing ?? null);
+                                if (isEditingThis) setEditingField(null);
+                              }}
+                            >
+                              <Text style={styles.useDbBtnText}>← Keep DB Value</Text>
+                            </TouchableOpacity>
+                          )
                         )}
                       </View>
 
@@ -669,14 +901,18 @@ export function IngestionReviewModal({
                       <View style={[styles.cell, styles.centerCell, isCompact && styles.cellCompact]}>
                         <Text style={styles.fieldLabel}>{diff.label}</Text>
                         {hasOverride ? (
-                          <Text style={styles.statusOverridden}>✏️ Overridden</Text>
+                          <Text style={styles.statusOverridden}>
+                            {isCarriedForward ? '📋 Carried Forward' : '✏️ Overridden'}
+                          </Text>
                         ) : (
                           <>
                             {isIdentical && <Text style={styles.statusIdentical}>= Same</Text>}
                             {isChanged && <Text style={styles.statusChanged}>⚠️ Changed</Text>}
                             {isAdded && <Text style={styles.statusAdded}>🟢 New Data</Text>}
                             {diff.status === 'removed' && (
-                              <Text style={styles.statusRemoved}>ℹ️ Kept in DB</Text>
+                              <Text style={styles.statusRemoved}>
+                                {isRepeatStayField ? '— Not Copied' : 'ℹ️ Kept in DB'}
+                              </Text>
                             )}
                           </>
                         )}
@@ -758,7 +994,9 @@ export function IngestionReviewModal({
                               </Text>
                             )}
                             {hasOverride ? (
-                              <Text style={styles.badgeRightOverridden}>✏️ MANUAL OVERRIDE (LOGGED)</Text>
+                              <Text style={styles.badgeRightOverridden}>
+                                {isCarriedForward ? '📋 CARRIED FORWARD (LOGGED)' : '✏️ MANUAL OVERRIDE (LOGGED)'}
+                              </Text>
                             ) : (
                               <>
                                 {willOverwrite && <Text style={styles.badgeRightApplied}>🟢 WILL UPDATE</Text>}
@@ -1060,6 +1298,81 @@ const baseStyles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     lineHeight: 19,
+  },
+  repeatLegalCard: {
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    marginBottom: 16,
+    gap: 10,
+  },
+  repeatLegalHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  repeatLegalTitle: {
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  repeatExitPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  repeatExitPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  repeatLegalDesc: {
+    fontSize: 12,
+    lineHeight: 18,
+  },
+  repeatLegalPreviewRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  repeatLegalChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    maxWidth: 360,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 4,
+    alignItems: 'center',
+  },
+  repeatLegalChipLabel: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  repeatLegalChipVal: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  repeatLegalActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  repeatLegalBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  repeatLegalBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  repeatLegalMatchedNote: {
+    fontSize: 12,
+    fontWeight: '700',
   },
   choiceSection: {
     backgroundColor: '#ffffff',

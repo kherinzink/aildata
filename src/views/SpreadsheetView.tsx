@@ -117,6 +117,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
 
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
+  const [loadedSearchQuery, setLoadedSearchQuery] = useState('');
   const [sortField, setSortField] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
@@ -222,10 +223,12 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       if (reqId !== latestRequestIdRef.current) return;
       const results = Array.isArray(res?.results) ? res.results : [];
       setNormalizedDetainees(results);
+      setLoadedSearchQuery(query.toLowerCase().trim());
       setTotalCount(typeof res?.total === 'number' ? res.total : results.length);
     } catch {
       if (reqId !== latestRequestIdRef.current) return;
       setNormalizedDetainees([]);
+      setLoadedSearchQuery(query.toLowerCase().trim());
       setTotalCount(0);
     } finally {
       if (reqId === latestRequestIdRef.current) {
@@ -316,7 +319,10 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
     const list = Array.isArray(activeRows) ? activeRows : [];
     const query = searchQuery.toLowerCase().trim();
     
-    let filtered = query === '' ? list : list.filter(row => {
+    // Apply instant client-side filtering only while typing / waiting for the server query.
+    // Once the server response for the current query is loaded, trust the server matches
+    // (which include detainee ID, previous-stay Jacket #s, and former penpals).
+    let filtered = query === '' || query === loadedSearchQuery ? list : list.filter(row => {
       if (!row) return false;
       return Object.entries(row).some(([k, val]) => {
         if (k === '__normalizedRecord') return false;
@@ -341,7 +347,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       const cmp = valA.localeCompare(valB, undefined, { numeric: true, sensitivity: 'base' });
       return sortAsc ? cmp : -cmp;
     });
-  }, [activeRows, searchQuery, sortField, sortAsc]);
+  }, [activeRows, searchQuery, loadedSearchQuery, sortField, sortAsc]);
 
   // Pagination calculation
   const totalPages = Math.ceil(totalCount / PAGE_SIZE) || 1;
@@ -803,7 +809,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
       <View style={styles.toolbar}>
         <TextInput
           style={styles.searchInput}
-          placeholder="🔍 Search entries..."
+          placeholder="🔍 Search entries or Detainee ID (det_...)..."
           placeholderTextColor={theme.placeholder}
           value={searchQuery}
           onChangeText={handleSearchChange}
@@ -962,7 +968,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
         }
 
         return (
-          <ScrollView horizontal contentContainerStyle={styles.horizontalScroll}>
+          <ScrollView horizontal style={styles.horizontalScrollOuter} contentContainerStyle={styles.horizontalScroll}>
             <View style={styles.table}>
               {tableHeader}
               <ScrollView style={styles.bodyScroll}>
@@ -1350,6 +1356,7 @@ export function SpreadsheetView({ records = EMPTY_RECORDS, refreshKey = 0 }: Spr
 const baseStyles = StyleSheet.create({
   container: {
     flex: 1,
+    minHeight: 0,
     backgroundColor: '#ffffff',
   },
   filterBar: {
@@ -1439,11 +1446,16 @@ const baseStyles = StyleSheet.create({
     color: '#64748b',
     fontWeight: '500',
   },
+  horizontalScrollOuter: {
+    flex: 1,
+    minHeight: 0,
+  },
   horizontalScroll: {
     flexGrow: 1,
   },
   stickyGridViewport: {
-    maxHeight: 560,
+    flex: 1,
+    minHeight: 0,
     overflow: 'auto' as any,
     position: 'relative',
   },
@@ -1507,7 +1519,8 @@ const baseStyles = StyleSheet.create({
     paddingLeft: 24,
   },
   bodyScroll: {
-    maxHeight: 520,
+    flex: 1,
+    minHeight: 0,
   },
   row: {
     flexDirection: 'row',
@@ -1562,6 +1575,7 @@ const baseStyles = StyleSheet.create({
   },
   paginationBar: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     padding: 12,
     backgroundColor: '#f2fafb',
     borderTopWidth: 1,
@@ -1600,8 +1614,10 @@ const baseStyles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#d0f3f8',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
   },
   inlineEditHintText: {
     fontSize: 12,
@@ -1680,6 +1696,7 @@ const baseStyles = StyleSheet.create({
   },
   editorButtons: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
   },

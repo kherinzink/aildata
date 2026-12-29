@@ -190,6 +190,8 @@ export interface AnalyticsSummary {
       totalWaiting: number;
       over30DaysCount: number;
       over60DaysCount: number;
+      over180DaysCount: number;
+      over365DaysCount: number;
       buckets: { label: string; count: number; percentage: number }[];
       byJudgeOrder: { outcome: string; count: number; over30Days: number; avgWaitDays: number }[];
     };
@@ -221,7 +223,17 @@ export const ALLOWED_DIMENSIONS = new Set<PivotDimension>([
   'habeas_status'
 ]);
 
-const VALID_LOS_BUCKETS = ['0–30d', '31–60d', '61–90d', '91–180d', '180d+', 'Unknown'] as const;
+const VALID_LOS_BUCKETS = [
+  '0–14d',
+  '15–30d',
+  '31–60d',
+  '61–90d',
+  '91–180d',
+  '181–270d',
+  '271–365d',
+  '365d+',
+  'Unknown',
+] as const;
 
 const ORDINAL_PIVOT_ORDER: Partial<Record<PivotDimension, Map<string, number>>> = {
   age_group: new Map(ORDERED_AGE_GROUPS.map((label, idx) => [label.toLowerCase(), idx])),
@@ -248,7 +260,16 @@ function sortPivotKeys(dim: PivotDimension, counts: Map<string, number>, maxCoun
     .map(([k]) => k);
 }
 
-const VALID_POST_DECISION_BUCKETS = ['0–14d', '15–30d', '31–60d', '60d+'] as const;
+const VALID_POST_DECISION_BUCKETS = [
+  '0–14d',
+  '15–30d',
+  '31–60d',
+  '61–90d',
+  '91–180d',
+  '181–270d',
+  '271–365d',
+  '365d+',
+] as const;
 
 export function resolveAsOf(raw?: string): string {
   const today = new Date().toISOString().split('T')[0];
@@ -278,16 +299,23 @@ function computePostDecisionWaitBucket(days: number): (typeof VALID_POST_DECISIO
   if (days <= 14) return '0–14d';
   if (days <= 30) return '15–30d';
   if (days <= 60) return '31–60d';
-  return '60d+';
+  if (days <= 90) return '61–90d';
+  if (days <= 180) return '91–180d';
+  if (days <= 270) return '181–270d';
+  if (days <= 365) return '271–365d';
+  return '365d+';
 }
 
 function computeLosBucket(days: number | null): string {
   if (days === null || Number.isNaN(days) || days < 0) return 'Unknown';
-  if (days <= 30) return '0–30d';
+  if (days <= 14) return '0–14d';
+  if (days <= 30) return '15–30d';
   if (days <= 60) return '31–60d';
   if (days <= 90) return '61–90d';
   if (days <= 180) return '91–180d';
-  return '180d+';
+  if (days <= 270) return '181–270d';
+  if (days <= 365) return '271–365d';
+  return '365d+';
 }
 
 export function computePercentiles(values: number[]): PercentileStats {
@@ -761,6 +789,8 @@ export async function runAnalyticsSummary(
   let postDecisionTotalWaiting = 0;
   let postDecisionOver30 = 0;
   let postDecisionOver60 = 0;
+  let postDecisionOver180 = 0;
+  let postDecisionOver365 = 0;
 
   let activeMissingIceCount = 0;
   let activeMissingCountryCount = 0;
@@ -920,6 +950,8 @@ export async function runAnalyticsSummary(
         postDecisionTotalWaiting++;
         if (pendingDays > 30) postDecisionOver30++;
         if (pendingDays > 60) postDecisionOver60++;
+        if (pendingDays > 180) postDecisionOver180++;
+        if (pendingDays > 365) postDecisionOver365++;
         const pdBucket = computePostDecisionWaitBucket(pendingDays);
         postDecisionBuckets.set(pdBucket, (postDecisionBuckets.get(pdBucket) || 0) + 1);
         const pdJudge = postDecisionByJudge.get(judgeLabel) || { count: 0, over30Days: 0, waitSum: 0 };
@@ -939,9 +971,21 @@ export async function runAnalyticsSummary(
   }
 
   // Finalize Pivot (Top 12 rows × Top 8 columns; ordinal dimensions preserve sequential bucket order,
-  // and age_group lifts the cap so all populated 4-year brackets display without truncation)
-  const sortedRowKeys = sortPivotKeys(rowDim, rowCounts, rowDim === 'age_group' ? ORDERED_AGE_GROUPS.length : 12);
-  const sortedColKeys = sortPivotKeys(colDim, colCounts, colDim === 'age_group' ? ORDERED_AGE_GROUPS.length : 8);
+  // and age_group / los_bucket lift the cap so all populated brackets display without truncation)
+  const rowCap =
+    rowDim === 'age_group'
+      ? ORDERED_AGE_GROUPS.length
+      : rowDim === 'los_bucket'
+        ? VALID_LOS_BUCKETS.length
+        : 12;
+  const colCap =
+    colDim === 'age_group'
+      ? ORDERED_AGE_GROUPS.length
+      : colDim === 'los_bucket'
+        ? VALID_LOS_BUCKETS.length
+        : 8;
+  const sortedRowKeys = sortPivotKeys(rowDim, rowCounts, rowCap);
+  const sortedColKeys = sortPivotKeys(colDim, colCounts, colCap);
 
   const rowLabels = sortedRowKeys.map(k => rowKeyToLabel.get(k)!);
   const colLabels = sortedColKeys.map(k => colKeyToLabel.get(k)!);
@@ -1166,6 +1210,8 @@ export async function runAnalyticsSummary(
         totalWaiting: postDecisionTotalWaiting,
         over30DaysCount: postDecisionOver30,
         over60DaysCount: postDecisionOver60,
+        over180DaysCount: postDecisionOver180,
+        over365DaysCount: postDecisionOver365,
         buckets: postDecisionBucketList,
         byJudgeOrder: postDecisionByJudgeList,
       },
@@ -1269,7 +1315,13 @@ export async function runAnalyticsDrilldown(
     rows = rows.filter(r => getRowDimensionValue(r, slice.colDim!).toLowerCase() === target);
   }
   if (slice.losBucket) {
-    rows = rows.filter(r => computeLosBucket(r.days_in_gcj) === slice.losBucket);
+    if (slice.losBucket === '0–30d') {
+      rows = rows.filter(r => r.days_in_gcj != null && r.days_in_gcj >= 0 && r.days_in_gcj <= 30);
+    } else if (slice.losBucket === '180d+') {
+      rows = rows.filter(r => r.days_in_gcj != null && r.days_in_gcj > 180);
+    } else {
+      rows = rows.filter(r => computeLosBucket(r.days_in_gcj) === slice.losBucket);
+    }
   }
   if (slice.cameFrom) {
     const target = slice.cameFrom.trim().toLowerCase();
@@ -1310,6 +1362,8 @@ export async function runAnalyticsDrilldown(
       const pendingDays = computeDaysBetweenIso(r.decision_date, asOf);
       if (pendingDays === null || pendingDays < 0) return false;
       if (targetBucket === '31d+') return pendingDays > 30;
+      if (targetBucket === '60d+') return pendingDays > 60;
+      if (targetBucket === '180d+') return pendingDays > 180;
       return computePostDecisionWaitBucket(pendingDays) === targetBucket;
     });
   }

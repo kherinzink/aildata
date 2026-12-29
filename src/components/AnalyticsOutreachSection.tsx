@@ -453,8 +453,10 @@ const styles = StyleSheet.create({
   },
   groupRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 10,

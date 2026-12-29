@@ -25,6 +25,7 @@ function compileWorker() {
         ignoreDeprecations: '6.0',
         esModuleInterop: true,
         strict: false,
+        strictNullChecks: true,
         skipLibCheck: true,
         types: ['@cloudflare/workers-types'],
         rootDir: path.join(ROOT, 'worker'),
@@ -206,8 +207,8 @@ async function main() {
     return { status: res.status, json };
   }
 
-  // Seed detainees & detentions
-  db.prepare(`INSERT INTO facilities (id, name) VALUES (1, 'Origin Fac'), (2, 'Transfer Fac')`).run();
+  // Seed detainees & detentions (preserve default id=1 'This Facility' is_home=1 row)
+  db.prepare(`INSERT INTO facilities (id, name) VALUES (10, 'Origin Fac'), (11, 'Transfer Fac')`).run();
   db.prepare(`INSERT INTO agencies (id, name) VALUES (1, 'ICE ERO')`).run();
   db.prepare(
     `INSERT INTO detainees (id, name, age, race, sex, country, ice_case_number)
@@ -219,9 +220,9 @@ async function main() {
   db.prepare(
     `INSERT INTO detentions (id, detainee_id, category, jacket_number, book_date_gcj, departure_date, cell, came_from, sent_to, delivering_agency)
      VALUES
-       ('dt_1', 'det_1', 'roster.xlsx', 'J100', '2026-10-01', NULL, 'A-12', 1, NULL, 1),
-       ('dt_2', 'det_2', 'roster.xlsx', 'J200', '2026-09-01', '2026-11-15', 'B-04', 1, 2, 1),
-       ('dt_3', 'det_3', 'roster.xlsx', 'J300', '2026-11-01', NULL, 'C-09', 1, NULL, 1)`
+       ('dt_1', 'det_1', 'roster.xlsx', 'J100', '2026-10-01', NULL, 'A-12', 10, NULL, 1),
+       ('dt_2', 'det_2', 'roster.xlsx', 'J200', '2026-09-01', '2026-11-15', 'B-04', 10, 11, 1),
+       ('dt_3', 'det_3', 'roster.xlsx', 'J300', '2026-11-01', NULL, 'C-09', 10, NULL, 1)`
   ).run();
   // Legacy free-text penpal on det_2 & prior inactive penpal on det_1
   db.prepare(
@@ -927,6 +928,15 @@ async function main() {
   assert.equal(searchNewJkt.json.results[0].id, 'det_2');
   assert.equal(searchNewJkt.json.results[0].jacket_number, 'J299');
 
+  // Verify search matches detainee ID (e.g. det_... from Admin Audit Logs) while preserving RBAC scoping
+  const searchById = await api(adminToken, 'GET', '/api/detainees?search=DET_2');
+  assert.equal(searchById.status, 200);
+  assert.equal(searchById.json.total, 1);
+  assert.equal(searchById.json.results[0].id, 'det_2');
+  const searchByIdBlocked = await api(penpalBToken, 'GET', '/api/detainees?search=det_2');
+  assert.equal(searchByIdBlocked.status, 200);
+  assert.equal(searchByIdBlocked.json.total, 0, 'Out-of-scope penpal must not discover unmatched detainee by ID');
+
   // Verify Active-Custody Jacket # matching on detentions.jacket_number + concurrent custody conflict detection
   const activeJktAnalyze = await api(analystToken, 'POST', '/api/records/analyze', {
     category: 'active_jkt_test.xlsx',
@@ -1071,7 +1081,7 @@ async function main() {
 
   console.log('7b. Testing GET /api/facilities RBAC and PATCH /api/detainees/:id strict input & facility confirmation guards...');
   for (const [label, tok] of [
-    ['penpal', penpalAToken],
+    ['penpal', outsiderToken],
     ['viewer', viewerToken],
     ['penpal_coordinator', coordToken],
   ]) {

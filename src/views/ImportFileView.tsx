@@ -622,8 +622,10 @@ const baseStyles = StyleSheet.create({
   },
   previewHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     marginBottom: 8,
   },
   previewSheetName: {
@@ -642,6 +644,7 @@ const baseStyles = StyleSheet.create({
   },
   statPills: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     marginBottom: 10,
   },
@@ -678,6 +681,7 @@ const baseStyles = StyleSheet.create({
   },
   buttonRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     gap: 12,
     marginTop: 10,

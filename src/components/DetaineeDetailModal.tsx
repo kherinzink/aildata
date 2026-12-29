@@ -1088,7 +1088,7 @@ export function DetaineeDetailModal({
                 </View>
               )}
             </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
               {canEdit && Boolean(detainee.id) && (
                 isEditing ? (
                   <>
@@ -2267,8 +2267,10 @@ const baseStyles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'flex-start',
+    gap: 10,
   },
   title: {
     fontSize: 20,
@@ -2329,8 +2331,10 @@ const baseStyles = StyleSheet.create({
   },
   dateLabelRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 6,
     marginBottom: 2,
   },
   dateEditBtn: {
@@ -2572,6 +2576,7 @@ const baseStyles = StyleSheet.create({
   },
   historyRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
@@ -2749,6 +2754,7 @@ const baseStyles = StyleSheet.create({
   },
   noteHeaderRight: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
   },
@@ -2840,6 +2846,7 @@ const baseStyles = StyleSheet.create({
   },
   hideConfirmActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     justifyContent: 'flex-end',
   },
@@ -2953,6 +2960,7 @@ const baseStyles = StyleSheet.create({
   },
   supportRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
     gap: 10,

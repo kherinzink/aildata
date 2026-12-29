@@ -850,6 +850,7 @@ const baseStyles = StyleSheet.create({
   resolutionNote: { fontSize: 12, color: '#475569', fontStyle: 'italic' },
   paginationRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 12,

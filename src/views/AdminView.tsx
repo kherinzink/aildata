@@ -3666,6 +3666,7 @@ const baseStyles = StyleSheet.create({
   },
   titleBadgeRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 10,
   },
@@ -3766,11 +3767,13 @@ const baseStyles = StyleSheet.create({
   },
   inviteLinkRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     alignItems: 'center',
   },
   inviteLinkInput: {
     flex: 1,
+    minWidth: 0,
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#b4edf4',
@@ -3896,11 +3899,14 @@ const baseStyles = StyleSheet.create({
   },
   rolePickerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 6,
   },
   rolePill: {
     flex: 1,
+    minWidth: 96,
     paddingVertical: 8,
+    paddingHorizontal: 8,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#cbd5e1',
@@ -4282,11 +4288,14 @@ const baseStyles = StyleSheet.create({
   },
   miniRoleRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 4,
   },
   miniRolePill: {
     flex: 1,
+    minWidth: 72,
     paddingVertical: 5,
+    paddingHorizontal: 6,
     borderRadius: 6,
     borderWidth: 1,
     borderColor: '#cbd5e1',
@@ -4726,6 +4735,7 @@ const baseStyles = StyleSheet.create({
   },
   modalActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     gap: 12,
     marginTop: 20,
@@ -4748,6 +4758,7 @@ const baseStyles = StyleSheet.create({
   },
   directoryModeTabs: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     backgroundColor: '#f1f5f9',
     borderRadius: 8,
     padding: 3,

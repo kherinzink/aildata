@@ -2749,6 +2749,7 @@ export default {
         if (search) {
           const likePattern = `%${search}%`;
           const clauses = [
+            `INSTR(LOWER(COALESCE(d.id, '')), ?) > 0`,
             `LOWER(COALESCE(d.name, '')) LIKE ?`,
             `LOWER(COALESCE(d.ice_case_number, '')) LIKE ?`,
             `LOWER(COALESCE(d.country, '')) LIKE ?`,
@@ -2774,6 +2775,7 @@ export default {
               ? `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND ${penpalStayVisibilitySql('d_jk')} AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
               : `EXISTS (SELECT 1 FROM detentions d_jk WHERE d_jk.detainee_id = d.id AND LOWER(COALESCE(d_jk.jacket_number, '')) LIKE ?)`
           ];
+          whereParams.push(search);
           for (let i = 0; i < 20; i++) whereParams.push(likePattern);
           if (isPenpalScopedList) {
             whereParams.push(authUser.id, likePattern, likePattern);
@@ -5457,7 +5459,7 @@ export default {
         const rowDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.rowDim) ? body.rowDim : 'country';
         const colDim: PivotDimension = ALLOWED_DIMENSIONS.has(body?.colDim) ? body.colDim : 'judge_ordered';
         const format: ExportFormat = body?.format === 'json' ? 'json' : 'csv';
-        const suppressSmallCells = Boolean(body?.suppressSmallCells);
+        const suppressSmallCells = body?.suppressSmallCells !== false;
 
         const exp = await buildAggregateAnalyticsExport(env.DB, {
           filter,

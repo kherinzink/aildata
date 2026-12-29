@@ -9,7 +9,7 @@
 
 ## 1. Overview
 
-**Aildata** is a cloud-hosted workspace for desktop computers and mobile phones that manages detention, legal, transfer, and penpal records. It pairs the familiarity of a spreadsheet view with structured profiles, strict access controls, tamper-proof accountability, and automatic privacy cleanup. The app header reads **Abide In Love - Database**, and each user can switch between Light and Dark mode (a personal browser setting).
+**Aildata** is a cloud-hosted workspace for desktop computers and mobile phones that manages detention, legal, transfer, and penpal records. It pairs the familiarity of a spreadsheet view with structured profiles, strict access controls, tamper-proof accountability, and automatic privacy cleanup. The app header reads **Abide In Love - Database** with a rolling scripture quote subtitle that rotates through 12 curated verses on each page load, and each user can switch between Light and Dark mode (both stored strictly as non-sensitive personal browser settings).
 
 ---
 
@@ -39,7 +39,7 @@ Rather than storing everything in one wide table, the database separates data in
    - **Detention Stays:** Arrival/booking date, local county jail **Jacket Number** (assigned per stay, so it can differ between stays), departure date, housing cell, prior facility days, transfer origin/destination (keeping real physical facilities—including the system's tracked **"Here"** facility, which defaults to *"This Facility"* until named by an Administrator and powers **over-capacity alerts** when its Maximum Capacity is configured, plus optional publicly known **Maximum Capacity** on other canonical facilities and saved facility aliases so nicknames stay consistent—separate from **Exit Outcomes** like *Transferred*, *Released / Bond*, or *Removed / Deported* and companion free-text origin/destination notes *Came From Note* and *Sent To Note*), and delivering agency. Multiple stays for the same person are tracked separately under one profile.
    - **Charges & Legal Outcomes:** Individual charges, immigration judge orders, decision dates, and habeas notes—with days detained and post-decision wait times calculated automatically.
    - **Penpals & Correspondence:** Active penpal assignment (linked to a registered volunteer account via searchable volunteer picker or recorded as a free-text name), former/disabled penpal history, chronological outreach check-in notes, and prior-facility notes. Reassigning or clearing a penpal preserves the previous volunteer in history rather than overwriting them. During spreadsheet imports, penpal cells containing a volunteer's verified account email auto-link automatically (plain volunteer names stay unlinked until bound by an analyst or administrator in the Legacy Linker, preventing display-name spoofing).
-3. **Accounts, Audit Logs & Anonymous Summaries:** Stores team credentials, the permanent activity log, and anonymous daily count snapshots.
+3. **Accounts, Audit Logs & Anonymous Summaries:** Stores team credentials, the permanent activity log, and zero-PII daily and monthly anonymous rollup summaries.
 
 ---
 

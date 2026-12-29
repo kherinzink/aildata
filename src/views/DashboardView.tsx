@@ -565,6 +565,7 @@ const baseStyles = StyleSheet.create({
   },
   titleRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 12,
     marginBottom: 16,
@@ -637,7 +638,7 @@ const baseStyles = StyleSheet.create({
   },
   halfSection: {
     flex: 1,
-    minWidth: 300,
+    minWidth: 260,
     backgroundColor: '#ffffff',
     padding: 20,
     borderRadius: 12,
@@ -782,6 +783,7 @@ const baseStyles = StyleSheet.create({
   },
   rolePickerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     marginBottom: 8,
   },

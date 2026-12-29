@@ -546,7 +546,7 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
             Filter and slice detention records by cross-tabulations, stay durations, transfer flows, legal outcomes, and outreach trends. Click any metric to drill down.
           </Text>
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10 }}>
           {loading && <ActivityIndicator size="small" color={theme.primaryText} />}
           <TouchableOpacity
             style={{
@@ -600,7 +600,7 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                 compact
                 allowClear
                 title="Analytics As-Of Date"
-                style={{ width: 145 }}
+                style={{ width: 172 }}
               />
             </View>
             <View style={styles.compactDateField}>
@@ -612,7 +612,7 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                 compact
                 allowClear
                 title="Booking Date From"
-                style={{ width: 135 }}
+                style={{ width: 168 }}
               />
             </View>
             <View style={styles.compactDateField}>
@@ -624,7 +624,7 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                 compact
                 allowClear
                 title="Booking Date To"
-                style={{ width: 135 }}
+                style={{ width: 168 }}
               />
             </View>
           </View>
@@ -1162,7 +1162,24 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                               styles.barFill,
                               {
                                 width: `${barWidthPct}%` as any,
-                                backgroundColor: b.label === '180d+' ? '#991b1b' : b.label === '91–180d' ? '#dc2626' : theme.chartPalette[0]
+                                backgroundColor:
+                                  b.label === '365d+'
+                                    ? (theme.isDark ? '#f43f5e' : '#7f1d1d')
+                                    : b.label === '271–365d'
+                                      ? '#b91c1c'
+                                      : b.label === '181–270d'
+                                        ? '#dc2626'
+                                        : b.label === '91–180d'
+                                          ? '#ef4444'
+                                          : b.label === '61–90d'
+                                            ? '#ea580c'
+                                            : b.label === '31–60d'
+                                              ? '#d97706'
+                                              : b.label === '15–30d'
+                                                ? theme.chartPalette[1]
+                                                : b.label === 'Unknown'
+                                                  ? theme.textSubtle
+                                                  : theme.chartPalette[0]
                               }
                             ]}
                           />
@@ -1690,7 +1707,14 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                         }
                       >
                         <Text style={{ fontSize: 12, fontWeight: '700', color: theme.dangerText }}>
-                          ⚠️ {summary.legalAndCharges.postDecisionBottleneck.over30DaysCount.toLocaleString()} Waiting &gt; 30d ({summary.legalAndCharges.postDecisionBottleneck.over60DaysCount.toLocaleString()} &gt; 60d)
+                          ⚠️ {summary.legalAndCharges.postDecisionBottleneck.over30DaysCount.toLocaleString()} Waiting &gt; 30d ({summary.legalAndCharges.postDecisionBottleneck.over60DaysCount.toLocaleString()} &gt; 60d
+                          {(summary.legalAndCharges.postDecisionBottleneck.over180DaysCount || 0) > 0
+                            ? `, ${(summary.legalAndCharges.postDecisionBottleneck.over180DaysCount || 0).toLocaleString()} > 180d`
+                            : ''}
+                          {(summary.legalAndCharges.postDecisionBottleneck.over365DaysCount || 0) > 0
+                            ? `, ${(summary.legalAndCharges.postDecisionBottleneck.over365DaysCount || 0).toLocaleString()} > 365d`
+                            : ''}
+                          )
                         </Text>
                       </TouchableOpacity>
                     )}
@@ -1705,13 +1729,21 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                       <View style={{ flex: 1, minWidth: 240, gap: 8 }}>
                         {summary.legalAndCharges.postDecisionBottleneck.buckets.map(b => {
                           const barColor =
-                            b.label === '60d+'
-                              ? '#dc2626'
-                              : b.label === '31–60d'
-                                ? '#d97706'
-                                : b.label === '15–30d'
-                                  ? theme.chartPalette[1]
-                                  : theme.chartPalette[0];
+                            b.label === '365d+'
+                              ? (theme.isDark ? '#f43f5e' : '#7f1d1d')
+                              : b.label === '271–365d'
+                                ? '#b91c1c'
+                                : b.label === '181–270d'
+                                  ? '#dc2626'
+                                  : b.label === '91–180d'
+                                    ? '#ef4444'
+                                    : b.label === '61–90d'
+                                      ? '#ea580c'
+                                      : b.label === '31–60d'
+                                        ? '#d97706'
+                                        : b.label === '15–30d'
+                                          ? theme.chartPalette[1]
+                                          : theme.chartPalette[0];
                           return (
                             <TouchableOpacity
                               key={b.label}
@@ -1833,8 +1865,9 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                       onChange={val => val && setTsStartDate(val)}
                       placeholder="Start"
                       compact
+                      allowClear={false}
                       title="Time Series Start Date"
-                      style={{ width: 135 }}
+                      style={{ width: 160 }}
                     />
                   </View>
                   <View style={styles.compactDateField}>
@@ -1844,8 +1877,9 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                       onChange={val => val && setTsEndDate(val)}
                       placeholder="End"
                       compact
+                      allowClear={false}
                       title="Time Series End Date"
-                      style={{ width: 135 }}
+                      style={{ width: 160 }}
                     />
                   </View>
                 </View>
@@ -2225,17 +2259,17 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                   <View style={styles.periodBox}>
                     <Text style={styles.periodBoxTitle}>Period A (Baseline)</Text>
                     <View style={styles.dateRow}>
-                      <DatePickerInput value={periodAStart} onChange={v => v && setPeriodAStart(v)} compact title="Period A Start" style={{ width: 130 }} />
+                      <DatePickerInput value={periodAStart} onChange={v => v && setPeriodAStart(v)} compact allowClear={false} title="Period A Start" style={{ width: 158 }} />
                       <Text style={{ alignSelf: 'center', color: theme.textMuted }}>→</Text>
-                      <DatePickerInput value={periodAEnd} onChange={v => v && setPeriodAEnd(v)} compact title="Period A End" style={{ width: 130 }} />
+                      <DatePickerInput value={periodAEnd} onChange={v => v && setPeriodAEnd(v)} compact allowClear={false} title="Period A End" style={{ width: 158 }} />
                     </View>
                   </View>
                   <View style={styles.periodBox}>
                     <Text style={[styles.periodBoxTitle, { color: theme.primaryText }]}>Period B (Comparison)</Text>
                     <View style={styles.dateRow}>
-                      <DatePickerInput value={periodBStart} onChange={v => v && setPeriodBStart(v)} compact title="Period B Start" style={{ width: 130 }} />
+                      <DatePickerInput value={periodBStart} onChange={v => v && setPeriodBStart(v)} compact allowClear={false} title="Period B Start" style={{ width: 158 }} />
                       <Text style={{ alignSelf: 'center', color: theme.textMuted }}>→</Text>
-                      <DatePickerInput value={periodBEnd} onChange={v => v && setPeriodBEnd(v)} compact title="Period B End" style={{ width: 130 }} />
+                      <DatePickerInput value={periodBEnd} onChange={v => v && setPeriodBEnd(v)} compact allowClear={false} title="Period B End" style={{ width: 158 }} />
                     </View>
                   </View>
                 </View>
@@ -2364,7 +2398,7 @@ export function AnalyticsView({ onDataChanged, isAdmin = false }: AnalyticsViewP
                   {drilldownTotal.toLocaleString()} matching stay{drilldownTotal === 1 ? '' : 's'} (as of {summary?.asOfDate || 'today'}) — click a row to inspect full profile
                 </Text>
               </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                 <TouchableOpacity
                   style={[styles.closeBtn, { backgroundColor: theme.primary }]}
                   onPress={() => {
@@ -2563,8 +2597,10 @@ const baseStyles = StyleSheet.create({
   },
   headerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
     marginBottom: 14,
   },
   title: {
@@ -2593,6 +2629,7 @@ const baseStyles = StyleSheet.create({
   },
   segmentedControl: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     backgroundColor: '#f1f5f9',
     borderRadius: 8,
     padding: 3,
@@ -2619,7 +2656,7 @@ const baseStyles = StyleSheet.create({
   dateRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    gap: 12,
     alignItems: 'flex-end',
   },
   compactDateField: {
@@ -2627,6 +2664,7 @@ const baseStyles = StyleSheet.create({
   },
   filterActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     alignItems: 'center',
     marginLeft: 'auto',
@@ -3106,6 +3144,7 @@ const baseStyles = StyleSheet.create({
   },
   splitLegendRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 16,
     marginBottom: 10,
   },
@@ -3207,8 +3246,10 @@ const baseStyles = StyleSheet.create({
   },
   modalHeader: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     padding: 16,
     backgroundColor: '#0f172a',
   },
@@ -3296,8 +3337,10 @@ const baseStyles = StyleSheet.create({
   },
   modalFooter: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     padding: 12,
     borderTopWidth: 1,
     borderTopColor: '#e2e8f0',

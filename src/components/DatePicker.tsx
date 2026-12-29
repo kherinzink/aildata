@@ -376,7 +376,7 @@ export function DatePickerInput({
         />
         {allowClear && !!textValue && !disabled && (
           <TouchableOpacity
-            style={styles.clearBtn}
+            style={[styles.clearBtn, compact && styles.clearBtnCompact]}
             onPress={handleClear}
             accessibilityLabel="Clear date"
           >
@@ -473,6 +473,7 @@ const baseStyles = StyleSheet.create({
   // Input Component Styles
   inputWrapper: {
     width: '100%',
+    minWidth: 0,
   },
   inputLabel: {
     fontSize: 13,
@@ -481,6 +482,7 @@ const baseStyles = StyleSheet.create({
     marginBottom: 6,
   },
   inputContainer: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#ffffff',
@@ -489,6 +491,7 @@ const baseStyles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 10,
     minHeight: 42,
+    overflow: 'hidden',
   },
   inputContainerCompact: {
     minHeight: 34,
@@ -501,6 +504,7 @@ const baseStyles = StyleSheet.create({
   },
   textInput: {
     flex: 1,
+    minWidth: 0,
     fontSize: 14,
     color: '#0f172a',
     paddingVertical: 8,
@@ -511,7 +515,13 @@ const baseStyles = StyleSheet.create({
     paddingVertical: 4,
   },
   clearBtn: {
+    flexShrink: 0,
     padding: 6,
+    marginRight: 2,
+  },
+  clearBtnCompact: {
+    paddingHorizontal: 4,
+    paddingVertical: 4,
     marginRight: 2,
   },
   clearBtnText: {
@@ -520,6 +530,7 @@ const baseStyles = StyleSheet.create({
     fontWeight: 'bold',
   },
   calendarIconBtn: {
+    flexShrink: 0,
     padding: 6,
     borderRadius: 6,
     backgroundColor: '#f2fafb',

@@ -1892,6 +1892,8 @@ export interface AnalyticsSummary {
       totalWaiting: number;
       over30DaysCount: number;
       over60DaysCount: number;
+      over180DaysCount?: number;
+      over365DaysCount?: number;
       buckets: { label: string; count: number; percentage: number }[];
       byJudgeOrder: { outcome: string; count: number; over30Days: number; avgWaitDays: number }[];
     };

@@ -3,7 +3,7 @@
 > **Status: Implemented.** Implemented in `worker/src/analyticsExport.ts`, mounted at `POST /api/analytics/export/aggregate` and `POST /api/analytics/export/cohort` in `worker/index.ts` (`analyst` and `admin` only), and exposed in `src/components/AnalyticsExportModal.tsx` (launched from `AnalyticsView.tsx` and the Cohort Drill-Down Modal).
 
 ## 1. Purpose & Motivation
-Analysts and administrators working in the **Analytics** tab (`src/views/AnalyticsView.tsx`) frequently need to share findings with legal teams, partner organizations, oversight bodies, or researchers. Today, `POST /api/export` (`worker/index.ts`, restricted to `analyst` and `admin`) only dumps raw unfiltered tables (`LIMIT 1000`) with full PII rather than filtered/anonymized analytics exports.
+Analysts and administrators working in the **Analytics** tab (`src/views/AnalyticsView.tsx`) frequently need to share findings with legal teams, partner organizations, oversight bodies, or researchers. Legacy `POST /api/export` (`worker/index.ts`, restricted to `analyst` and `admin`) only dumps raw unfiltered tables (`LIMIT 1000`) with full PII rather than filtered/anonymized analytics exports.
 
 This document describes **Module 7: Controlled Aggregate & Filtered Cohort Exports**, providing **PII-stripped aggregate exports** for safe public/partner reporting alongside **strictly audited, RBAC-gated cohort exports** for internal casework.
 
@@ -50,6 +50,6 @@ Every export call writes an immutable `audit_logs` record capturing:
 ---
 
 ## 5. Implementation Summary
-- **Backend:** `worker/src/analyticsExport.ts` implements RFC 4180 formula-safe CSV serialization (`escapeSafeCsvCell`), per-export salted SHA-256 pseudonymization (`subj_<8hex>`), `buildAggregateAnalyticsExport()` (with optional `<5` small-cell suppression), and `buildCohortAnalyticsExport()` (up to 10,000 rows in `pseudonymized` or `full` mode).
+- **Backend:** `worker/src/analyticsExport.ts` implements RFC 4180 formula-safe CSV serialization (`escapeSafeCsvCell`), per-export salted SHA-256 pseudonymization (`subj_<8hex>`), `buildAggregateAnalyticsExport()` (with default-on primary `<5` and iterative complementary small-cell suppression enforced across both UI and API), and `buildCohortAnalyticsExport()` (up to 10,000 rows in `pseudonymized` or `full` mode).
 - **Routes & Auditing:** `POST /api/analytics/export/aggregate` and `POST /api/analytics/export/cohort` in `worker/index.ts` enforce `canAccessAnalytics(authUser.role)` (`analyst` | `admin`) and log `ANALYTICS_AGGREGATE_EXPORTED`, `ANALYTICS_PSEUDONYMIZED_EXPORTED`, and `ANALYTICS_COHORT_EXPORTED` (without logging exported PII).
 - **Frontend & Admin:** `src/components/AnalyticsExportModal.tsx` is accessible from the `AnalyticsView` header and Cohort Drill-Down Modal; all 3 export actions are filterable in `AdminView.tsx` Audit Logs.

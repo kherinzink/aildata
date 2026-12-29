@@ -516,6 +516,7 @@ const baseStyles = StyleSheet.create({
   },
   headerActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
   },
@@ -546,6 +547,7 @@ const baseStyles = StyleSheet.create({
   },
   runBar: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 18,
@@ -588,6 +590,7 @@ const baseStyles = StyleSheet.create({
   },
   pillRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
   },
@@ -620,6 +623,7 @@ const baseStyles = StyleSheet.create({
   },
   searchRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
     paddingHorizontal: 18,
@@ -630,6 +634,7 @@ const baseStyles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    minWidth: 0,
     backgroundColor: '#ffffff',
     borderWidth: 1,
     borderColor: '#cbd5e1',
@@ -845,8 +850,10 @@ const baseStyles = StyleSheet.create({
   },
   footer: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
     paddingHorizontal: 18,
     paddingVertical: 12,
     backgroundColor: '#f2fafb',
@@ -860,6 +867,7 @@ const baseStyles = StyleSheet.create({
   },
   paginationRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
   },
   pageBtn: {

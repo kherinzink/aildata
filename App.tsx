@@ -15,6 +15,7 @@ import { ChangeReportsView } from './src/views/ChangeReportsView';
 import { AccountSecurityModal } from './src/components/AccountSecurityModal';
 import { ThemeColors } from './src/theme/colors';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
+import { getRollingBibleQuoteForPageLoad } from './src/assets/bibleQuotes';
 
 export default function App() {
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
@@ -93,6 +94,7 @@ function AppWorkspace({
 }: AppWorkspaceProps) {
   const { theme, isDark, toggleTheme } = useTheme();
   const styles = useMemo(() => createStyles(theme), [theme]);
+  const subtitleQuote = useMemo(() => getRollingBibleQuoteForPageLoad(), []);
 
   const [activeTab, setActiveTab] = useState<'my_penpals' | 'dashboard' | 'penpals' | 'change_reports' | 'analytics' | 'spreadsheet' | 'insert' | 'import' | 'admin'>('dashboard');
   const [dbStatus, setDbStatus] = useState<string>('Initializing...');
@@ -211,7 +213,12 @@ function AppWorkspace({
       <View style={styles.header}>
         <View style={styles.titleContainer}>
           <Text style={styles.title}>Abide In Love - Database</Text>
-          <Text style={styles.subtitle}>Uplifting Immigrants</Text>
+          <Text style={styles.subtitle}>
+            Uplifting Immigrants -{' '}
+            <Text style={styles.subtitleQuote}>"{subtitleQuote.text}"</Text>
+            {' - '}
+            <Text style={styles.subtitleReference}>{subtitleQuote.reference}</Text>
+          </Text>
         </View>
         <View style={styles.headerRight}>
           {currentUser?.email && (
@@ -458,8 +465,10 @@ const createStyles = (theme: ThemeColors) =>
       maxWidth: '100%',
     },
     titleContainer: {
+      flexGrow: 1,
       flexShrink: 1,
-      minWidth: 180,
+      flexBasis: 260,
+      minWidth: 220,
     },
     headerRight: {
       flexDirection: 'row',
@@ -475,8 +484,15 @@ const createStyles = (theme: ThemeColors) =>
     },
     subtitle: {
       fontSize: 12,
+      lineHeight: 17,
       color: theme.textAccentOnPrimary,
-      marginTop: 2,
+      marginTop: 3,
+    },
+    subtitleQuote: {
+      fontStyle: 'italic',
+    },
+    subtitleReference: {
+      fontWeight: '600',
     },
     userBadge: {
       paddingHorizontal: 10,
@@ -562,5 +578,6 @@ const createStyles = (theme: ThemeColors) =>
     },
     contentContainer: {
       flex: 1,
+      minHeight: 0,
     },
   });

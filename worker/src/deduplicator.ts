@@ -1133,11 +1133,11 @@ export async function analyzeSpreadsheetRows(
       ? existingStays.find((s) => isStayOpen(s.departure_date) && isDepartedBeforeOpenStay(s.book_date_gcj, incomingDepartDate)) || null
       : null;
 
-    const existingCharges = matchingStay?.charges_summary
-      ? matchingStay.charges_summary.split(' ;; ').map(c => c.trim()).filter(Boolean)
-      : [];
     const existingCorr = correspondenceByDetainee.get(matchedDetainee.id) || null;
     const comparedStay = matchingStay || (existingStays[0] || null);
+    const existingCharges = comparedStay?.charges_summary
+      ? comparedStay.charges_summary.split(' ;; ').map(c => c.trim()).filter(Boolean)
+      : [];
 
     // If an open stay already has an earlier book_date_gcj and incoming book_date_gcj is today's date
     // (e.g., from a CSV export where Excel's =TODAY() formula evaluated to today), preserve existing book_date_gcj

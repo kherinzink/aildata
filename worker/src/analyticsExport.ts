@@ -355,6 +355,8 @@ export async function buildAggregateAnalyticsExport(
           totalWaiting: maskCount(summary.legalAndCharges.postDecisionBottleneck.totalWaiting, suppress),
           over30DaysCount: maskCount(summary.legalAndCharges.postDecisionBottleneck.over30DaysCount, suppress),
           over60DaysCount: maskCount(summary.legalAndCharges.postDecisionBottleneck.over60DaysCount, suppress),
+          over180DaysCount: maskCount(summary.legalAndCharges.postDecisionBottleneck.over180DaysCount, suppress),
+          over365DaysCount: maskCount(summary.legalAndCharges.postDecisionBottleneck.over365DaysCount, suppress),
           buckets: summary.legalAndCharges.postDecisionBottleneck.buckets.map((b, idx) => ({
             label: b.label,
             count: maskedBottleneckCounts[idx],

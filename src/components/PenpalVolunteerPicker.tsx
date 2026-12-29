@@ -718,6 +718,7 @@ const baseStyles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
+    minWidth: 0,
     backgroundColor: '#f2fafb',
     borderWidth: 1,
     borderColor: '#cbd5e1',
@@ -934,6 +935,7 @@ const baseStyles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 10,
   },
